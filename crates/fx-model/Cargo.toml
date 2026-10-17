@@ -1,0 +1,8 @@
+[package]
+name = "fx-model"
+description = "Per-model capability table (X-T200 first)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]

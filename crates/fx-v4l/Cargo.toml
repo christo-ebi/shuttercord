@@ -1,0 +1,10 @@
+[package]
+name = "fx-v4l"
+description = "Minimal V4L2 MJPEG capture for the USB WEBCAM live preview (Linux, uvcvideo)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+libc.workspace = true
+thiserror.workspace = true

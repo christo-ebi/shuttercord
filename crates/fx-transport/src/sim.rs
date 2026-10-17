@@ -1,0 +1,406 @@
+//! An in-memory PTP responder that behaves like a camera in card-reader mode.
+//!
+//! It is not a model of the X-T200 (that comes from captures); it exercises the
+//! same code paths so the CLI, desktop app and session tests run without hardware.
+
+use std::collections::VecDeque;
+
+use fx_proto::{
+    Container, ContainerHeader, ContainerKind,
+    codes::{object_formats as fmt, operations as op, properties as prop, responses as rc},
+    container::{HEADER_LEN, data_header},
+    dataset::{DeviceInfo, DevicePropDesc, ObjectInfo, PropForm, PropValue, StorageInfo, datatype},
+};
+
+use crate::{PtpTransport, TransportError};
+
+pub const STORAGE_ID: u32 = 0x1000_0001;
+
+#[derive(Clone)]
+pub struct SimObject {
+    pub handle: u32,
+    pub info: ObjectInfo,
+    pub data: Vec<u8>,
+    pub thumb: Vec<u8>,
+}
+
+pub struct SimCamera {
+    pub objects: Vec<SimObject>,
+    pub battery: u8,
+    session: Option<u32>,
+    outbox: VecDeque<u8>,
+    chunk: usize,
+    /// A command waiting for its data-out phase.
+    pending: Option<Container>,
+    /// Every operation code received, for assertions in tests.
+    pub log: Vec<u16>,
+}
+
+impl SimCamera {
+    /// A camera with a DCIM/100_FUJI folder holding `n_jpeg` JPEGs, one RAF and one MOV.
+    pub fn new(n_jpeg: u32) -> Self {
+        let mut objects = Vec::new();
+        let folder = |handle, name: &str, parent| SimObject {
+            handle,
+            info: ObjectInfo {
+                storage_id: STORAGE_ID,
+                object_format: fmt::ASSOCIATION,
+                parent_object: parent,
+                association_type: 1,
+                filename: name.into(),
+                ..Default::default()
+            },
+            data: vec![],
+            thumb: vec![],
+        };
+        objects.push(folder(1, "DCIM", 0));
+        objects.push(folder(2, "100_FUJI", 1));
+        let date = |i: u32| format!("20261017T{:02}{:02}00", 9 + i / 60, i % 60);
+        for i in 0..n_jpeg {
+            let data = jpeg(600, 400, i);
+            let thumb = jpeg(160, 120, i);
+            objects.push(SimObject {
+                handle: 100 + i,
+                info: ObjectInfo {
+                    storage_id: STORAGE_ID,
+                    object_format: fmt::EXIF_JPEG,
+                    compressed_size: data.len() as u32,
+                    thumb_format: fmt::EXIF_JPEG,
+                    thumb_compressed_size: thumb.len() as u32,
+                    thumb_pix_width: 160,
+                    thumb_pix_height: 120,
+                    image_pix_width: 600,
+                    image_pix_height: 400,
+                    image_bit_depth: 24,
+                    parent_object: 2,
+                    filename: format!("DSCF{:04}.JPG", i + 1),
+                    capture_date: date(i),
+                    modification_date: date(i),
+                    ..Default::default()
+                },
+                data,
+                thumb,
+            });
+        }
+        let blob = |handle, name: &str, format, len: usize| {
+            let data: Vec<u8> = (0..len).map(|i| (i * 31 % 251) as u8).collect();
+            SimObject {
+                handle,
+                info: ObjectInfo {
+                    storage_id: STORAGE_ID,
+                    object_format: format,
+                    compressed_size: data.len() as u32,
+                    parent_object: 2,
+                    filename: name.into(),
+                    capture_date: "20261017T120000".into(),
+                    ..Default::default()
+                },
+                data,
+                thumb: vec![],
+            }
+        };
+        objects.push(blob(
+            900,
+            &format!("DSCF{:04}.RAF", n_jpeg + 1),
+            fmt::UNDEFINED,
+            3 * 1024 * 1024 + 17,
+        ));
+        objects.push(blob(
+            901,
+            &format!("DSCF{:04}.MOV", n_jpeg + 2),
+            fmt::QUICK_TIME,
+            512 * 1024,
+        ));
+        Self {
+            objects,
+            battery: 67,
+            session: None,
+            outbox: VecDeque::new(),
+            chunk: 64 * 1024,
+            pending: None,
+            log: vec![],
+        }
+    }
+
+    pub fn device_info() -> DeviceInfo {
+        DeviceInfo {
+            standard_version: 100,
+            vendor_extension_id: 6,
+            vendor_extension_version: 100,
+            vendor_extension_desc: "microsoft.com: 1.0".into(),
+            functional_mode: 0,
+            operations_supported: vec![
+                op::GET_DEVICE_INFO,
+                op::OPEN_SESSION,
+                op::CLOSE_SESSION,
+                op::GET_STORAGE_I_DS,
+                op::GET_STORAGE_INFO,
+                op::GET_NUM_OBJECTS,
+                op::GET_OBJECT_HANDLES,
+                op::GET_OBJECT_INFO,
+                op::GET_OBJECT,
+                op::GET_THUMB,
+                op::DELETE_OBJECT,
+                op::GET_DEVICE_PROP_DESC,
+                op::GET_DEVICE_PROP_VALUE,
+                op::GET_PARTIAL_OBJECT,
+            ],
+            events_supported: vec![0x4002, 0x4003],
+            device_properties_supported: vec![prop::BATTERY_LEVEL, prop::DATE_TIME],
+            capture_formats: vec![],
+            image_formats: vec![fmt::EXIF_JPEG, fmt::QUICK_TIME, fmt::UNDEFINED],
+            manufacturer: "FUJIFILM".into(),
+            model: "X-T200 (simulated)".into(),
+            device_version: "1.16".into(),
+            serial_number: "SIM0000001".into(),
+        }
+    }
+
+    fn respond(&mut self, code: u16, tid: u32, params: &[u32]) {
+        let c = Container {
+            kind: ContainerKind::Response,
+            code,
+            transaction_id: tid,
+            params: params.to_vec(),
+        };
+        self.outbox.extend(c.encode());
+    }
+
+    fn data(&mut self, code: u16, tid: u32, payload: &[u8]) {
+        self.outbox.extend(data_header(code, tid, payload.len()));
+        self.outbox.extend(payload);
+    }
+
+    fn object(&self, handle: u32) -> Option<&SimObject> {
+        self.objects.iter().find(|o| o.handle == handle)
+    }
+
+    fn handle_command(&mut self, cmd: Container, data_in: Option<&[u8]>) {
+        let (code, tid, p) = (cmd.code, cmd.transaction_id, cmd.params.clone());
+        let arg = |i: usize| p.get(i).copied().unwrap_or(0);
+        self.log.push(code);
+        if code != op::GET_DEVICE_INFO && code != op::OPEN_SESSION && self.session.is_none() {
+            return self.respond(rc::SESSION_NOT_OPEN, tid, &[]);
+        }
+        match code {
+            op::GET_DEVICE_INFO => {
+                self.data(code, tid, &Self::device_info().encode());
+                self.respond(rc::OK, tid, &[]);
+            }
+            op::OPEN_SESSION => {
+                if self.session.is_some() {
+                    self.respond(rc::SESSION_ALREADY_OPEN, tid, &[]);
+                } else {
+                    self.session = Some(arg(0));
+                    self.respond(rc::OK, tid, &[]);
+                }
+            }
+            op::CLOSE_SESSION => {
+                self.session = None;
+                self.respond(rc::OK, tid, &[]);
+            }
+            op::GET_STORAGE_I_DS => {
+                let mut w = fx_proto::Writer::new();
+                w.u32_array(&[STORAGE_ID]);
+                self.data(code, tid, &w.finish());
+                self.respond(rc::OK, tid, &[]);
+            }
+            op::GET_STORAGE_INFO => {
+                if arg(0) != STORAGE_ID {
+                    return self.respond(rc::INVALID_STORAGE_ID, tid, &[]);
+                }
+                let used: u64 = self.objects.iter().map(|o| o.data.len() as u64).sum();
+                let si = StorageInfo {
+                    storage_type: 4,
+                    filesystem_type: 3,
+                    access_capability: 0,
+                    max_capacity: 32_000_000_000,
+                    free_space_bytes: 32_000_000_000 - used,
+                    free_space_images: 2400,
+                    description: "SD".into(),
+                    volume_label: String::new(),
+                };
+                self.data(code, tid, &si.encode());
+                self.respond(rc::OK, tid, &[]);
+            }
+            op::GET_NUM_OBJECTS | op::GET_OBJECT_HANDLES => {
+                let (format, parent) = (arg(1), arg(2));
+                let handles: Vec<u32> = self
+                    .objects
+                    .iter()
+                    .filter(|o| format == 0 || o.info.object_format as u32 == format)
+                    .filter(|o| match parent {
+                        0 => true,
+                        0xFFFF_FFFF => o.info.parent_object == 0,
+                        h => o.info.parent_object == h,
+                    })
+                    .map(|o| o.handle)
+                    .collect();
+                if code == op::GET_NUM_OBJECTS {
+                    self.respond(rc::OK, tid, &[handles.len() as u32]);
+                } else {
+                    let mut w = fx_proto::Writer::new();
+                    w.u32_array(&handles);
+                    self.data(code, tid, &w.finish());
+                    self.respond(rc::OK, tid, &[]);
+                }
+            }
+            op::GET_OBJECT_INFO | op::GET_OBJECT | op::GET_THUMB | op::GET_PARTIAL_OBJECT => {
+                let Some(obj) = self.object(arg(0)).cloned() else {
+                    return self.respond(rc::INVALID_OBJECT_HANDLE, tid, &[]);
+                };
+                match code {
+                    op::GET_OBJECT_INFO => self.data(code, tid, &obj.info.encode()),
+                    op::GET_OBJECT => self.data(code, tid, &obj.data),
+                    op::GET_THUMB if obj.thumb.is_empty() => {
+                        return self.respond(rc::NO_THUMBNAIL_PRESENT, tid, &[]);
+                    }
+                    op::GET_THUMB => self.data(code, tid, &obj.thumb),
+                    _ => {
+                        let start = (arg(1) as usize).min(obj.data.len());
+                        let end = start.saturating_add(arg(2) as usize).min(obj.data.len());
+                        self.data(code, tid, &obj.data[start..end]);
+                        return self.respond(rc::OK, tid, &[(end - start) as u32]);
+                    }
+                }
+                self.respond(rc::OK, tid, &[]);
+            }
+            op::DELETE_OBJECT => {
+                let before = self.objects.len();
+                let h = arg(0);
+                self.objects.retain(|o| o.handle != h);
+                let code = if self.objects.len() < before {
+                    rc::OK
+                } else {
+                    rc::INVALID_OBJECT_HANDLE
+                };
+                self.respond(code, tid, &[]);
+            }
+            op::GET_DEVICE_PROP_DESC | op::GET_DEVICE_PROP_VALUE => {
+                let desc = match arg(0) as u16 {
+                    prop::BATTERY_LEVEL => DevicePropDesc {
+                        code: prop::BATTERY_LEVEL,
+                        datatype: datatype::UINT8,
+                        writable: false,
+                        default: PropValue::UInt(100),
+                        current: PropValue::UInt(self.battery as u128),
+                        form: PropForm::Range {
+                            min: PropValue::UInt(0),
+                            max: PropValue::UInt(100),
+                            step: PropValue::UInt(1),
+                        },
+                    },
+                    prop::DATE_TIME => DevicePropDesc {
+                        code: prop::DATE_TIME,
+                        datatype: datatype::STR,
+                        writable: true,
+                        default: PropValue::Str(String::new()),
+                        current: PropValue::Str("20261017T154500".into()),
+                        form: PropForm::None,
+                    },
+                    _ => return self.respond(rc::DEVICE_PROP_NOT_SUPPORTED, tid, &[]),
+                };
+                if code == op::GET_DEVICE_PROP_DESC {
+                    self.data(code, tid, &desc.encode());
+                } else {
+                    let mut w = fx_proto::Writer::new();
+                    desc.current.encode(&mut w, desc.datatype);
+                    self.data(code, tid, &w.finish());
+                }
+                self.respond(rc::OK, tid, &[]);
+            }
+            _ => {
+                let _ = data_in;
+                self.respond(rc::OPERATION_NOT_SUPPORTED, tid, &[]);
+            }
+        }
+    }
+}
+
+/// Operations whose request carries a data-out phase.
+fn has_data_out(code: u16) -> bool {
+    matches!(
+        code,
+        op::SET_DEVICE_PROP_VALUE | op::SEND_OBJECT_INFO | op::SEND_OBJECT
+    )
+}
+
+impl PtpTransport for SimCamera {
+    async fn send(&mut self, data: &[u8]) -> Result<(), TransportError> {
+        let header =
+            ContainerHeader::decode(data).map_err(|e| TransportError::Usb(e.to_string()))?;
+        match header.kind {
+            ContainerKind::Command => {
+                let cmd =
+                    Container::decode(data).map_err(|e| TransportError::Usb(e.to_string()))?;
+                if has_data_out(cmd.code) {
+                    self.pending = Some(cmd);
+                } else {
+                    self.handle_command(cmd, None);
+                }
+            }
+            ContainerKind::Data => {
+                if let Some(cmd) = self.pending.take() {
+                    self.handle_command(cmd, Some(&data[HEADER_LEN..]));
+                }
+            }
+            _ => {
+                return Err(TransportError::Usb(
+                    "host sent a response/event container".into(),
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    async fn recv(&mut self) -> Result<Vec<u8>, TransportError> {
+        if self.outbox.is_empty() {
+            return Err(TransportError::Timeout);
+        }
+        let n = self.chunk.min(self.outbox.len());
+        Ok(self.outbox.drain(..n).collect())
+    }
+
+    fn describe(&self) -> String {
+        "simulated X-T200".into()
+    }
+}
+
+/// A recognisable test image: a gradient whose hue shifts with `seed`, with a frame number bar.
+fn jpeg(w: u32, h: u32, seed: u32) -> Vec<u8> {
+    let hue = (seed * 47 % 360) as f32;
+    let img = image::RgbImage::from_fn(w, h, |x, y| {
+        let t = x as f32 / w as f32;
+        let v = 0.35 + 0.65 * (1.0 - y as f32 / h as f32);
+        let (r, g, b) = hsv((hue + 60.0 * t) % 360.0, 0.55, v);
+        if y > h * 9 / 10 && x < w * (seed % 10 + 1) / 10 {
+            image::Rgb([240, 240, 240])
+        } else {
+            image::Rgb([r, g, b])
+        }
+    });
+    let mut out = Vec::new();
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 80)
+        .encode_image(&img)
+        .unwrap();
+    out
+}
+
+fn hsv(h: f32, s: f32, v: f32) -> (u8, u8, u8) {
+    let c = v * s;
+    let x = c * (1.0 - ((h / 60.0) % 2.0 - 1.0).abs());
+    let m = v - c;
+    let (r, g, b) = match (h / 60.0) as u32 {
+        0 => (c, x, 0.0),
+        1 => (x, c, 0.0),
+        2 => (0.0, c, x),
+        3 => (0.0, x, c),
+        4 => (x, 0.0, c),
+        _ => (c, 0.0, x),
+    };
+    (
+        ((r + m) * 255.0) as u8,
+        ((g + m) * 255.0) as u8,
+        ((b + m) * 255.0) as u8,
+    )
+}

@@ -1,0 +1,23 @@
+[package]
+name = "fx-desktop"
+description = "Linux desktop app for the X-T200 companion (iced)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "xt200-companion"
+path = "src/main.rs"
+
+[dependencies]
+fx-proto.workspace = true
+fx-transport = { workspace = true, features = ["sim"] }
+fx-session.workspace = true
+fx-model.workspace = true
+fx-v4l.workspace = true
+iced = { version = "0.14", features = ["image", "tokio"] }
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+directories.workspace = true

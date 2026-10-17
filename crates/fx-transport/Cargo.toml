@@ -1,0 +1,20 @@
+[package]
+name = "fx-transport"
+description = "The PtpTransport seam plus Rust implementations: USB PTP (nusb) and a simulated camera."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+fx-proto.workspace = true
+nusb.workspace = true
+futures-lite.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+tokio = { workspace = true, features = ["time"] }
+image = { version = "0.25", default-features = false, features = ["jpeg"], optional = true }
+
+[features]
+default = ["sim"]
+# In-memory PTP responder for tests, demos and UI work without a camera.
+sim = ["dep:image"]

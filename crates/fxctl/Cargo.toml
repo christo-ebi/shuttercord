@@ -1,0 +1,19 @@
+[package]
+name = "fxctl"
+description = "Command-line client for the X-T200 companion core (dev tool, plan §7)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+fx-proto.workspace = true
+fx-transport = { workspace = true, features = ["sim"] }
+fx-session.workspace = true
+fx-model.workspace = true
+fx-v4l.workspace = true
+anyhow.workspace = true
+clap.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+directories.workspace = true

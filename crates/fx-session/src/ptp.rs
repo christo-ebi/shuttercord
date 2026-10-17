@@ -1,0 +1,431 @@
+//! PTP transactions (ISO 15740 §9) and the browse/download operations built on them.
+
+use fx_proto::{
+    Container, ContainerHeader, ContainerKind, DecodeError, Reader,
+    codes::{self, operations as op, responses as rc},
+    container::{HEADER_LEN, data_header},
+    dataset::{DeviceInfo, DevicePropDesc, ObjectInfo, StorageInfo},
+    policy::{Blocked, Policy},
+};
+use fx_transport::{PtpTransport, TransportError};
+
+#[derive(Debug, thiserror::Error)]
+pub enum SessionError {
+    #[error(transparent)]
+    Transport(#[from] TransportError),
+    #[error("malformed data from camera: {0}")]
+    Decode(#[from] DecodeError),
+    #[error("camera answered {name} (0x{code:04X}) to {op}")]
+    Response { code: u16, name: String, op: String },
+    #[error("blocked by safety policy: {0}")]
+    Blocked(#[from] Blocked),
+    #[error("protocol error: {0}")]
+    Protocol(String),
+    #[error("I/O error: {0}")]
+    Io(#[from] std::io::Error),
+}
+
+impl SessionError {
+    pub fn response_code(&self) -> Option<u16> {
+        match self {
+            Self::Response { code, .. } => Some(*code),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Response {
+    pub code: u16,
+    pub params: Vec<u32>,
+}
+
+/// One file or folder on the camera, with its path from the storage root.
+#[derive(Debug, Clone)]
+pub struct CameraEntry {
+    pub handle: u32,
+    pub path: String,
+    pub info: ObjectInfo,
+}
+
+pub struct PtpSession<T: PtpTransport> {
+    transport: T,
+    policy: Policy,
+    next_tid: u32,
+    session_open: bool,
+    leftover: Vec<u8>,
+    device_info: Option<DeviceInfo>,
+}
+
+impl<T: PtpTransport> PtpSession<T> {
+    pub fn new(transport: T, policy: Policy) -> Self {
+        Self {
+            transport,
+            policy,
+            next_tid: 0,
+            session_open: false,
+            leftover: Vec::new(),
+            device_info: None,
+        }
+    }
+
+    pub fn transport(&self) -> &T {
+        &self.transport
+    }
+
+    pub fn transport_mut(&mut self) -> &mut T {
+        &mut self.transport
+    }
+
+    pub fn policy(&self) -> Policy {
+        self.policy
+    }
+
+    pub fn device_info(&self) -> Option<&DeviceInfo> {
+        self.device_info.as_ref()
+    }
+
+    /// GetDeviceInfo, then OpenSession. Tolerates a session left open by a previous run.
+    pub async fn open(&mut self) -> Result<&DeviceInfo, SessionError> {
+        let info = DeviceInfo::decode(&self.get_data(op::GET_DEVICE_INFO, &[]).await?)?;
+        tracing::info!(model = %info.model, version = %info.device_version, "camera identified");
+        self.device_info = Some(info);
+        match self
+            .transaction(op::OPEN_SESSION, &[1], None, &mut |_, _| {})
+            .await
+        {
+            Ok(_) => {}
+            Err(e) if e.response_code() == Some(rc::SESSION_ALREADY_OPEN) => {
+                tracing::warn!("session was already open; reusing it");
+            }
+            Err(e) => return Err(e),
+        }
+        self.next_tid = 1;
+        self.session_open = true;
+        Ok(self.device_info.as_ref().unwrap())
+    }
+
+    pub async fn close(&mut self) -> Result<(), SessionError> {
+        if self.session_open {
+            self.session_open = false;
+            self.transaction(op::CLOSE_SESSION, &[], None, &mut |_, _| {})
+                .await?;
+        }
+        Ok(())
+    }
+
+    /// Run one transaction. Incoming data is streamed to `sink(chunk, total_len)`.
+    pub async fn transaction(
+        &mut self,
+        code: u16,
+        params: &[u32],
+        data_out: Option<&[u8]>,
+        sink: &mut (dyn FnMut(&[u8], u64) + Send),
+    ) -> Result<Response, SessionError> {
+        self.policy
+            .check(code, params.first().copied(), data_out.is_some())?;
+        // Operations outside a session, including OpenSession itself, use transaction ID 0.
+        let tid = if self.session_open { self.next_tid } else { 0 };
+        self.leftover.clear();
+        tracing::trace!(op = %op_name(code), tid, ?params, "command");
+        self.transport
+            .send(&Container::command(code, tid, params).encode())
+            .await?;
+        if let Some(payload) = data_out {
+            let mut buf = data_header(code, tid, payload.len()).to_vec();
+            buf.extend_from_slice(payload);
+            self.transport.send(&buf).await?;
+        }
+
+        let response = loop {
+            let header = self.read_header().await?;
+            match header.kind {
+                ContainerKind::Data => {
+                    let total = header.payload_len().ok_or_else(|| {
+                        SessionError::Protocol(
+                            "objects larger than 4 GiB are not supported yet".into(),
+                        )
+                    })?;
+                    self.read_payload(total, sink).await?;
+                }
+                ContainerKind::Response => {
+                    let body_len = header.length as usize - HEADER_LEN;
+                    let mut raw = header.encode().to_vec();
+                    raw.extend(self.read_exact(body_len).await?);
+                    let c = Container::decode(&raw)?;
+                    if c.transaction_id != tid {
+                        return Err(SessionError::Protocol(format!(
+                            "response for transaction {} while waiting for {tid}",
+                            c.transaction_id
+                        )));
+                    }
+                    break Response {
+                        code: c.code,
+                        params: c.params,
+                    };
+                }
+                ContainerKind::Event => {
+                    // Events belong on the interrupt endpoint; skip one that strays onto bulk.
+                    let body_len = header.length as usize - HEADER_LEN;
+                    self.read_exact(body_len).await?;
+                }
+                ContainerKind::Command => {
+                    return Err(SessionError::Protocol(
+                        "camera sent a command container".into(),
+                    ));
+                }
+            }
+        };
+        if self.session_open {
+            self.next_tid = self.next_tid.wrapping_add(1).max(1);
+        }
+        if response.code != rc::OK {
+            return Err(SessionError::Response {
+                code: response.code,
+                name: codes::label(codes::responses::name(response.code), response.code),
+                op: op_name(code),
+            });
+        }
+        Ok(response)
+    }
+
+    async fn fill(&mut self) -> Result<(), SessionError> {
+        let chunk = self.transport.recv().await?;
+        self.leftover.extend_from_slice(&chunk);
+        Ok(())
+    }
+
+    async fn read_exact(&mut self, n: usize) -> Result<Vec<u8>, SessionError> {
+        while self.leftover.len() < n {
+            self.fill().await?;
+        }
+        Ok(self.leftover.drain(..n).collect())
+    }
+
+    async fn read_header(&mut self) -> Result<ContainerHeader, SessionError> {
+        let raw = self.read_exact(HEADER_LEN).await?;
+        Ok(ContainerHeader::decode(&raw)?)
+    }
+
+    async fn read_payload(
+        &mut self,
+        total: u64,
+        sink: &mut (dyn FnMut(&[u8], u64) + Send),
+    ) -> Result<(), SessionError> {
+        let mut remaining = total;
+        while remaining > 0 {
+            if self.leftover.is_empty() {
+                self.fill().await?;
+            }
+            let take = (remaining as usize).min(self.leftover.len());
+            sink(&self.leftover[..take], total);
+            self.leftover.drain(..take);
+            remaining -= take as u64;
+        }
+        Ok(())
+    }
+
+    /// Run a transaction and collect its data phase in memory.
+    pub async fn get_data(&mut self, code: u16, params: &[u32]) -> Result<Vec<u8>, SessionError> {
+        let mut out = Vec::new();
+        self.transaction(code, params, None, &mut |chunk, total| {
+            if out.is_empty() {
+                out.reserve(total as usize);
+            }
+            out.extend_from_slice(chunk);
+        })
+        .await?;
+        Ok(out)
+    }
+
+    pub async fn storage_ids(&mut self) -> Result<Vec<u32>, SessionError> {
+        Ok(Reader::new(&self.get_data(op::GET_STORAGE_I_DS, &[]).await?).u32_array()?)
+    }
+
+    pub async fn storage_info(&mut self, storage: u32) -> Result<StorageInfo, SessionError> {
+        Ok(StorageInfo::decode(
+            &self.get_data(op::GET_STORAGE_INFO, &[storage]).await?,
+        )?)
+    }
+
+    /// Handles in `storage` (0xFFFFFFFF = all stores) under `parent` (0 = everything).
+    pub async fn object_handles(
+        &mut self,
+        storage: u32,
+        parent: u32,
+    ) -> Result<Vec<u32>, SessionError> {
+        Ok(Reader::new(
+            &self
+                .get_data(op::GET_OBJECT_HANDLES, &[storage, 0, parent])
+                .await?,
+        )
+        .u32_array()?)
+    }
+
+    pub async fn object_info(&mut self, handle: u32) -> Result<ObjectInfo, SessionError> {
+        Ok(ObjectInfo::decode(
+            &self.get_data(op::GET_OBJECT_INFO, &[handle]).await?,
+        )?)
+    }
+
+    pub async fn thumbnail(&mut self, handle: u32) -> Result<Vec<u8>, SessionError> {
+        self.get_data(op::GET_THUMB, &[handle]).await
+    }
+
+    /// Stream an object's bytes to `sink(chunk, total)`.
+    pub async fn download(
+        &mut self,
+        handle: u32,
+        sink: &mut (dyn FnMut(&[u8], u64) + Send),
+    ) -> Result<(), SessionError> {
+        self.transaction(op::GET_OBJECT, &[handle], None, sink)
+            .await
+            .map(|_| ())
+    }
+
+    pub async fn delete(&mut self, handle: u32) -> Result<(), SessionError> {
+        self.transaction(op::DELETE_OBJECT, &[handle, 0], None, &mut |_, _| {})
+            .await
+            .map(|_| ())
+    }
+
+    pub async fn prop_desc(&mut self, code: u16) -> Result<DevicePropDesc, SessionError> {
+        Ok(DevicePropDesc::decode(
+            &self
+                .get_data(op::GET_DEVICE_PROP_DESC, &[code as u32])
+                .await?,
+        )?)
+    }
+
+    /// Every object on every store, with folder paths resolved, files only, sorted by path.
+    pub async fn list_files(&mut self) -> Result<Vec<CameraEntry>, SessionError> {
+        let mut all = Vec::new();
+        for storage in self.storage_ids().await? {
+            // Skip absent stores (empty slot) rather than failing the listing.
+            match self.object_handles(storage, 0).await {
+                Ok(handles) => {
+                    for h in handles {
+                        all.push((h, self.object_info(h).await?));
+                    }
+                }
+                Err(e) if e.response_code() == Some(rc::STORE_NOT_AVAILABLE) => continue,
+                Err(e) => return Err(e),
+            }
+        }
+        let path_of = |mut parent: u32, name: &str| {
+            let mut parts = vec![name.to_string()];
+            let mut guard = 0;
+            while parent != 0 && parent != 0xFFFF_FFFF && guard < 32 {
+                let Some((_, p)) = all.iter().find(|(h, _)| *h == parent) else {
+                    break;
+                };
+                parts.push(p.filename.clone());
+                parent = p.parent_object;
+                guard += 1;
+            }
+            parts.reverse();
+            parts.join("/")
+        };
+        let mut files: Vec<CameraEntry> = all
+            .iter()
+            .filter(|(_, i)| !i.is_folder())
+            .map(|(h, i)| CameraEntry {
+                handle: *h,
+                path: path_of(i.parent_object, &i.filename),
+                info: i.clone(),
+            })
+            .collect();
+        files.sort_by(|a, b| a.path.cmp(&b.path));
+        Ok(files)
+    }
+}
+
+pub fn op_name(code: u16) -> String {
+    codes::label(codes::operations::name(code), code)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use fx_transport::sim::SimCamera;
+
+    async fn opened(n: u32, policy: Policy) -> PtpSession<SimCamera> {
+        let mut s = PtpSession::new(SimCamera::new(n), policy);
+        s.open().await.unwrap();
+        s
+    }
+
+    #[tokio::test]
+    async fn open_and_list() {
+        let mut s = opened(5, Policy::default()).await;
+        assert_eq!(s.device_info().unwrap().manufacturer, "FUJIFILM");
+        let files = s.list_files().await.unwrap();
+        assert_eq!(files.len(), 7);
+        assert_eq!(files[0].path, "DCIM/100_FUJI/DSCF0001.JPG");
+        assert!(files.iter().any(|f| f.path.ends_with(".RAF")));
+    }
+
+    #[tokio::test]
+    async fn download_multi_chunk_object() {
+        let mut s = opened(1, Policy::default()).await;
+        let raf = s
+            .transport()
+            .objects
+            .iter()
+            .find(|o| o.handle == 900)
+            .unwrap()
+            .data
+            .clone();
+        let mut got = Vec::new();
+        let mut calls = 0;
+        s.download(900, &mut |c, total| {
+            assert_eq!(total, raf.len() as u64);
+            calls += 1;
+            got.extend_from_slice(c);
+        })
+        .await
+        .unwrap();
+        assert_eq!(got, raf);
+        assert!(calls > 10, "expected streaming in chunks, got {calls}");
+        // The next transaction still lines up after a large transfer.
+        assert_eq!(
+            s.storage_ids().await.unwrap(),
+            vec![fx_transport::sim::STORAGE_ID]
+        );
+    }
+
+    #[tokio::test]
+    async fn thumbnails_and_errors() {
+        let mut s = opened(2, Policy::default()).await;
+        let thumb = s.thumbnail(100).await.unwrap();
+        assert_eq!(&thumb[..2], &[0xFF, 0xD8]);
+        let err = s.thumbnail(900).await.unwrap_err();
+        assert_eq!(err.response_code(), Some(rc::NO_THUMBNAIL_PRESENT));
+        let err = s.object_info(12345).await.unwrap_err();
+        assert_eq!(err.response_code(), Some(rc::INVALID_OBJECT_HANDLE));
+    }
+
+    #[tokio::test]
+    async fn delete_needs_scratch_policy() {
+        let mut s = opened(2, Policy::default()).await;
+        assert!(matches!(s.delete(100).await, Err(SessionError::Blocked(_))));
+        assert!(
+            !s.transport().log.contains(&op::DELETE_OBJECT),
+            "blocked op must not reach the camera"
+        );
+
+        let mut s = opened(2, Policy { scratch_card: true }).await;
+        s.delete(100).await.unwrap();
+        assert_eq!(s.list_files().await.unwrap().len(), 3);
+    }
+
+    #[tokio::test]
+    async fn props() {
+        let mut s = opened(0, Policy::default()).await;
+        let d = s
+            .prop_desc(fx_proto::codes::properties::BATTERY_LEVEL)
+            .await
+            .unwrap();
+        assert_eq!(d.current, fx_proto::dataset::PropValue::UInt(67));
+    }
+}

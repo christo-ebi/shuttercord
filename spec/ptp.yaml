@@ -1,0 +1,139 @@
+# PTP code tables. Every entry cites its source; build.rs in fx-proto turns this
+# file into Rust tables. Vendor (Fujifilm) codes only go in after a capture on
+# the X-T200 confirms them (see xt200-companion-plan.md §2, "Spec as the record").
+#
+# Sources:
+#   iso15740 — ISO 15740:2013 (PTP), public standard
+#   plan     — xt200-companion-plan.md §10.1 (blocklist), itself citing libfuji as a hint
+
+operations:
+  - { code: 0x1001, name: GetDeviceInfo, source: iso15740 }
+  - { code: 0x1002, name: OpenSession, source: iso15740 }
+  - { code: 0x1003, name: CloseSession, source: iso15740 }
+  - { code: 0x1004, name: GetStorageIDs, source: iso15740 }
+  - { code: 0x1005, name: GetStorageInfo, source: iso15740 }
+  - { code: 0x1006, name: GetNumObjects, source: iso15740 }
+  - { code: 0x1007, name: GetObjectHandles, source: iso15740 }
+  - { code: 0x1008, name: GetObjectInfo, source: iso15740 }
+  - { code: 0x1009, name: GetObject, source: iso15740 }
+  - { code: 0x100A, name: GetThumb, source: iso15740 }
+  - { code: 0x100B, name: DeleteObject, source: iso15740 }
+  - { code: 0x100C, name: SendObjectInfo, source: iso15740 }
+  - { code: 0x100D, name: SendObject, source: iso15740 }
+  - { code: 0x100E, name: InitiateCapture, source: iso15740 }
+  - { code: 0x100F, name: FormatStore, source: iso15740 }
+  - { code: 0x1010, name: ResetDevice, source: iso15740 }
+  - { code: 0x1011, name: SelfTest, source: iso15740 }
+  - { code: 0x1012, name: SetObjectProtection, source: iso15740 }
+  - { code: 0x1013, name: PowerDown, source: iso15740 }
+  - { code: 0x1014, name: GetDevicePropDesc, source: iso15740 }
+  - { code: 0x1015, name: GetDevicePropValue, source: iso15740 }
+  - { code: 0x1016, name: SetDevicePropValue, source: iso15740 }
+  - { code: 0x1017, name: ResetDevicePropValue, source: iso15740 }
+  - { code: 0x1018, name: TerminateOpenCapture, source: iso15740 }
+  - { code: 0x1019, name: MoveObject, source: iso15740 }
+  - { code: 0x101A, name: CopyObject, source: iso15740 }
+  - { code: 0x101B, name: GetPartialObject, source: iso15740 }
+  - { code: 0x101C, name: InitiateOpenCapture, source: iso15740 }
+  - { code: 0x900C, name: FujiVendor900C, source: plan, note: "writes to SD card; blocklisted" }
+  - { code: 0x900D, name: FujiVendor900D, source: plan, note: "writes to SD card; blocklisted" }
+  - { code: 0x901D, name: FujiVendor901D, source: plan, note: "writes to SD card; blocklisted" }
+
+responses:
+  - { code: 0x2001, name: OK, source: iso15740 }
+  - { code: 0x2002, name: GeneralError, source: iso15740 }
+  - { code: 0x2003, name: SessionNotOpen, source: iso15740 }
+  - { code: 0x2004, name: InvalidTransactionID, source: iso15740 }
+  - { code: 0x2005, name: OperationNotSupported, source: iso15740 }
+  - { code: 0x2006, name: ParameterNotSupported, source: iso15740 }
+  - { code: 0x2007, name: IncompleteTransfer, source: iso15740 }
+  - { code: 0x2008, name: InvalidStorageID, source: iso15740 }
+  - { code: 0x2009, name: InvalidObjectHandle, source: iso15740 }
+  - { code: 0x200A, name: DevicePropNotSupported, source: iso15740 }
+  - { code: 0x200B, name: InvalidObjectFormatCode, source: iso15740 }
+  - { code: 0x200C, name: StoreFull, source: iso15740 }
+  - { code: 0x200D, name: ObjectWriteProtected, source: iso15740 }
+  - { code: 0x200E, name: StoreReadOnly, source: iso15740 }
+  - { code: 0x200F, name: AccessDenied, source: iso15740 }
+  - { code: 0x2010, name: NoThumbnailPresent, source: iso15740 }
+  - { code: 0x2011, name: SelfTestFailed, source: iso15740 }
+  - { code: 0x2012, name: PartialDeletion, source: iso15740 }
+  - { code: 0x2013, name: StoreNotAvailable, source: iso15740 }
+  - { code: 0x2014, name: SpecificationByFormatUnsupported, source: iso15740 }
+  - { code: 0x2015, name: NoValidObjectInfo, source: iso15740 }
+  - { code: 0x2016, name: InvalidCodeFormat, source: iso15740 }
+  - { code: 0x2017, name: UnknownVendorCode, source: iso15740 }
+  - { code: 0x2018, name: CaptureAlreadyTerminated, source: iso15740 }
+  - { code: 0x2019, name: DeviceBusy, source: iso15740 }
+  - { code: 0x201A, name: InvalidParentObject, source: iso15740 }
+  - { code: 0x201B, name: InvalidDevicePropFormat, source: iso15740 }
+  - { code: 0x201C, name: InvalidDevicePropValue, source: iso15740 }
+  - { code: 0x201D, name: InvalidParameter, source: iso15740 }
+  - { code: 0x201E, name: SessionAlreadyOpen, source: iso15740 }
+  - { code: 0x201F, name: TransactionCancelled, source: iso15740 }
+  - { code: 0x2020, name: SpecificationOfDestinationUnsupported, source: iso15740 }
+
+events:
+  - { code: 0x4001, name: CancelTransaction, source: iso15740 }
+  - { code: 0x4002, name: ObjectAdded, source: iso15740 }
+  - { code: 0x4003, name: ObjectRemoved, source: iso15740 }
+  - { code: 0x4004, name: StoreAdded, source: iso15740 }
+  - { code: 0x4005, name: StoreRemoved, source: iso15740 }
+  - { code: 0x4006, name: DevicePropChanged, source: iso15740 }
+  - { code: 0x4007, name: ObjectInfoChanged, source: iso15740 }
+  - { code: 0x4008, name: DeviceInfoChanged, source: iso15740 }
+  - { code: 0x4009, name: RequestObjectTransfer, source: iso15740 }
+  - { code: 0x400A, name: StoreFull, source: iso15740 }
+  - { code: 0x400B, name: DeviceReset, source: iso15740 }
+  - { code: 0x400C, name: StorageInfoChanged, source: iso15740 }
+  - { code: 0x400D, name: CaptureComplete, source: iso15740 }
+  - { code: 0x400E, name: UnreportedStatus, source: iso15740 }
+
+properties:
+  - { code: 0x5001, name: BatteryLevel, source: iso15740 }
+  - { code: 0x5002, name: FunctionalMode, source: iso15740 }
+  - { code: 0x5003, name: ImageSize, source: iso15740 }
+  - { code: 0x5004, name: CompressionSetting, source: iso15740 }
+  - { code: 0x5005, name: WhiteBalance, source: iso15740 }
+  - { code: 0x5006, name: RGBGain, source: iso15740 }
+  - { code: 0x5007, name: FNumber, source: iso15740 }
+  - { code: 0x5008, name: FocalLength, source: iso15740 }
+  - { code: 0x5009, name: FocusDistance, source: iso15740 }
+  - { code: 0x500A, name: FocusMode, source: iso15740 }
+  - { code: 0x500B, name: ExposureMeteringMode, source: iso15740 }
+  - { code: 0x500C, name: FlashMode, source: iso15740 }
+  - { code: 0x500D, name: ExposureTime, source: iso15740 }
+  - { code: 0x500E, name: ExposureProgramMode, source: iso15740 }
+  - { code: 0x500F, name: ExposureIndex, source: iso15740 }
+  - { code: 0x5010, name: ExposureBiasCompensation, source: iso15740 }
+  - { code: 0x5011, name: DateTime, source: iso15740 }
+  - { code: 0x5012, name: CaptureDelay, source: iso15740 }
+  - { code: 0x5013, name: StillCaptureMode, source: iso15740 }
+  - { code: 0x5014, name: Contrast, source: iso15740 }
+  - { code: 0x5015, name: Sharpness, source: iso15740 }
+  - { code: 0x5016, name: DigitalZoom, source: iso15740 }
+  - { code: 0x5017, name: EffectMode, source: iso15740 }
+  - { code: 0x5018, name: BurstNumber, source: iso15740 }
+  - { code: 0x5019, name: BurstInterval, source: iso15740 }
+  - { code: 0x501A, name: TimelapseNumber, source: iso15740 }
+  - { code: 0x501B, name: TimelapseInterval, source: iso15740 }
+  - { code: 0x501C, name: FocusMeteringMode, source: iso15740 }
+  - { code: 0x501D, name: UploadURL, source: iso15740 }
+  - { code: 0x501E, name: Artist, source: iso15740 }
+  - { code: 0x501F, name: CopyrightInfo, source: iso15740 }
+  - { code: 0xD17F, name: FujiResetSetting, source: plan, note: "never write; blocklisted" }
+
+object_formats:
+  - { code: 0x3000, name: Undefined, source: iso15740 }
+  - { code: 0x3001, name: Association, source: iso15740 }
+  - { code: 0x3002, name: Script, source: iso15740 }
+  - { code: 0x3004, name: Text, source: iso15740 }
+  - { code: 0x3006, name: DPOF, source: iso15740 }
+  - { code: 0x3008, name: WAV, source: iso15740 }
+  - { code: 0x300A, name: AVI, source: iso15740 }
+  - { code: 0x300B, name: MPEG, source: iso15740 }
+  - { code: 0x300D, name: QuickTime, source: iso15740 }
+  - { code: 0x3800, name: UndefinedImage, source: iso15740 }
+  - { code: 0x3801, name: ExifJpeg, source: iso15740 }
+  - { code: 0x3808, name: JFIF, source: iso15740 }
+  - { code: 0x380D, name: TIFF, source: iso15740 }
