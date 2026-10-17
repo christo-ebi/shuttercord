@@ -16,7 +16,7 @@ parts this codebase already implements.
 | --- | --- | --- | --- | --- |
 | **USB-C** | USB MODE → USB CARD READER | PTP (ISO 15740) | List, download, delete files | ✅ Implemented |
 | **USB-C** | USB MODE → USB WEBCAM | UVC (USB Video Class) | Camera as a webcam | ✅ Preview via Linux `uvcvideo` |
-| **Bluetooth LE** | Bluetooth SETTINGS → PAIRING REGISTRATION | Vendor GATT services | Pairing, clock/GPS sync, remote shutter, waking Wi-Fi | ⏳ Phase 2 |
+| **Bluetooth LE** | Bluetooth SETTINGS → PAIRING REGISTRATION | Vendor GATT services | Pairing, clock/GPS sync, remote shutter, waking Wi-Fi | 🔶 Read-only probe; features pending captures |
 | **Wi-Fi** | WIRELESS COMMUNICATION (camera is the access point) | Fuji-flavoured PTP/IP | Remote shooting with live view, wireless browsing | ⏳ Phase 3 |
 | **Wi-Fi** | PC AUTO SAVE (camera joins your network) | Discovery + PTP/IP | Camera pushes new shots to a PC | ⏳ Phase 3 |
 
@@ -164,7 +164,7 @@ userspace (plan §8).
 
 ---
 
-## 4. Bluetooth LE *(Phase 2 — not implemented)*
+## 4. Bluetooth LE *(Phase 2: probe implemented, features pending captures)*
 
 BLE is a **control plane**. It is too slow for images, so it handles small commands:
 
@@ -176,15 +176,93 @@ BLE is a **control plane**. It is too slow for images, so it handles small comma
 - **Wi-Fi handover.** The camera hands over its SSID and password over GATT, then
   brings up its access point.
 
-The GATT service UUIDs known from libfuji are listed in the plan, §3
-*(unconfirmed on the X-T200)*.
+**The X-T200's GATT map is captured** (`spec/ble.md`, cap-ble-20261017-gatt). All
+eight UUIDs from libfuji are **services** on the camera, alongside the standard
+Generic Access, Generic Attribute and Device Information services:
+
+| Service | Characteristics (flags) | Purpose (libfuji hint) |
+| --- | --- | --- |
+| `117c4142…` advertised | 4 × read | Unknown; it's the UUID the camera advertises |
+| `15ca59fe…` lens/firmware | 2 × read | Lens name, firmware |
+| `91f1de68…` **legacy pairing** | 5 × write, 1 × read/write | Token + client name |
+| `4e941240…` Wi-Fi credentials | 3 × read | SSID / password |
+| `4c0020fe…` notifications | 3 × read/indicate, 2 × read/notify, 1 × read | Wi-Fi ready, geotag request |
+| `6514eb81…` shutter | 6 × write | Release / press / focus, Wi-Fi trigger |
+| `e872b11f…` time | 1 × write | Clock sync |
+| `3b46ec2b…` geotag | 1 × write | Location sync |
+
+**The X-T200 uses legacy pairing**: the secure-pairing service `123d8f06…` is
+absent.
+
+**How the official app pairs** (from an Android HCI snoop log, `spec/ble.md`):
+
+1. In PAIRING REGISTRATION, the camera advertises a 4-byte **token** in its
+   manufacturer data (`d8 04 02 TT TT TT TT`).
+2. The app connects and writes that token to `FujiPairingToken`, then its name to
+   `FujiPairingClientName`. No Bluetooth-level (SMP) pairing or encryption is
+   involved.
+3. The app keeps the token and repeats step 2 at the start of **every** later
+   connection. That is what unlocks the vendor characteristics.
+4. It then reads the Wi-Fi SSID and device info and subscribes to the notification
+   service. The **camera then asks** for the time (`FujiTimeRequest` = `01`) and
+   sometimes a location (`FujiGeotagRequest`). The app answers each request with
+   `FujiTimeSet` / `FujiGeotagSet`, and keeps the link alive by reading
+   SerialNumber every 5 s. During pairing the camera then shows "PAIRING
+   COMPLETE" with the received time and asks "SET DATE/TIME FROM SMARTPHONE?"
+   (the user presses OK). A client that writes the time unprompted gets a
+   "date/time setting failed" message instead. `fxctl ble pair` reproduces the
+   successful flow.
+5. To use Wi-Fi it writes a function code to `FujiFunctionRequest` (`04` = live
+   view shooting, `03` = import images selected on app). It waits for `01` on `FujiFunctionStatus`, then leaves
+   Bluetooth and joins the camera's open AP.
+
+The token is new for every PAIRING REGISTRATION. Standard Bluetooth (SMP) pairing
+is not used: when the phone tried it, the camera allowed it and then hung up.
+
+Two more behaviours matter for implementation:
+
+- **Unregistered clients get only the standard services.** GAP and Device
+  Information read fine (firmware `1.16`). The first read of a vendor
+  characteristic returns ATT error `0x0E` and the camera disconnects. The pairing
+  writes must therefore come first in a connection.
+- **Device Information's model number says `FUJIFILM X-A5`**, because Fuji reuses
+  the X-A5's Bluetooth firmware. Identify the body by the GAP Device Name
+  (`X-T200`), as `fx_model::by_ble_gap_name` does. What each individual characteristic does is still unknown. The spec gives
+them placeholder names (`FujiShutter_7fcf`, …) until a capture of the official app
+ties them to actions.
+
+### 4.1 BLE in five terms
+
+| Term | Meaning |
+| --- | --- |
+| **Advertisement** | A small broadcast packet the camera sends while discoverable: its address, maybe a name, service UUIDs, and **manufacturer data** (a company ID plus vendor bytes). FUJIFILM's company ID is 0x04D8. |
+| **GATT** | The tree a connected device exposes: **services** containing **characteristics**, each with a 128-bit UUID |
+| **Characteristic flags** | What you may do with it: `read`, `write`, `write-without-response`, `notify`, `indicate` |
+| **Descriptor 0x2902 (CCCD)** | The switch a client writes to turn notifications on. BlueZ does this for us on `StartNotify`. |
+| **Pairing / bonding** | Exchanging keys for an encrypted link and remembering them. Reading a protected characteristic can make BlueZ start pairing automatically, and the camera then shows a prompt. |
+
+### 4.2 How the probe reaches the radio on Linux
+
+```
+fxctl ble …  →  fx-ble-bluez  →  D-Bus (system bus)  →  bluetoothd (BlueZ)  →  kernel HCI  →  adapter
+```
+
+BlueZ owns the radio. Every program asks it over D-Bus, through objects such as
+`/org/bluez/hci0/dev_AA_BB_…/service000e/char000f`. Two consequences:
+
+- **Scan filters are merged across programs.** A desktop applet scanning at the
+  same time widens what we see, so we filter on company ID 0x04D8 ourselves.
+- **RSSI disappears when discovery stops.** The scan snapshots devices *before*
+  stopping and keeps only those heard in this window.
 
 ---
 
 ## 5. Wi-Fi *(Phase 3 — not implemented)*
 
-When the camera runs its own access point (SSID `FUJIFILM-…`) *(unconfirmed details
-from libfuji)*:
+When the camera runs its own access point, the network is **open** (no password),
+and its SSID is `FUJIFILM-X-T200-NNNN`. A client can learn the SSID over Bluetooth
+(`FujiWifiSsid`), so the handover needs no user input (both confirmed,
+`spec/ble.md`). Ports and addresses are *(unconfirmed, from libfuji)*:
 
 | Port | Purpose |
 | --- | --- |

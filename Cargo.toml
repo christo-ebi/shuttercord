@@ -14,16 +14,21 @@ fx-transport = { path = "crates/fx-transport", default-features = false }
 fx-session = { path = "crates/fx-session" }
 fx-model = { path = "crates/fx-model" }
 fx-v4l = { path = "crates/fx-v4l" }
+fx-ble-bluez = { path = "crates/fx-ble-bluez" }
+fx-store = { path = "crates/fx-store" }
 anyhow = "1"
 thiserror = "2"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "fs", "io-util"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "fs", "io-util", "signal"] }
 nusb = "0.2.8"
 futures-lite = "2"
 clap = { version = "4", features = ["derive"] }
 libc = "0.2"
 directories = "6"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+zbus = { version = "6", default-features = false, features = ["tokio", "proxy"] }
 
 # Image decoding and the GUI stack are unusably slow unoptimised; keep our own crates debuggable.
 [profile.dev.package."*"]

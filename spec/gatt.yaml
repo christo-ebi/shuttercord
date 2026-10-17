@@ -1,0 +1,109 @@
+# Bluetooth LE identifiers. build.rs in fx-proto turns this file into
+# `fx_proto::gatt`. One flow mapping per line; `uuid` is either a 16-bit SIG
+# number (0x180A) or a full 128-bit UUID.
+#
+# Sources:
+#   sig          — Bluetooth SIG Assigned Numbers (public)
+#   core-spec    — Bluetooth Core Specification (public)
+#   libfuji-hint — listed in xt200-companion-plan.md §3 from libfuji; not seen
+#                  on the X-T200.
+#   cap-ble-20261017-scan — `fxctl ble scan` on Chris's X-T200 in PAIRING
+#                  REGISTRATION mode (see spec/ble.md).
+#   cap-ble-20261017-gatt — `fxctl ble gatt --no-read` on the same camera.
+#   cap-ble-20261017-app  — Android HCI snoop log of FUJIFILM Camera Remote pairing
+#                  and using the camera (two connections, 20:40 and 20:42).
+#   cap-ble-20261017-functions — second snoop log: re-pairing, time sync, then
+#                  "Live view shooting" (21:01–21:02).
+#   cap-ble-20261017-import — third snoop log: "Import images selected on app"
+#                  from the home screen (21:27), confirmed by app screenshots.
+#
+# Characteristics whose role the app capture showed have real names; the rest
+# keep placeholders, <service>_<first 4 hex digits>, until a capture explains them. Rename them then
+# (code refers to them by constant, so a rename is a compile-checked change).
+#
+# libfuji's scan filter also uses advertised UUIDs starting a9d2b304… and
+# af854c2e… (plan §10.4). Add them once the full values are captured.
+
+company_ids:
+  - { id: 0x04D8, name: FUJIFILM, source: cap-ble-20261017-scan, note: "first seen in plan §3" }
+
+# ATT error codes (Bluetooth Core Specification, Vol 3, Part F, §3.4.1.1).
+att_errors:
+  - { code: 0x01, name: InvalidHandle, source: core-spec }
+  - { code: 0x02, name: ReadNotPermitted, source: core-spec }
+  - { code: 0x03, name: WriteNotPermitted, source: core-spec }
+  - { code: 0x04, name: InvalidPdu, source: core-spec }
+  - { code: 0x05, name: InsufficientAuthentication, source: core-spec }
+  - { code: 0x06, name: RequestNotSupported, source: core-spec }
+  - { code: 0x07, name: InvalidOffset, source: core-spec }
+  - { code: 0x08, name: InsufficientAuthorization, source: core-spec }
+  - { code: 0x09, name: PrepareQueueFull, source: core-spec }
+  - { code: 0x0A, name: AttributeNotFound, source: core-spec }
+  - { code: 0x0B, name: AttributeNotLong, source: core-spec }
+  - { code: 0x0C, name: InsufficientEncryptionKeySize, source: core-spec }
+  - { code: 0x0D, name: InvalidAttributeValueLength, source: core-spec }
+  - { code: 0x0E, name: UnlikelyError, source: core-spec, note: "X-T200 answers this to vendor reads before registration, then disconnects" }
+  - { code: 0x0F, name: InsufficientEncryption, source: core-spec }
+  - { code: 0x10, name: UnsupportedGroupType, source: core-spec }
+  - { code: 0x11, name: InsufficientResources, source: core-spec }
+
+sig_services:
+  - { uuid: 0x1800, name: GenericAccess, source: sig }
+  - { uuid: 0x1801, name: GenericAttribute, source: sig }
+  - { uuid: 0x180A, name: DeviceInformation, source: sig }
+  - { uuid: 0x180F, name: Battery, source: sig }
+
+sig_characteristics:
+  - { uuid: 0x2A00, name: DeviceName, source: sig }
+  - { uuid: 0x2A01, name: Appearance, source: sig }
+  - { uuid: 0x2A04, name: PeripheralPreferredConnectionParameters, source: sig }
+  - { uuid: 0x2A05, name: ServiceChanged, source: sig }
+  - { uuid: 0x2A19, name: BatteryLevel, source: sig }
+  - { uuid: 0x2A24, name: ModelNumber, source: sig }
+  - { uuid: 0x2A25, name: SerialNumber, source: sig }
+  - { uuid: 0x2A26, name: FirmwareRevision, source: sig }
+  - { uuid: 0x2A27, name: HardwareRevision, source: sig }
+  - { uuid: 0x2A28, name: SoftwareRevision, source: sig }
+  - { uuid: 0x2A29, name: ManufacturerName, source: sig }
+
+fuji_services:
+  - { uuid: 117c4142-edd4-4c77-8696-dd18eebb770a, name: FujiAdvertisedService, source: cap-ble-20261017-scan, note: "advertised in PAIRING REGISTRATION; matches libfuji 117c4142… filter; 4 read-only chars" }
+  - { uuid: 91f1de68-dff6-466e-8b65-ff13b0f16fb8, name: FujiLegacyPairing, source: cap-ble-20261017-gatt, note: "present on X-T200, so legacy pairing (libfuji: token + client name)" }
+  - { uuid: 123d8f06-62a1-4935-9322-833c531ee225, name: FujiSecurePairingStatus, source: libfuji-hint, note: "ABSENT on X-T200 (cap-ble-20261017-gatt); kept for detecting secure-pairing bodies" }
+  - { uuid: 4c0020fe-f3b6-40de-acc9-77d129067b14, name: FujiNotifications, source: cap-ble-20261017-gatt, note: "libfuji: Wi-Fi ready, geotag request" }
+  - { uuid: 4e941240-d01d-46b9-a5ea-67636806830b, name: FujiWifiCredentials, source: cap-ble-20261017-gatt, note: "libfuji: SSID / password" }
+  - { uuid: 6514eb81-4e8f-458d-aa2a-e691336cdfac, name: FujiShutter, source: cap-ble-20261017-gatt, note: "libfuji: release / press / focus; Wi-Fi trigger" }
+  - { uuid: 3b46ec2b-48ba-41fd-b1b8-ed860b60d22b, name: FujiGeotag, source: cap-ble-20261017-gatt }
+  - { uuid: e872b11f-d526-4ae1-9bb4-89a99d48fa59, name: FujiTime, source: cap-ble-20261017-gatt }
+  - { uuid: 15ca59fe-620c-464d-a987-223fab660cde, name: FujiLensFirmware, source: cap-ble-20261017-gatt, note: "libfuji: lens name / firmware" }
+
+fuji_characteristics:
+  - { uuid: 9c72c205-5740-4f17-9949-0d3fadf2f67a, name: FujiAdv_9c72, source: cap-ble-20261017-app, note: "read: 00 00 after pairing (ATT 0x0E + disconnect before pairing); role unconfirmed" }
+  - { uuid: 4bf16f6d-7264-4e76-b0d2-52cde16d2c7d, name: FujiAdv_4bf1, source: cap-ble-20261017-import, note: "read: 4 bytes; changed between the 20:40 and 20:42 connections, repeated between 21:01 and 21:27; role unknown" }
+  - { uuid: 389363e4-712e-4cf2-a72e-bfcf7fb6adc1, name: FujiAdv_3893, source: cap-ble-20261017-app, note: "read: 02 00; role unconfirmed" }
+  - { uuid: cae8c738-4bb6-4605-98c1-58331c87f3b6, name: FujiAdv_cae8, source: cap-ble-20261017-app, note: "read: 00 (1 byte); role unconfirmed" }
+  - { uuid: 68887a7a-10a7-4a4a-aadd-6f9db1abaa0e, name: FujiLensNameVersion, source: cap-ble-20261017-app, note: "read: 30 bytes, NUL-terminated ASCII lens name + version (e.g. XC35mm1.00), garbage after the NUL" }
+  - { uuid: 621a98d8-6314-4c3e-a683-eea1d6166606, name: FujiLensVersion, source: cap-ble-20261017-app, note: "read: 30 bytes, NUL-terminated ASCII lens firmware version, garbage after the NUL" }
+  - { uuid: 85b9163e-62d1-49ff-a6f5-054b4630d4a1, name: FujiPairingClientName, source: cap-ble-20261017-app, note: "write: client name, ASCII + NUL (the app sends the phone model)" }
+  - { uuid: a80be3f8-8bcb-4add-a725-170b7a53adc9, name: FujiPairing_a80b, source: cap-ble-20261017-gatt, note: "in Pairing service; flags write; role unknown" }
+  - { uuid: 7ede1988-b27e-43fc-80f4-6fec994f0552, name: FujiPairing_7ede, source: cap-ble-20261017-app, note: "read: 00 00 after pairing; role unconfirmed" }
+  - { uuid: 763514e8-c627-4b9e-b7e8-89074ad3ccc7, name: FujiPairing_7635, source: cap-ble-20261017-gatt, note: "in Pairing service; flags write; role unknown" }
+  - { uuid: aba356eb-9633-4e60-b73f-f52516dbd671, name: FujiPairingToken, source: cap-ble-20261017-app, note: "write: the 4 token bytes from the pairing-registration advertisement (mfr data after the 0x02 type byte); sent on every connection" }
+  - { uuid: eb4166b0-9cca-445e-a4e4-75b3817fd57a, name: FujiPairing_eb41, source: cap-ble-20261017-app, note: "write: 02 00 right after the client name; meaning unknown; role unconfirmed" }
+  - { uuid: bf6dc9cf-3606-4ec9-a4c8-d77576e93ea4, name: FujiWifiSsid, source: cap-ble-20261017-app, note: "read: camera AP SSID, 30-byte NUL-padded ASCII (FUJIFILM-X-T200-NNNN)" }
+  - { uuid: bd45f887-a6be-4cb7-8565-390df38bf5bf, name: FujiWifi_bd45, source: cap-ble-20261017-app, note: "read: 00 00 in both sessions; possibly security type = none (the AP is open); role unconfirmed" }
+  - { uuid: 8814441b-1d7b-4046-891d-d8f80864cc8e, name: FujiWifi_8814, source: cap-ble-20261017-import, note: "read: 00 00 right after a new pairing registration, 01 00 after one Wi-Fi session (also 01 then 02 in the first log); count of Wi-Fi sessions since registration?; role unconfirmed" }
+  - { uuid: a68e3f66-0fcc-4395-8d4c-aa980b5877fa, name: FujiFunctionStatus, source: cap-ble-20261017-functions, note: "indicate: 01 00 about 1.2-2.7 s after a FujiFunctionRequest (Wi-Fi ready; the app then leaves BLE for Wi-Fi); 00 00 after FujiShutter_7fcf presses" }
+  - { uuid: bd17ba04-b76b-4892-a545-b73ba1f74dae, name: FujiNotify_bd17, source: cap-ble-20261017-gatt, note: "in Notify service; flags read/indicate; role unknown" }
+  - { uuid: f9150137-5d40-4801-a8dc-f7fc5b01da50, name: FujiTimeRequest, source: cap-ble-20261017-import, note: "notify: 01 00 = camera asks for the time; the app writes FujiTimeSet 3-6 ms later in every capture; no request (21:27) = no time write" }
+  - { uuid: ad06c7b7-f41a-46f4-a29a-712055319122, name: FujiGeotagRequest, source: cap-ble-20261017-app, note: "notify: 01 00 = camera asks for a location; FujiGeotagSet followed both times, and no geotag was written in sessions without it; inferred" }
+  - { uuid: 049ec406-ef75-4205-a390-08fe209c51f0, name: FujiNotify_049e, source: cap-ble-20261017-gatt, note: "in Notify service; flags read/indicate; role unknown" }
+  - { uuid: 34d8c8de-e2a9-43ff-822c-7d945dd8d8e1, name: FujiNotify_34d8, source: cap-ble-20261017-app, note: "read: 01 00; role unconfirmed" }
+  - { uuid: 600655e6-3637-42f1-8fb2-44efc5c63b13, name: FujiFunctionRequest, source: cap-ble-20261017-import, note: "write: 04 00 = Live view shooting, 03 00 = Import images selected on app (both confirmed); camera answers 01 00 on FujiFunctionStatus when its Wi-Fi AP is ready" }
+  - { uuid: fb15c357-364f-49d3-b5c5-1e32c0ded038, name: FujiShutter_fb15, source: cap-ble-20261017-gatt, note: "in Shutter service; flags write; role unknown" }
+  - { uuid: 7fcf49c6-4ff0-4777-a03d-1a79166af7a8, name: FujiShutter_7fcf, source: cap-ble-20261017-app, note: "write: 01 00 then 00 00 about 0.5 s apart (press / release?); role unconfirmed" }
+  - { uuid: b1307521-7ac5-4199-aaee-9d094781ce69, name: FujiShutter_b130, source: cap-ble-20261017-gatt, note: "in Shutter service; flags write; role unknown" }
+  - { uuid: 861442ab-b94e-4935-9dd9-41e291d91374, name: FujiShutter_8614, source: cap-ble-20261017-gatt, note: "in Shutter service; flags write; role unknown" }
+  - { uuid: 43070f6c-51e0-4887-86a7-5f762bda5791, name: FujiShutter_4307, source: cap-ble-20261017-gatt, note: "in Shutter service; flags write; role unknown" }
+  - { uuid: b9bfd37f-ccad-4d36-a1ee-018e792b3edf, name: FujiTimeSet, source: cap-ble-20261017-app, note: "write: local date-time, u16 LE year, month, day, hour, minute, second (7 bytes)" }
+  - { uuid: 0f36ec14-29e5-411a-a1b6-64ee8383f090, name: FujiGeotagSet, source: cap-ble-20261017-app, note: "write: 23 bytes, i32 LE lat x1e7, i32 LE lon x1e7, i32 LE altitude m, u32 LE unknown (0/1), 7-byte UTC date-time of the fix" }

@@ -1,6 +1,7 @@
 //! The transport seam (plan §7). Protocol and session code only ever see
 //! [`PtpTransport`]; this crate supplies the Linux implementations.
 
+pub mod ble;
 #[cfg(feature = "sim")]
 pub mod sim;
 pub mod usb;

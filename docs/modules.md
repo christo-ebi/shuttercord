@@ -7,7 +7,8 @@ pieces fit together.
 ```
 crates/
 ├── fx-proto/       pure codecs, code tables, safety policy        (no I/O)
-├── fx-transport/   PtpTransport seam · USB (nusb) · simulator
+├── fx-transport/   PtpTransport + BleLink seams · USB (nusb) · simulator
+├── fx-ble-bluez/   BleLink over BlueZ D-Bus (zbus)
 ├── fx-session/     PTP transactions · browsing · import
 ├── fx-model/       per-model facts (X-T200)
 ├── fx-v4l/         V4L2 webcam capture
@@ -15,6 +16,7 @@ crates/
 └── fx-desktop/     iced GUI (binary: xt200-companion)
 spec/               protocol facts with sources (drives code generation)
 packaging/udev/     USB permissions rule
+tools/              capture analysis (btsnoop decoder)
 ```
 
 ---
@@ -26,12 +28,14 @@ Every decoder returns `Result<_, DecodeError>` and never panics on hostile input
 
 | File | Contents |
 | --- | --- |
-| `build.rs` | Reads `spec/ptp.yaml` and generates `codes.rs` (constants plus a `name(code)` lookup per section). A line parser keeps the build free of a YAML dependency, so **keep one entry per line** in the spec. |
+| `build.rs` | Reads `spec/ptp.yaml` and `spec/gatt.yaml` and generates `codes.rs` and `gatt.rs` (constants plus a `name(value)` lookup per section). 16-bit SIG UUIDs are expanded onto the Bluetooth base UUID. A line parser keeps the build free of a YAML dependency, so **keep one entry per line** in the spec. |
 | `lib.rs` | Module wiring; `codes::label(name, code)` falls back to hex for unknown codes |
 | `codec.rs` | `Reader` (cursor) and `Writer` (builder) for PTP primitives: LE integers, PTP strings, `u16`/`u32` arrays. Array counts are checked against the remaining bytes before allocating. |
 | `container.rs` | `ContainerHeader` (12-byte header), `Container` (command/response/event with ≤5 params), `data_header()` for outgoing data phases, `LENGTH_UNKNOWN` (>4 GiB marker) |
 | `dataset.rs` | `DeviceInfo`, `StorageInfo`, `ObjectInfo`, `DevicePropDesc` (+ `PropValue`, `PropForm`, `datatype` codes), `parse_ptp_datetime`. Each one has `decode` **and** `encode`, so fixtures round-trip byte for byte. |
-| `policy.rs` | `Policy { scratch_card }` and `Policy::check(code, first_param, has_data_out)`, which returns `Blocked`. See the table in [hardware.md §6](hardware.md#6-safety-things-that-can-hurt-the-camera-or-the-card). |
+| `ble_payload.rs` | Captured X-T200 BLE payloads: `PairingToken::from_advert` (manufacturer data `02` + 4 bytes; `Debug` hides the value), `client_name()`, `PAIRING_EB41_VALUE`, `BleDateTime` (7-byte time, plus `from_unix_utc`), `GeoFix` (23-byte geotag), `WifiFunction` (`04` live view, `03` import), `FUNCTION_READY` |
+| `ble.rs` | BLE identifiers: the generated tables (`company_ids::FUJIFILM`, `sig_services`, `sig_characteristics`, `fuji_services`, `fuji_characteristics`), `parse_uuid` (full form or `0xNNNN`), `uuid_to_string`, `uuid_name`, `uuid_short`, `hex`. UUIDs are plain `u128`, with no uuid crate. Payload layouts (time, geotag, shutter) belong here once captured. |
+| `policy.rs` | `Policy { scratch_card }` and `Policy::check(code, first_param, has_data_out)` for PTP, plus `check_ble_write(characteristic, data)`, the BLE allowlist; both return `Blocked`. See the table in [hardware.md §6](hardware.md#6-safety-things-that-can-hurt-the-camera-or-the-card). |
 | `mjpeg.rs` | `FrameSplitter` (cuts a byte stream into JPEGs at SOI/EOI; for Wi-Fi live view later) and `ensure_huffman_tables` (inserts the ITU T.81 Annex K tables that UVC frames omit) |
 | `ptpip.rs` | CIPA DC-005 `Packet` framing and the `init_command_request` builder. The Fuji-specific handshake is deliberately missing until captures confirm it. |
 
@@ -46,6 +50,7 @@ the default Huffman tables decode identically to an encoder's own tables.
 | File | Contents |
 | --- | --- |
 | `lib.rs` | `PtpTransport` trait, `TransportError`, `AnyTransport` (runtime switch between USB and sim) |
+| `ble.rs` | `BleLink` trait, `BleError`, `WriteKind`, `Notifications` (an mpsc receiver) |
 | `usb.rs` | `list_cameras(vendor)` returns `Vec<UsbCamera>`, each with a `UsbMode` (`Ptp` or `Webcam`, judged by interface class). `UsbTransport::open(&UsbCamera)` claims the Still Image interface, finds the bulk endpoints, and implements `send`/`recv`. `reset()` sends the PTP class "Device Reset" (0x66) and clears endpoint halts. |
 | `sim.rs` | `SimCamera::new(n)`: a PTP responder with `DCIM/100_FUJI/` holding *n* generated JPEGs (with thumbnails), one 3 MB RAF and one MOV. It supports the read operations, `DeleteObject`, and two properties. `log` records every operation it received, so tests can assert that blocked operations never arrive. |
 
@@ -65,12 +70,49 @@ The `sim` feature is on by default (it pulls in `image` to generate JPEGs).
 
 ---
 
+## fx-ble-bluez: BLE on Linux
+
+Implements `BleLink` by talking to `bluetoothd` over the system D-Bus with `zbus`
+(pure Rust, no libdbus). See the deviation note in
+[architecture.md](architecture.md#the-ble-seam).
+
+| File | Contents |
+| --- | --- |
+| `lib.rs` | `Bluez` (adapter handle): `new(adapter)`, `scan(duration)` returning `Vec<Advert>`, `devices()`, and `connect(address)` returning `BluezLink`. `BluezLink`: `gatt_map(read_values)` returning `Vec<GattService>` (serde-serialisable), `disconnect()`, and the `BleLink` impl. `parse_device()` turns a `Device1` property map into an `Advert`. |
+| `values.rs` | Lenient helpers that pull strings, bools, byte arrays and `a{qv}` maps out of D-Bus variants, unwrapping BlueZ's nested variants |
+
+Behaviour worth knowing:
+
+- **Everything goes through `GetManagedObjects`.** One call returns every BlueZ
+  object, and we filter by path prefix (`/org/bluez/hci0/dev_…/`). Proxies are
+  built with property caching off, so every read is fresh.
+- **`connect`** scans for 5 s first if BlueZ doesn't know the address yet. It
+  retries `Connect` once, then waits up to 20 s for `ServicesResolved`. It never
+  pairs on its own (but see "reads" below).
+- **`disconnect`** is a no-op if the device was already connected before we
+  connected. The probe never drops a link that another program (or the user's
+  phone pairing) set up.
+- **Reads.** `gatt_map(true)` reads every characteristic flagged `read`. If the
+  camera requires encryption for one of them, BlueZ may start pairing and the
+  camera shows a prompt. Use `--no-read` to avoid that.
+- **`subscribe`** registers for `PropertiesChanged` *before* `StartNotify`, so no
+  early notification is lost. A background task forwards `Value` changes into the
+  channel and calls `StopNotify` when the receiver is dropped.
+- **Duplicate UUIDs.** When the same characteristic UUID appears twice, the lowest
+  object path wins (roughly the lowest handle).
+
+**Tests** parse synthetic BlueZ property maps, including nested-variant
+`ManufacturerData`.
+
+---
+
 ## fx-session: protocol logic
 
 | File | Contents |
 | --- | --- |
 | `ptp.rs` | `PtpSession<T: PtpTransport>`, the transaction engine and the operations built on it |
 | `import.rs` | `import()`, `ImportOptions`, `ImportProgress`, `ImportReport`, `destination_for()` |
+| `ble.rs` | `CameraBle<L: BleLink>`: `register(token, name)` (must be first on every connection), `model()`, `firmware()`, `wifi_ssid()`, `subscribe_events()` (returns `CameraEvents`, subscribed in the app's order), `serve_requests(events, local_now, location, window, always_set_time)` (answers the camera's time/location requests, returns `Served`), `start_wifi(events, function, timeout)`, `keepalive()`. `set_time()` / `set_location()` exist, but the camera expects the time **in answer to its request**: an unprompted write during pairing made the camera report a date/time failure. Every write passes `check_ble_write` |
 
 ### `PtpSession` API
 
@@ -95,6 +137,16 @@ increments from 1 and skips 0 when it wraps.
 multi-chunk download (and checking the next transaction still lines up), error
 codes, the policy blocking delete *before* it reaches the camera, import plus
 re-import (dedupe), and path-traversal filenames.
+
+---
+
+## fx-store: saved pairings
+
+`Store` holds `Pairing`s (address, token, client name, model, firmware, Wi-Fi SSID,
+time) in `~/.config/xt200-companion/pairings.json`. It writes atomically
+(temp file + rename) with mode 0600, because the token lets anyone nearby act as
+this client. `Debug` output never includes the token. `find(None)` returns the only
+pairing when there is exactly one, which is what `fxctl` uses by default.
 
 ---
 
@@ -124,7 +176,10 @@ aliases kernel memory.
 ## fxctl: CLI
 
 One file, `src/main.rs`, built on `clap`. Commands: `devices`, `info`, `props`,
-`ls [-l]`, `get`, `import`, `thumb`, `rm`, `webcam list|snap`. Global flags: `--sim`,
+`ls [-l]`, `get`, `import`, `thumb`, `rm`, `webcam list|snap`,
+`ble scan|gatt|watch|pair|paired|forget|sync|wifi` (with `--adapter hciN`).
+`connect_paired()` loads the saved pairing and presents its token; `local_now()`
+reads the local clock with `localtime_r` for `FujiTimeSet`. Global flags: `--sim`,
 `--any-vendor` (other PTP devices, handy for testing with a phone), `--device bus:addr`,
 and `--scratch-card`.
 
@@ -162,5 +217,8 @@ Long-running work never blocks `update`:
 | Path | Purpose |
 | --- | --- |
 | `spec/ptp.yaml` | Operation, response, event, property and object-format codes, each with `source`. Generates `fx_proto::codes`. |
+| `spec/gatt.yaml` | Company IDs, SIG services and characteristics, and the X-T200's Fuji services and characteristics (from cap-ble-20261017-gatt; characteristic names are placeholders). Generates `fx_proto::ble`. |
+| `tools/btsnoop_decode.py` | Decodes an Android HCI snoop log into an ATT timeline with spec names (standard-library Python; run with `-I`) |
+| `spec/ble.md` | BLE observations per capture (advertising payload shape, pairing flow). No tokens or addresses. |
 | `spec/usb.md` | X-T200 USB facts still to capture (product IDs, DeviceInfo, UVC endpoint type) |
 | `packaging/udev/60-fujifilm-xt200.rules` | `uaccess` for vendor 0x04CB. Narrow it to product IDs once they're known. |

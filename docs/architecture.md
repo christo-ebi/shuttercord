@@ -41,9 +41,12 @@ flowchart TB
     U["UsbTransport<br/><i>nusb / usbfs</i>"]
     SIM["SimCamera<br/><i>in-memory responder</i>"]
     V["fx-v4l<br/><i>V4L2 webcam capture</i>"]
+    B["fx-ble-bluez :: BluezLink<br/><i>zbus → BlueZ D-Bus</i>"]
   end
 
-  SPEC[("spec/ptp.yaml")] -. build.rs generates tables .-> P
+  BT{{"fx-transport :: BleLink<br/><i>the BLE seam</i>"}}
+
+  SPEC[("spec/ptp.yaml<br/>spec/gatt.yaml")] -. build.rs generates tables .-> P
 
   D --> S
   C --> S
@@ -56,7 +59,11 @@ flowchart TB
   SIM --> P
   D --> M
   C --> M
+  C --> BT
+  BT --> B
+  B --> P
   U --> CAM[("X-T200<br/>USB CARD READER")]
+  B --> BLE[("X-T200<br/>Bluetooth LE")]
   V --> UVC[("X-T200<br/>USB WEBCAM via uvcvideo")]
 ```
 
@@ -96,9 +103,68 @@ pub trait PtpTransport: Send {
 | *PTP/IP over TCP* | — | Phase 3 |
 | *Android USB fd* | — | Phase 4b: `nusb::Device::from_fd` into the same `UsbTransport` logic |
 
-The plan (§7) defines two more seams for later phases: `BleLink` (GATT
-read/write/subscribe by UUID) and `NetBinder` ("give me a socket routed over the
-camera's Wi-Fi").
+### The BLE seam
+
+```rust
+pub trait BleLink: Send + Sync {
+    fn read(&self, characteristic: u128) -> impl Future<Output = Result<Vec<u8>, BleError>> + Send;
+    fn write(&self, characteristic: u128, data: &[u8], kind: WriteKind) -> impl Future<…> + Send;
+    fn subscribe(&self, characteristic: u128) -> impl Future<Output = Result<Notifications, BleError>> + Send;
+    fn describe(&self) -> String;
+}
+```
+
+- **Addressing.** Characteristics are addressed by UUID, as a plain `u128` (see
+  `fx_proto::ble`), not by handle or D-Bus path. Session code stays independent of
+  BlueZ and of Android's `BluetoothGatt`.
+- **Notifications.** `subscribe` returns a `tokio::mpsc::Receiver<Vec<u8>>`.
+  Dropping it ends the subscription (the implementation calls `StopNotify`).
+- **Linux implementation.** `BluezLink` in `fx-ble-bluez`. Scanning, connecting
+  and the GATT dump are inherent methods on `Bluez` / `BluezLink`, because only the
+  probe needs them; session code needs just the trait.
+- **Writes are allowlisted.** `fx_session::CameraBle` checks every write with
+  `fx_proto::policy::check_ble_write`, which only accepts characteristic/value
+  shapes seen from the official app in captures (token, client name, the `eb41`
+  constant, time, geotag, function codes `03`/`04`). Captured-but-unexplained
+  writes such as `FujiShutter_7fcf` are refused (plan §10.1).
+
+> **Deviation from the plan.** The plan names `bluer` for Linux BLE. `bluer` links
+> libdbus, which needs `libdbus-1-dev` and `pkg-config` at build time. We use
+> `zbus`, a pure-Rust D-Bus client, against the same BlueZ objects instead. The
+> build stays free of system packages, and zbus is already the plan's choice for
+> NetworkManager in phase 3. (No pairing agent is needed: the X-T200 uses token
+> registration over GATT, not Bluetooth bonding.)
+
+### BLE session flow
+
+```mermaid
+sequenceDiagram
+  participant C as fxctl
+  participant S as CameraBle (fx-session)
+  participant Pol as check_ble_write
+  participant L as BluezLink
+  participant Cam as X-T200
+
+  Note over Cam: PAIRING REGISTRATION: advertises 02 + token
+  C->>L: scan → token from manufacturer data
+  C->>L: connect (no SMP)
+  C->>S: register(token, name)
+  S->>Pol: token / name / eb41
+  S->>L: write ×3
+  L->>Cam: FujiPairingToken, ClientName, eb41
+  C->>S: model, firmware, wifi_ssid
+  C->>S: subscribe_events (app order: status, bd17, time req, geotag req, 049e)
+  Cam-->>S: FujiTimeRequest = 01
+  S->>L: FujiTimeSet (local time), in answer
+  C->>C: fx-store saves address + token (0600)
+  Note over C,Cam: later connections: connect → register(saved token) → subscribe_events → serve_requests / start_wifi
+  C->>S: start_wifi(events, LiveView)
+  S->>L: write FujiFunctionRequest = 04
+  Cam-->>S: FujiFunctionStatus = 01 (Wi-Fi ready)
+```
+
+A third seam, `NetBinder` ("give me a socket routed over the camera's Wi-Fi"),
+arrives with phase 3.
 
 ---
 
@@ -159,8 +225,8 @@ a transport error stops the run (the link is gone or out of sync)
 The design choices behind it:
 
 - **Idempotent.** Re-running copies only new files. The "already imported" check is
-  a file-size comparison, with no database yet. `fx-store` (SQLite history) is
-  planned.
+  a file-size comparison, with no database yet. Import history in `fx-store`
+  (which holds pairings today) is planned.
 - **Crash-safe.** A partial file never has the final name.
 - **Untrusted names.** A camera-supplied filename can't escape the destination
   folder: `/`, `\` and `..` are neutralised.
@@ -207,7 +273,8 @@ flowchart LR
 ## 7. Spec-driven code tables
 
 ```
-spec/ptp.yaml  ──(fx-proto/build.rs)──▶  $OUT_DIR/codes.rs  ──▶  fx_proto::codes::{operations, responses, events, properties, object_formats}
+spec/ptp.yaml   ──(fx-proto/build.rs)──▶  $OUT_DIR/codes.rs  ──▶  fx_proto::codes::{operations, responses, events, properties, object_formats}
+spec/gatt.yaml  ──(fx-proto/build.rs)──▶  $OUT_DIR/gatt.rs   ──▶  fx_proto::ble::{company_ids, sig_services, sig_characteristics, fuji_services, fuji_characteristics}
 ```
 
 Each YAML entry has a `code`, `name` and `source`. The build script turns names into
@@ -221,7 +288,7 @@ clean-room record and the code in sync. See [development.md](development.md#addi
 
 | Phase (plan §9) | New pieces | Plugs in at |
 | --- | --- | --- |
-| 2 · BLE on Linux | `fx-ble-bluez` (`bluer`), `BleLink` trait, `spec/gatt.yaml`, pairing/time/geotag/shutter in `fx-session` | New seam beside `PtpTransport` |
+| 2 · BLE on Linux | ✅ `BleLink`, `fx-ble-bluez`, `spec/gatt.yaml`, probe; ✅ pairing, clock/location sync, Wi-Fi function requests (`CameraBle`, `fx-store`, write allowlist). Next: Remote Release (needs a capture), keep-alive loop, auto-geotag | `BleLink` seam |
 | 3 · Wi-Fi PTP/IP | TCP `PtpTransport`, Fuji init handshake in `fx_proto::ptpip`, OK-prompt state, event pump, live view via `mjpeg::FrameSplitter` | Existing `PtpSession` unchanged |
 | 4b · Android | `fx-ffi` (UniFFI), `fx-uvc` (userspace UVC) | Kotlin supplies fds / `BleLink` / `NetBinder` |
-| — | `fx-store` (SQLite: pairings, import history) | Replaces the size-based dedupe |
+| — | `fx-store`: import history (pairings already stored, JSON) | Replaces the size-based dedupe |

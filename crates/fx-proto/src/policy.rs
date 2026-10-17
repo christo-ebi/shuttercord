@@ -19,6 +19,46 @@ pub enum Blocked {
     UnknownVendorWrite(u16),
     #[error("operation 0x{0:04X} is not allowed from this tool")]
     Forbidden(u16),
+    #[error("BLE write to {0} is not allowed: {1}")]
+    BleWrite(String, &'static str),
+}
+
+/// BLE writes allowed to the camera: only characteristic/value shapes seen from the
+/// official app in captures (plan §10.1; spec/ble.md). Everything else is refused.
+pub fn check_ble_write(characteristic: u128, data: &[u8]) -> Result<(), Blocked> {
+    use crate::ble::fuji_characteristics as ch;
+    use crate::ble_payload as p;
+    let deny = |why| {
+        Err(Blocked::BleWrite(
+            crate::ble::uuid_name(characteristic)
+                .unwrap_or("unknown")
+                .to_string(),
+            why,
+        ))
+    };
+    match characteristic {
+        ch::FUJI_PAIRING_TOKEN if data.len() == 4 => Ok(()),
+        ch::FUJI_PAIRING_CLIENT_NAME
+            if (2..=p::CLIENT_NAME_MAX + 1).contains(&data.len())
+                && data.last() == Some(&0)
+                && data[..data.len() - 1]
+                    .iter()
+                    .all(|b| (0x20..0x7F).contains(b)) =>
+        {
+            Ok(())
+        }
+        ch::FUJI_PAIRING_EB41 if data == p::PAIRING_EB41_VALUE => Ok(()),
+        ch::FUJI_TIME_SET if p::BleDateTime::decode(data).is_ok() && data.len() == 7 => Ok(()),
+        ch::FUJI_GEOTAG_SET if p::GeoFix::decode(data).is_ok() => Ok(()),
+        ch::FUJI_FUNCTION_REQUEST if p::WifiFunction::decode(data).is_some() => Ok(()),
+        ch::FUJI_PAIRING_TOKEN
+        | ch::FUJI_PAIRING_CLIENT_NAME
+        | ch::FUJI_PAIRING_EB41
+        | ch::FUJI_TIME_SET
+        | ch::FUJI_GEOTAG_SET
+        | ch::FUJI_FUNCTION_REQUEST => deny("value not seen in a capture"),
+        _ => deny("characteristic has no captured write"),
+    }
 }
 
 impl Policy {
@@ -64,6 +104,41 @@ impl Policy {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ble_allowlist() {
+        use crate::ble::fuji_characteristics as ch;
+        use crate::ble_payload::*;
+        assert!(check_ble_write(ch::FUJI_PAIRING_TOKEN, &[1, 2, 3, 4]).is_ok());
+        assert!(check_ble_write(ch::FUJI_PAIRING_TOKEN, &[1, 2, 3]).is_err());
+        assert!(check_ble_write(ch::FUJI_PAIRING_CLIENT_NAME, &client_name("laptop")).is_ok());
+        assert!(check_ble_write(ch::FUJI_PAIRING_CLIENT_NAME, b"no-nul").is_err());
+        assert!(check_ble_write(ch::FUJI_PAIRING_EB41, &[2, 0]).is_ok());
+        assert!(check_ble_write(ch::FUJI_PAIRING_EB41, &[3, 0]).is_err());
+        let t = BleDateTime {
+            year: 2026,
+            month: 10,
+            day: 17,
+            hour: 20,
+            minute: 40,
+            second: 26,
+        };
+        assert!(check_ble_write(ch::FUJI_TIME_SET, &t.encode()).is_ok());
+        assert!(check_ble_write(ch::FUJI_TIME_SET, &[0xea, 0x07, 13, 1, 0, 0, 0]).is_err());
+        assert!(
+            check_ble_write(
+                ch::FUJI_GEOTAG_SET,
+                &GeoFix::new(1.0, 2.0, 3, t).unwrap().encode()
+            )
+            .is_ok()
+        );
+        assert!(check_ble_write(ch::FUJI_FUNCTION_REQUEST, &[4, 0]).is_ok());
+        assert!(check_ble_write(ch::FUJI_FUNCTION_REQUEST, &[5, 0]).is_err());
+        // Captured but not understood: never written.
+        assert!(check_ble_write(ch::FUJI_SHUTTER_7FCF, &[1, 0]).is_err());
+        assert!(check_ble_write(ch::FUJI_PAIRING_A80B, &[0]).is_err());
+        assert!(check_ble_write(crate::ble::sig_characteristics::DEVICE_NAME, b"x\0").is_err());
+    }
 
     #[test]
     fn blocklist() {

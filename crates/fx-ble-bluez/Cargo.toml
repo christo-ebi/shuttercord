@@ -1,0 +1,15 @@
+[package]
+name = "fx-ble-bluez"
+description = "BleLink for Linux over BlueZ's D-Bus API (pure Rust via zbus; no libdbus)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+fx-proto.workspace = true
+fx-transport.workspace = true
+zbus.workspace = true
+tokio.workspace = true
+futures-lite.workspace = true
+serde.workspace = true
+tracing.workspace = true

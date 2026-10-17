@@ -1,0 +1,13 @@
+[package]
+name = "fx-store"
+description = "Saved camera pairings (plan §7). JSON for now; SQLite with import history later."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+fx-proto.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+directories.workspace = true

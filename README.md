@@ -7,30 +7,39 @@ An open alternative to FUJIFILM Camera Remote for the X-T200. See
 [architecture](docs/architecture.md), [module guide](docs/modules.md),
 [development guide](docs/development.md).
 
-**Status:** Linux, USB slice (plan phase 1, plus an early phase 4a desktop shell).
-Bluetooth LE and Wi-Fi come next and depend on the capture sessions in plan §10.
+**Status:** Linux. USB is done (plan phase 1, plus an early phase 4a desktop shell).
+Bluetooth LE (phase 2) pairs, syncs the clock and location, and starts the camera's
+Wi-Fi, all built from captures of the official app (`spec/ble.md`). Pairing and
+clock sync are confirmed on a real X-T200. Remote Release
+and everything over Wi-Fi (phase 3) are next.
 
 | Works now | Waiting on captures |
 | --- | --- |
 | USB CARD READER: list, thumbnails, download, import (new files only, per-day folders) | X-T200 USB product IDs (udev rule matches the whole FUJIFILM vendor ID for now) |
 | USB WEBCAM: live preview via `uvcvideo` (MJPEG, YUYV fallback) | BLE pairing, time/location sync, remote shutter |
+| BLE probe: scan, GATT map dump, watch notifications | Remote Release over BLE |
+| BLE pairing, clock and location sync, Wi-Fi start for live view or import | Using that Wi-Fi from fxctl (PTP/IP, phase 3) |
 | Simulated camera for development without hardware | Wi-Fi PTP/IP: remote shooting, live view, wireless import |
 
 ## Layout
 
 | Crate | Role |
 | --- | --- |
-| `fx-proto` | Pure codecs: PTP containers/datasets, PTP/IP framing, MJPEG helpers, safety blocklist. Code tables are generated from `spec/ptp.yaml`. |
-| `fx-transport` | The `PtpTransport` seam; USB via `nusb`; `sim` in-memory camera |
+| `fx-proto` | Pure codecs: PTP containers/datasets, PTP/IP framing, MJPEG helpers, BLE identifiers, safety blocklist. Code tables are generated from `spec/ptp.yaml` and `spec/gatt.yaml`. |
+| `fx-transport` | The `PtpTransport` and `BleLink` seams; USB via `nusb`; `sim` in-memory camera |
+| `fx-ble-bluez` | `BleLink` over BlueZ's D-Bus API (pure-Rust `zbus`) |
+| `fx-store` | Saved pairings (`~/.config/xt200-companion/pairings.json`, owner-only) |
 | `fx-session` | Transactions, browsing, import (shared by CLI, desktop, later Android) |
 | `fx-model` | Per-model facts (X-T200) |
 | `fx-v4l` | Minimal V4L2 capture (direct kernel UAPI, no libv4l/bindgen) |
 | `fxctl` | CLI dev tool |
+| `tools/btsnoop_decode.py` | Turns an Android Bluetooth snoop log into an annotated ATT timeline |
 | `fx-desktop` | iced desktop app (`xt200-companion`) |
 
 ## Build and run
 
-Needs Rust 1.85+. No system `-dev` packages are required.
+Needs Rust 1.85+. No system `-dev` packages are required. Bluetooth needs a running
+`bluetoothd` with a powered adapter.
 
 ```bash
 cargo build --release
@@ -67,6 +76,12 @@ fxctl info | props | ls -l    # read-only
 fxctl import [--dest DIR]     # new files → DIR/YYYY-MM-DD/
 fxctl get DSCF0001.JPG -o .   # by file name, camera path or handle
 fxctl webcam snap             # stream 30 frames, report fps, save one
+fxctl ble scan [--all]        # FUJIFILM advertisers (company ID 0x04D8)
+fxctl ble gatt ADDR --json F  # connect without pairing, dump the GATT map
+fxctl ble watch ADDR UUID     # print notifications until Ctrl-C
+fxctl ble pair                # pair with a camera in PAIRING REGISTRATION
+fxctl ble sync [--lat --lon]  # set the camera clock (and location)
+fxctl ble wifi live|import    # ask the camera to start its Wi-Fi
 fxctl rm FILE --scratch-card  # card-changing ops need --scratch-card
 ```
 

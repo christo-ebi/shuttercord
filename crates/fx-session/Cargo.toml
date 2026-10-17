@@ -1,6 +1,6 @@
 [package]
 name = "fx-session"
-description = "Session state machines over the PtpTransport seam: transactions, browsing, import."
+description = "Session state machines over the PtpTransport and BleLink seams: transactions, browsing, import, BLE pairing and sync."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -10,6 +10,7 @@ fx-proto.workspace = true
 fx-transport.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
+tokio = { workspace = true, features = ["time", "sync"] }
 
 [dev-dependencies]
 fx-transport = { workspace = true, features = ["sim"] }

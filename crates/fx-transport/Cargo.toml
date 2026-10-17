@@ -11,7 +11,7 @@ nusb.workspace = true
 futures-lite.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
-tokio = { workspace = true, features = ["time"] }
+tokio = { workspace = true, features = ["time", "sync"] }
 image = { version = "0.25", default-features = false, features = ["jpeg"], optional = true }
 
 [features]

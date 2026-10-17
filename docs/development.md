@@ -6,8 +6,9 @@ How to build, run, test and extend the project day to day.
 
 ## Setup
 
-- **Rust 1.85+** (edition 2024). No system `-dev` packages are needed for the USB slice.
-  Phase 2 (BLE via `bluer`) will need `pkg-config` and `libdbus-1-dev`.
+- **Rust 1.85+** (edition 2024). No system `-dev` packages are needed: USB uses
+  usbfs through `nusb`, and Bluetooth uses D-Bus through `zbus`. Both are pure Rust.
+- For Bluetooth: `bluetoothd` running and the adapter powered (`bluetoothctl show`).
 - Debug builds compile dependencies at `opt-level = 2` (see the root `Cargo.toml`).
   Without that, JPEG decoding drops the webcam preview to about 3 fps. Our own crates
   stay unoptimised for debugging.
@@ -68,6 +69,70 @@ recovery but isn't wired into the session yet.
 
 ---
 
+## Probing the camera over Bluetooth LE
+
+This is the laptop half of plan §10.4. Everything here is read-only apart from
+notification subscriptions.
+
+1. Put the camera in **Bluetooth SETTINGS → PAIRING REGISTRATION**, then save
+   what it advertises:
+   ```bash
+   cargo run -p fxctl -- ble scan --json captures/ble/adv/pairing.json
+   ```
+   Repeat with Bluetooth off, normal and already-paired, and diff the
+   `manufacturer_data` for company 0x04D8.
+2. Dump the GATT map without pairing:
+   ```bash
+   cargo run -p fxctl -- ble gatt AA:BB:CC:DD:EE:FF --json captures/ble/gatt/map.json
+   ```
+   Add `--no-read` first if you'd rather not risk a pairing prompt. (Done for the
+   X-T200: legacy pairing, see `spec/ble.md`.)
+3. Watch a notifying characteristic while doing things on the camera:
+   ```bash
+   cargo run -p fxctl -- ble watch AA:BB:CC:DD:EE:FF 4c0020fe-f3b6-40de-acc9-77d129067b14
+   ```
+4. Record what you learn in `spec/ble.md`. When a capture shows what a
+   characteristic does, rename its placeholder in `spec/gatt.yaml` (e.g.
+   `FujiTime_b9bf` → `FujiTimeWrite`); the compiler then flags every use.
+
+### Pairing the laptop
+
+```bash
+cargo run -p fxctl -- ble pair
+```
+Put the camera in **Bluetooth SETTINGS → PAIRING REGISTRATION** first. The camera
+keeps a single pairing destination, so this may replace your phone; pair the
+phone again from Camera Remote afterwards if needed. After pairing, `ble sync` and
+`ble wifi live|import` work without the pairing screen.
+
+### Decoding an Android HCI snoop log
+
+1. Capture following plan §10.4: turn on the HCI snoop log, restart Bluetooth,
+   use Camera Remote, then run `adb bugreport` and save the zip.
+2. Extract **only** the log from the zip into `captures/` (git ignores both the
+   zip and the log):
+   ```bash
+   unzip -l bugreport.zip | grep -i btsnoop
+   ```
+   ```bash
+   unzip -o -j bugreport.zip 'FS/data/misc/bluetooth/logs/btsnoop_hci.log' -d captures/ble/<feature>/
+   ```
+3. Decode it, following just the camera:
+   ```bash
+   python3 -I tools/btsnoop_decode.py captures/ble/<feature>/btsnoop_hci.log spec/gatt.yaml AA:BB:CC:DD:EE:FF
+   ```
+   This prints a timeline of advertisements, connections, and every ATT
+   read/write/notify with spec names. Match the times against what you did on
+   the phone, then record the findings in `spec/ble.md`.
+
+Delete the bug report zip once the log is extracted: it holds a lot of
+unrelated personal data from the phone.
+
+Any BlueZ device works for exercising this code: a connected mouse or watch shows
+standard services such as Device Information and Battery.
+
+---
+
 ## Adding a protocol fact
 
 The clean-room rule (plan §2): **no protocol fact enters the code without a spec
@@ -82,6 +147,9 @@ line that says where it came from.**
 2. Build. The constant appears as `fx_proto::codes::properties::FUJI_FILM_SIMULATION`,
    and `name(0xD212)` returns `"FujiFilmSimulation"`.
 3. Add a golden-bytes test in `fx-proto` if the fact involves a payload layout.
+
+BLE identifiers go in `spec/gatt.yaml` the same way (`uuid: 0xNNNN` for SIG
+numbers or the full 36-character form). They appear in `fx_proto::ble`.
 
 Model-specific values (product IDs, quirks) go in `fx-model`, with the source noted
 in `spec/usb.md` (or `ble.md` / `wifi.md` later).
@@ -120,5 +188,6 @@ PTP containers. Add a variant to `AnyTransport` if the apps should offer it.
 | Layer | Today | Planned |
 | --- | --- | --- |
 | Codec round-trips | ✅ `fx-proto` | Golden fixtures from real captures, `cargo fuzz` |
-| Session against a fake camera | ✅ `SimCamera` | Replaying recorded captures through a fake transport |
+| Session against a fake camera | ✅ `SimCamera` | Replaying recorded captures through a fake transport and a fake `BleLink` |
+| BlueZ parsing | ✅ synthetic `Device1` maps | Real advertising captures as fixtures |
 | End to end | Manual, plus the screenshot hook | vcam emulator (separate LGPL process), hardware-in-the-loop with `uhubctl` |
