@@ -10,7 +10,22 @@ public standards:
 - Bluetooth SIG Assigned Numbers (company IDs, standard GATT UUIDs) and the BlueZ D-Bus API docs
 
 Fuji BLE UUIDs in `spec/gatt.yaml` are listed from the project plan (which cites
-libfuji) as hints only. No libfuji code is used.
+libfuji) as hints only.
+
+## libfuji (MIT) — protocol facts used as hints
+
+From https://github.com/petabyt/libfuji (read 2026-10-17, commit 34af78a), each
+confirmed on an X-T200 before use (`spec/wifi.md`):
+
+- The PTP/IP init request layout on port 55740: version `0x8F53E4F2` first, then a
+  16-byte GUID, then a fixed 54-byte UTF-16LE client name (82 bytes in total), and
+  retrying the init after an `InitFail` (`lib/fuji.c`, `lib/fujiptp.h`).
+
+No libfuji source code is copied. libfuji's licence:
+
+    MIT License — Copyright (c) 2026 Daniel Cook.
+    Permission is hereby granted, free of charge, to any person obtaining a copy of
+    this software … (full text: https://github.com/petabyt/libfuji/blob/master/LICENSE)
 
 When logic from libfuji (MIT) or libpict (Apache-2.0) is ported (plan §2), add its
 copyright notice and licence text here, and keep libpict's NOTICE.

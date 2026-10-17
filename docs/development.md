@@ -105,6 +105,52 @@ keeps a single pairing destination, so this may replace your phone; pair the
 phone again from Camera Remote afterwards if needed. After pairing, `ble sync` and
 `ble wifi live|import` work without the pairing screen.
 
+### Probing the camera over Wi-Fi (plan §10.5, pass 1)
+
+```bash
+cargo run -p fxctl -- wifi probe --join
+```
+Needs a saved pairing (`ble pair`). This wakes the camera's Wi-Fi over BLE, joins
+its open network with NetworkManager, checks TCP 55740/55741/55742/15740, sends a
+standard CIPA Init Command Request, and logs every byte the camera returns. If the
+camera asks, press OK. Then it reconnects your previous Wi-Fi and saves a
+transcript under `captures/wifi/probe-*/`.
+
+- With **one Wi-Fi adapter**, `--join` drops your internet connection for the
+  minute it runs. Run it from a terminal, not from a remote session.
+- For interactive work, give the laptop internet another way (USB tethering from a
+  phone, Ethernet) or add a second Wi-Fi adapter, then pass `--interface`. Sockets
+  are bound to that interface, so the camera's `192.168.0.1` can't be confused with
+  a home router at the same address.
+- NetworkManager keeps a saved profile for the camera's network; remove it with
+  `nmcli connection delete FUJIFILM-X-T200-NNNN` if you like.
+
+### Capturing the official app over Wi-Fi (plan §10.5, pass 2)
+
+The camera's access point is open, so a monitor-mode capture is plaintext. The
+laptop's own card does the sniffing (Intel AX200 supports monitor mode); it has no
+network connection while capturing.
+
+1. Make sure the **phone** is the camera's pairing destination (re-pair from Camera
+   Remote if the laptop was paired last).
+2. Find the camera AP's channel. Run this, then start "Import images selected on
+   app" on the phone:
+   ```bash
+   tools/wifi_capture.sh find-channel
+   ```
+3. Capture on that channel. Once it says "Recording", import **one** photo on the
+   phone, then press Ctrl-C:
+   ```bash
+   sudo tools/wifi_capture.sh capture CHANNEL
+   ```
+   The script always restores managed mode and your previous Wi-Fi connection.
+4. Decode:
+   ```bash
+   python3 -I tools/wifi_pcap_decode.py captures/wifi/app/<file>.pcap spec/ptp.yaml
+   ```
+   This prints a timeline of TCP connections to 192.168.0.1 and every PTP/IP packet
+   (CIPA framing, or USB-style PTP containers where the stream switches to them).
+
 ### Decoding an Android HCI snoop log
 
 1. Capture following plan §10.4: turn on the HCI snoop log, restart Bluetooth,

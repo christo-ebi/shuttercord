@@ -435,10 +435,10 @@ spec/
 - [x] Firmware update parked.
 
 **Open**
-- [ ] Does the Bluetooth-triggered Wi-Fi handover skip the OK press?
+- [x] Does the Bluetooth-triggered Wi-Fi handover skip the OK press? **Yes** for the import function: the session opened with no prompt (`spec/wifi.md`, 2026-10-17).
 - [ ] Does auto-transfer ("seamless transfer") use the same handover as manual transfer?
 - [ ] Is the X-T200's UVC streaming endpoint isochronous or bulk?
-- [ ] Which pairing flow (legacy or secure) does the X-T200 on 1.16 use?
+- [x] Which pairing flow (legacy or secure) does the X-T200 on 1.16 use? **Legacy** token registration over GATT (`spec/ble.md`, 2026-10-17).
 - [ ] Was libfuji built entirely by black-box methods? Ask its author.
 
 ---

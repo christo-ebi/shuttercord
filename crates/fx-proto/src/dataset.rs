@@ -405,6 +405,28 @@ impl DevicePropDesc {
     }
 }
 
+/// Fujifilm event list (property 0xD212): u16 count, then (u16 property, u32 value)
+/// pairs. Over Wi-Fi the camera reports its state and object count this way
+/// (libfuji hint; read on an X-T200, spec/wifi.md).
+pub fn decode_fuji_events(b: &[u8]) -> Vec<(u16, u32)> {
+    let Some(n) = b
+        .get(..2)
+        .map(|c| u16::from_le_bytes([c[0], c[1]]) as usize)
+    else {
+        return vec![];
+    };
+    b[2..]
+        .chunks_exact(6)
+        .take(n)
+        .map(|c| {
+            (
+                u16::from_le_bytes([c[0], c[1]]),
+                u32::from_le_bytes([c[2], c[3], c[4], c[5]]),
+            )
+        })
+        .collect()
+}
+
 /// Parse a PTP DateTime string (`YYYYMMDDThhmmss[.s][Z|±hhmm]`) into its fields.
 pub fn parse_ptp_datetime(s: &str) -> Option<(u16, u8, u8, u8, u8, u8)> {
     let b = s.as_bytes();
@@ -517,6 +539,21 @@ mod tests {
         for d in descs {
             assert_eq!(DevicePropDesc::decode(&d.encode()).unwrap(), d);
         }
+    }
+
+    #[test]
+    fn fuji_event_list() {
+        // Shape of the X-T200's reply (cap-wifi-20261017-init).
+        let raw = [
+            0x06, 0x00, 0x00, 0xdf, 0x06, 0, 0, 0, 0x20, 0xd2, 0x23, 0x01, 0, 0, 0x22, 0xd2, 0x23,
+            0x01, 0, 0, 0x2f, 0xd5, 0x01, 0, 0, 0, 0x00, 0xd4, 0x01, 0, 0, 0, 0x01, 0xd4, 0x23,
+            0x01, 0, 0,
+        ];
+        let ev = decode_fuji_events(&raw);
+        assert_eq!(ev.len(), 6);
+        assert_eq!(ev[0], (0xDF00, 6));
+        assert_eq!(ev[2], (0xD222, 291));
+        assert!(decode_fuji_events(&[]).is_empty());
     }
 
     #[test]

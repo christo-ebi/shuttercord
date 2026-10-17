@@ -21,6 +21,29 @@ pub enum Blocked {
     Forbidden(u16),
     #[error("BLE write to {0} is not allowed: {1}")]
     BleWrite(String, &'static str),
+    #[error(
+        "writing property 0x{0:04X} with this value is not allowed (only Fuji protocol negotiation values are)"
+    )]
+    PropWrite(u16),
+}
+
+/// PTP property writes allowed: only Fujifilm protocol-negotiation properties, with
+/// the values libfuji uses (hint; spec/wifi.md). Camera settings are never written.
+pub fn check_prop_write(property: u16, data: &[u8]) -> Result<(), Blocked> {
+    let u16v = |d: &[u8]| (d.len() == 2).then(|| u16::from_le_bytes([d[0], d[1]]) as u32);
+    let u32v = |d: &[u8]| (d.len() == 4).then(|| u32::from_le_bytes([d[0], d[1], d[2], d[3]]));
+    let ok = match property {
+        prop::FUJI_CAMERA_STATE => u16v(data) == Some(6),
+        prop::FUJI_CLIENT_STATE => matches!(u16v(data), Some(2 | 5 | 11)),
+        prop::FUJI_REMOTE_VERSION => u32v(data) == Some(0x2000C),
+        prop::FUJI_REMOTE_GET_OBJECT_VERSION => u32v(data) == Some(5),
+        _ => false,
+    };
+    if ok {
+        Ok(())
+    } else {
+        Err(Blocked::PropWrite(property))
+    }
 }
 
 /// BLE writes allowed to the camera: only characteristic/value shapes seen from the
@@ -63,19 +86,26 @@ pub fn check_ble_write(characteristic: u128, data: &[u8]) -> Result<(), Blocked>
 
 impl Policy {
     /// Check an operation before it is sent. `first_param` is the first command
-    /// parameter (the property code for SetDevicePropValue).
+    /// parameter (the property code for SetDevicePropValue); `data_out` is the
+    /// outgoing data phase, if any.
     pub fn check(
         &self,
         code: u16,
         first_param: Option<u32>,
-        has_data_out: bool,
+        data_out: Option<&[u8]>,
     ) -> Result<(), Blocked> {
+        let has_data_out = data_out.is_some();
         match code {
             op::SET_DEVICE_PROP_VALUE | op::RESET_DEVICE_PROP_VALUE
                 if first_param == Some(prop::FUJI_RESET_SETTING as u32) =>
             {
                 Err(Blocked::NeverWrite(prop::FUJI_RESET_SETTING))
             }
+            op::SET_DEVICE_PROP_VALUE => {
+                let property = first_param.unwrap_or(0) as u16;
+                check_prop_write(property, data_out.unwrap_or(&[]))
+            }
+            op::RESET_DEVICE_PROP_VALUE => Err(Blocked::Forbidden(code)),
             op::FORMAT_STORE | op::RESET_DEVICE => Err(Blocked::Forbidden(code)),
             op::DELETE_OBJECT
             | op::SEND_OBJECT_INFO
@@ -104,6 +134,34 @@ impl Policy {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn prop_write_allowlist() {
+        let p = Policy::default();
+        let w =
+            |prop: u16, d: &[u8]| p.check(op::SET_DEVICE_PROP_VALUE, Some(prop as u32), Some(d));
+        assert!(w(prop::FUJI_CLIENT_STATE, &2u16.to_le_bytes()).is_ok());
+        assert!(w(prop::FUJI_CLIENT_STATE, &11u16.to_le_bytes()).is_ok());
+        assert!(
+            w(prop::FUJI_CLIENT_STATE, &7u16.to_le_bytes()).is_err(),
+            "7 = 'client error'"
+        );
+        assert!(
+            w(prop::FUJI_CLIENT_STATE, &2u32.to_le_bytes()).is_err(),
+            "wrong width"
+        );
+        assert!(w(prop::FUJI_CAMERA_STATE, &6u16.to_le_bytes()).is_ok());
+        assert!(w(prop::FUJI_REMOTE_VERSION, &0x2000Cu32.to_le_bytes()).is_ok());
+        assert!(w(prop::FUJI_REMOTE_VERSION, &0x20009u32.to_le_bytes()).is_err());
+        assert!(w(prop::FUJI_REMOTE_GET_OBJECT_VERSION, &5u32.to_le_bytes()).is_ok());
+        // Camera settings are never written, scratch card or not.
+        assert!(w(prop::EXPOSURE_BIAS_COMPENSATION, &0u16.to_le_bytes()).is_err());
+        assert!(
+            Policy { scratch_card: true }
+                .check(op::RESET_DEVICE_PROP_VALUE, Some(0x5010), None)
+                .is_err()
+        );
+    }
 
     #[test]
     fn ble_allowlist() {
@@ -144,26 +202,30 @@ mod tests {
     fn blocklist() {
         let safe = Policy::default();
         let scratch = Policy { scratch_card: true };
-        assert!(safe.check(op::GET_OBJECT, Some(1), false).is_ok());
+        assert!(safe.check(op::GET_OBJECT, Some(1), None).is_ok());
         assert_eq!(
-            safe.check(op::DELETE_OBJECT, Some(1), false),
+            safe.check(op::DELETE_OBJECT, Some(1), None),
             Err(Blocked::NeedsScratchCard(op::DELETE_OBJECT))
         );
-        assert!(scratch.check(op::DELETE_OBJECT, Some(1), false).is_ok());
+        assert!(scratch.check(op::DELETE_OBJECT, Some(1), None).is_ok());
         assert!(
             scratch
-                .check(op::SET_DEVICE_PROP_VALUE, Some(0xD17F), true)
+                .check(op::SET_DEVICE_PROP_VALUE, Some(0xD17F), Some(&[0, 0]))
                 .is_err()
         );
         assert!(
             scratch
-                .check(op::SET_DEVICE_PROP_VALUE, Some(0x5010), true)
+                .check(op::SET_DEVICE_PROP_VALUE, Some(0x5010), Some(&[0, 0]))
+                .is_err()
+        );
+        assert!(scratch.check(op::FORMAT_STORE, None, None).is_err());
+        assert!(scratch.check(0x9123, None, Some(&[0])).is_err());
+        assert!(safe.check(0x9123, None, None).is_ok());
+        assert!(safe.check(op::FUJI_VENDOR900_C, None, Some(&[0])).is_err());
+        assert!(
+            scratch
+                .check(op::FUJI_VENDOR900_C, None, Some(&[0]))
                 .is_ok()
         );
-        assert!(scratch.check(op::FORMAT_STORE, None, false).is_err());
-        assert!(scratch.check(0x9123, None, true).is_err());
-        assert!(safe.check(0x9123, None, false).is_ok());
-        assert!(safe.check(op::FUJI_VENDOR900_C, None, true).is_err());
-        assert!(scratch.check(op::FUJI_VENDOR900_C, None, true).is_ok());
     }
 }

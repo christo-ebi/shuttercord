@@ -1377,6 +1377,7 @@ dependencies = [
  "futures-lite",
  "fx-proto",
  "image",
+ "libc",
  "nusb",
  "thiserror 2.0.21",
  "tokio",

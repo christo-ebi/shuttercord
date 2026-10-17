@@ -7,6 +7,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+mod wifi;
+
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
 use fx_proto::{codes, dataset::PropForm, policy::Policy};
@@ -32,6 +34,13 @@ struct Cli {
     /// Allow operations that change the SD card. Only with a scratch card inserted.
     #[arg(long, global = true)]
     scratch_card: bool,
+    /// Talk to the camera over Wi-Fi instead of USB: wakes it over BLE (needs
+    /// `ble pair`), joins its network, and restores your Wi-Fi afterwards.
+    #[arg(long, global = true)]
+    wifi: bool,
+    /// Wi-Fi interface to use with --wifi (default: the first Wi-Fi device).
+    #[arg(long, global = true)]
+    wifi_interface: Option<String>,
     #[command(subcommand)]
     command: Command,
 }
@@ -44,6 +53,11 @@ enum Command {
     Info,
     /// Dump every supported device property descriptor (read-only).
     Props,
+    /// Show ObjectInfo for object handles (read-only).
+    Objinfo { handles: Vec<u32> },
+    /// Read raw property values by code, e.g. `getprop 0xD212 0xDF00` (read-only).
+    /// 0xD212 (Fuji event list) is decoded as (property, value) pairs.
+    Getprop { codes: Vec<String> },
     /// List files on the card.
     Ls {
         /// Show handles, formats and dimensions.
@@ -77,6 +91,11 @@ enum Command {
     Webcam {
         #[command(subcommand)]
         command: WebcamCommand,
+    },
+    /// Wi-Fi (PTP/IP) probing and, later, control (plan §10.5).
+    Wifi {
+        #[command(subcommand)]
+        command: wifi::WifiCommand,
     },
     /// Bluetooth LE probing (read-only; plan §10.4).
     Ble {
@@ -160,8 +179,8 @@ enum BleCommand {
     },
 }
 
-#[derive(Clone, Copy, clap::ValueEnum)]
-enum WifiFunctionArg {
+#[derive(Clone, Copy, Debug, clap::ValueEnum)]
+pub(crate) enum WifiFunctionArg {
     /// "Live view shooting".
     Live,
     /// "Import images selected on app".
@@ -202,9 +221,69 @@ async fn main() -> Result<()> {
         Command::Devices => devices(&cli),
         Command::Webcam { command } => webcam(command),
         Command::Ble { adapter, command } => ble(adapter.as_deref(), command).await,
+        Command::Wifi { command } => wifi::run(command).await,
         Command::Info => {
             let mut s = connect(&cli, policy).await?;
             info(&mut s).await
+        }
+        Command::Objinfo { handles } => {
+            let mut s = connect(&cli, policy).await?;
+            s.prepare_files().await?;
+            for &h in handles {
+                match s.object_info(h).await {
+                    Ok(i) => println!(
+                        "{h:>6}  {:<10} {:>10} B  {}x{}  {}  {}  thumb {} B  parent 0x{:X} storage 0x{:08X}",
+                        codes::label(
+                            codes::object_formats::name(i.object_format),
+                            i.object_format
+                        ),
+                        i.compressed_size,
+                        i.image_pix_width,
+                        i.image_pix_height,
+                        i.capture_date,
+                        i.filename,
+                        i.thumb_compressed_size,
+                        i.parent_object,
+                        i.storage_id
+                    ),
+                    Err(e) => println!("{h:>6}  error: {e}"),
+                }
+            }
+            s.close().await.ok();
+            Ok(())
+        }
+        Command::Getprop { codes } => {
+            let parsed: Vec<u16> = codes
+                .iter()
+                .map(|c| {
+                    u16::from_str_radix(c.trim_start_matches("0x").trim_start_matches("0X"), 16)
+                })
+                .collect::<Result<_, _>>()
+                .context("property codes are hex, e.g. 0xD212")?;
+            let mut s = connect(&cli, policy).await?;
+            for code in parsed {
+                let name = codes::label(codes::properties::name(code), code);
+                match s
+                    .get_data(codes::operations::GET_DEVICE_PROP_VALUE, &[code as u32])
+                    .await
+                {
+                    Ok(v) => {
+                        println!(
+                            "0x{code:04X} {name:<24} [{}] {}",
+                            v.len(),
+                            fx_proto::ble::hex(&v)
+                        );
+                        if code == 0xD212 {
+                            for (prop, value) in fx_proto::dataset::decode_fuji_events(&v) {
+                                println!("    0x{prop:04X} = 0x{value:X} ({value})");
+                            }
+                        }
+                    }
+                    Err(e) => println!("0x{code:04X} {name:<24} error: {e}"),
+                }
+            }
+            s.close().await.ok();
+            Ok(())
         }
         Command::Props => {
             let mut s = connect(&cli, policy).await?;
@@ -212,7 +291,7 @@ async fn main() -> Result<()> {
         }
         Command::Ls { long } => {
             let mut s = connect(&cli, policy).await?;
-            for f in s.list_files().await? {
+            for f in s.files().await? {
                 if *long {
                     let i = &f.info;
                     println!(
@@ -249,7 +328,7 @@ async fn main() -> Result<()> {
                 Some(d) => d.clone(),
                 None => default_import_dir()?,
             };
-            let entries = s.list_files().await?;
+            let entries = s.files().await?;
             println!("{} files on card → {}", entries.len(), dest.display());
             let opts = ImportOptions {
                 dest,
@@ -281,7 +360,62 @@ async fn main() -> Result<()> {
     }
 }
 
-async fn connect(cli: &Cli, policy: Policy) -> Result<PtpSession<AnyTransport>> {
+/// An open session, plus whatever must be undone when it ends (the Wi-Fi network).
+struct Connection {
+    session: PtpSession<AnyTransport>,
+    wifi: Option<wifi::WifiGuard>,
+    /// Object count once the Wi-Fi gallery has been entered.
+    gallery: Option<u32>,
+}
+
+impl Connection {
+    /// Over Wi-Fi the card is hidden until the client declares a mode; enter the
+    /// gallery once (this writes allowlisted Fuji protocol properties).
+    async fn prepare_files(&mut self) -> Result<()> {
+        if self.wifi.is_some() && self.gallery.is_none() {
+            let n = self
+                .session
+                .fuji_wifi_enter_gallery()
+                .await
+                .context("entering the camera's gallery over Wi-Fi")?;
+            eprintln!("Camera reports {n} object(s).");
+            self.gallery = Some(n);
+        }
+        Ok(())
+    }
+
+    /// Every file on the card: folder walk over USB, handles 1..=N over Wi-Fi.
+    async fn files(&mut self) -> Result<Vec<CameraEntry>> {
+        self.prepare_files().await?;
+        Ok(match self.gallery {
+            Some(n) => self.session.list_files_by_index(n).await?,
+            None => self.session.list_files().await?,
+        })
+    }
+}
+
+impl std::ops::Deref for Connection {
+    type Target = PtpSession<AnyTransport>;
+    fn deref(&self) -> &Self::Target {
+        &self.session
+    }
+}
+
+impl std::ops::DerefMut for Connection {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.session
+    }
+}
+
+async fn connect(cli: &Cli, policy: Policy) -> Result<Connection> {
+    if cli.wifi {
+        let (session, guard) = wifi::connect_camera(cli.wifi_interface.as_deref(), policy).await?;
+        return Ok(Connection {
+            session,
+            wifi: Some(guard),
+            gallery: None,
+        });
+    }
     let transport = if cli.sim {
         AnyTransport::Sim(SimCamera::new(12))
     } else {
@@ -324,7 +458,11 @@ async fn connect(cli: &Cli, policy: Policy) -> Result<PtpSession<AnyTransport>> 
     s.open()
         .await
         .with_context(|| format!("opening session on {label}"))?;
-    Ok(s)
+    Ok(Connection {
+        session: s,
+        wifi: None,
+        gallery: None,
+    })
 }
 
 fn devices(cli: &Cli) -> Result<()> {
@@ -468,11 +606,11 @@ async fn props(s: &mut PtpSession<AnyTransport>) -> Result<()> {
 }
 
 /// Match arguments against handle, full camera path, or bare file name.
-async fn resolve(s: &mut PtpSession<AnyTransport>, wanted: &[String]) -> Result<Vec<CameraEntry>> {
+async fn resolve(s: &mut Connection, wanted: &[String]) -> Result<Vec<CameraEntry>> {
     if wanted.is_empty() {
         bail!("name at least one file (see `fxctl ls`)");
     }
-    let all = s.list_files().await?;
+    let all = s.files().await?;
     wanted
         .iter()
         .map(|w| {
@@ -798,35 +936,56 @@ async fn ble(adapter: Option<&str>, cmd: &BleCommand) -> Result<()> {
             address,
             timeout,
         } => {
-            use fx_proto::ble_payload::WifiFunction;
-            let f = match function {
-                WifiFunctionArg::Live => WifiFunction::LiveView,
-                WifiFunctionArg::Import => WifiFunction::ImportSelectedOnApp,
-            };
-            let cam = connect_paired(&bluez, address.as_deref()).await?;
-            let result = async {
-                let ssid = cam.wifi_ssid().await?;
-                let mut events = cam.subscribe_events().await?;
-                // Answer any time request first, as the app does, without forcing a write.
-                let served = cam
-                    .serve_requests(&mut events, &local_now, None, Duration::from_secs(2), false)
-                    .await?;
-                if served.time_requests > 0 {
-                    eprintln!("Camera asked for the time; clock synced.");
-                }
-                eprintln!("Asking the camera to start Wi-Fi ({f:?})…");
-                cam.start_wifi(&mut events, f, Duration::from_secs(*timeout))
-                    .await?;
-                println!("Camera Wi-Fi is ready: join the open network {ssid:?}.");
-                println!("  nmcli device wifi connect {ssid:?}");
-                println!("Wi-Fi control from fxctl (live view, import) comes in plan phase 3.");
-                anyhow::Ok(())
-            }
-            .await;
-            cam.into_inner().disconnect().await.ok();
-            result
+            let ssid = wake_wifi(
+                &bluez,
+                address.as_deref(),
+                (*function).into(),
+                Duration::from_secs(*timeout),
+            )
+            .await?;
+            println!("Camera Wi-Fi is ready: join the open network {ssid:?}.");
+            println!("  nmcli device wifi connect {ssid:?}");
+            println!("Or let `fxctl wifi probe --join` do it and record how the camera answers.");
+            Ok(())
         }
     }
+}
+
+impl From<WifiFunctionArg> for fx_proto::ble_payload::WifiFunction {
+    fn from(a: WifiFunctionArg) -> Self {
+        match a {
+            WifiFunctionArg::Live => Self::LiveView,
+            WifiFunctionArg::Import => Self::ImportSelectedOnApp,
+        }
+    }
+}
+
+/// Over BLE: register, answer any time request, ask for `function`, wait for "ready".
+/// Returns the camera's (open) Wi-Fi SSID.
+pub(crate) async fn wake_wifi(
+    bluez: &fx_ble_bluez::Bluez,
+    address: Option<&str>,
+    function: fx_proto::ble_payload::WifiFunction,
+    timeout: Duration,
+) -> Result<String> {
+    let cam = connect_paired(bluez, address).await?;
+    let result = async {
+        let ssid = cam.wifi_ssid().await?;
+        let mut events = cam.subscribe_events().await?;
+        // Answer any time request first, as the app does, without forcing a write.
+        let served = cam
+            .serve_requests(&mut events, &local_now, None, Duration::from_secs(2), false)
+            .await?;
+        if served.time_requests > 0 {
+            eprintln!("Camera asked for the time; clock synced.");
+        }
+        eprintln!("Asking the camera to start Wi-Fi ({function:?})…");
+        cam.start_wifi(&mut events, function, timeout).await?;
+        anyhow::Ok(ssid)
+    }
+    .await;
+    cam.into_inner().disconnect().await.ok();
+    result
 }
 
 async fn ble_pair(bluez: &fx_ble_bluez::Bluez, name: Option<&str>, seconds: u64) -> Result<()> {

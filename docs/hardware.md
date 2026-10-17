@@ -17,7 +17,7 @@ parts this codebase already implements.
 | **USB-C** | USB MODE → USB CARD READER | PTP (ISO 15740) | List, download, delete files | ✅ Implemented |
 | **USB-C** | USB MODE → USB WEBCAM | UVC (USB Video Class) | Camera as a webcam | ✅ Preview via Linux `uvcvideo` |
 | **Bluetooth LE** | Bluetooth SETTINGS → PAIRING REGISTRATION | Vendor GATT services | Pairing, clock/GPS sync, remote shutter, waking Wi-Fi | 🔶 Read-only probe; features pending captures |
-| **Wi-Fi** | WIRELESS COMMUNICATION (camera is the access point) | Fuji-flavoured PTP/IP | Remote shooting with live view, wireless browsing | ⏳ Phase 3 |
+| **Wi-Fi** | WIRELESS COMMUNICATION (camera is the access point) | Fuji-flavoured PTP/IP | Remote shooting with live view, wireless browsing | 🔶 Browse + download work (`fxctl --wifi`); live view next |
 | **Wi-Fi** | PC AUTO SAVE (camera joins your network) | Discovery + PTP/IP | Camera pushes new shots to a PC | ⏳ Phase 3 |
 
 The camera does only **one USB mode at a time**, and the user picks it in the camera
@@ -257,26 +257,46 @@ BlueZ owns the radio. Every program asks it over D-Bus, through objects such as
 
 ---
 
-## 5. Wi-Fi *(Phase 3 — not implemented)*
+## 5. Wi-Fi *(Phase 3: browse and download work; live view next)*
 
-When the camera runs its own access point, the network is **open** (no password),
-and its SSID is `FUJIFILM-X-T200-NNNN`. A client can learn the SSID over Bluetooth
-(`FujiWifiSsid`), so the handover needs no user input (both confirmed,
-`spec/ble.md`). Ports and addresses are *(unconfirmed, from libfuji)*:
+Everything here is confirmed on an X-T200 unless marked otherwise
+(`spec/wifi.md`). This is how `fxctl --wifi` reaches the photos:
 
-| Port | Purpose |
-| --- | --- |
-| TCP 55740 | Commands: a PTP/IP init handshake, then the same PTP containers as USB |
-| TCP 55741 | Events |
-| TCP 55742 | Live view: an MJPEG stream |
+```mermaid
+sequenceDiagram
+  participant L as Laptop (fxctl)
+  participant C as X-T200
+  L->>C: BLE: register token, FujiFunctionRequest = 03 (import)
+  C-->>L: BLE: FujiFunctionStatus = 01 (Wi-Fi ready)
+  Note over C: open AP FUJIFILM-X-T200-NNNN, channel 6, camera at 192.168.0.1
+  L->>C: join the AP (DHCP gives 192.168.x.x/16)
+  L->>C: TCP 55740: Fuji init (version 0x8F53E4F2, fixed client GUID, client name)
+  C-->>L: InitCommandAck ("X-T200")
+  L->>C: OpenSession (transaction ID 1), GetDeviceInfo
+  L->>C: protocol properties: ClientState 5, RemoteVersion, CameraState 6, ClientState 11, DF25
+  L->>C: GetObjectInfo(1..N), GetObject(handle)
+```
 
-The camera is at `192.168.0.1`. **The X-T200 asks the user to press OK on every Wi-Fi
-connection** (confirmed). So the session has an "awaiting confirmation" state with
-a timeout, and keep-alives so one press lasts the whole visit.
+What a developer needs to know:
 
-Because Fuji's PTP/IP reuses the USB container layout after its handshake, the same
-`PtpSession` engine will run over TCP. Only a new `PtpTransport` is needed. This is
-the reason for the transport seam (see [architecture.md](architecture.md)).
+- **The network is open**, and the SSID comes over Bluetooth, so no user input is
+  needed. When Wi-Fi is started over Bluetooth, the session opens **without an OK
+  press** on the camera.
+- **The greeting is Fuji's, not standard PTP/IP.** CIPA framing (length, type) is
+  used only for the init exchange. The init puts a magic version first and needs
+  one specific client GUID; a random GUID is rejected. After the ack, the socket
+  carries the **same 12-byte PTP containers as USB**, so `PtpSession` runs
+  unchanged on `PtpIpTransport`.
+- **One shot per request.** A rejected init leaves the camera showing "NOT FOUND —
+  select the function again". The user then presses BACK, and the client must send
+  a new Bluetooth function request.
+- **The card is hidden until the client declares a mode.** Before that,
+  `GetObjectInfo` answers `StoreNotAvailable`, and an incomplete or wrong mode
+  makes the camera drop the link within seconds. Setting the client state can wait
+  on a dialog on the camera, so that write gets a 90 s timeout.
+- **Objects are numbered 1..N** (newest first). The listing is not a folder tree.
+- Ports 55741 (events) and 55742 (live view) refuse connections in this mode;
+  libfuji opens them via InitiateOpenCapture for remote shooting *(not yet tried)*.
 
 ---
 
@@ -293,5 +313,7 @@ The code enforces a blocklist (`fx_proto::policy`) instead of relying on memory:
 | Any other vendor op (`≥ 0x9000`) **with a data-out phase** | ❌ blocked | ❌ blocked |
 | `FormatStore`, `ResetDevice` | ❌ blocked | ❌ blocked |
 | Writing property `0xD17F` (ResetSetting) | ❌ blocked | ❌ blocked |
+| Writing any other property, e.g. a camera setting | ❌ blocked | ❌ blocked |
+| Writing Fuji protocol-negotiation properties (`DF00`=6, `DF01`=2/5/11, `DF24`=`0x2000C`, `DF25`=5) | ✅ allowed | ✅ |
 
 A blocked operation never reaches the camera. The session rejects it before sending.

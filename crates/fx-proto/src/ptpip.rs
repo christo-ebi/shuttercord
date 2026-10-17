@@ -1,5 +1,7 @@
-//! PTP/IP packet framing (CIPA DC-005). Only the generic framing lives here for now;
-//! Fuji's variant of the init handshake goes in once Phase 3 captures confirm it.
+//! PTP/IP packet framing (CIPA DC-005) and Fujifilm's variant of the init handshake.
+//!
+//! On the X-T200 only the init exchange uses CIPA packet framing; after the ack, the
+//! command socket carries USB-style PTP containers (spec/wifi.md).
 
 use crate::codec::{DecodeError, Reader, Writer};
 
@@ -78,9 +80,133 @@ pub fn init_command_request(guid: [u8; 16], name: &str, version: u32) -> Packet 
     }
 }
 
+/// Fujifilm's init handshake on TCP 55740 (spec/wifi.md, cap-wifi-20261017-init).
+/// Layout from libfuji (MIT, see THIRD_PARTY.md), confirmed on an X-T200.
+pub mod fuji {
+    use crate::codec::{DecodeError, Reader};
+
+    pub const COMMAND_PORT: u16 = 55740;
+    /// Sent first in the init request, where CIPA puts the GUID.
+    pub const PROTOCOL_VERSION: u32 = 0x8F53_E4F2;
+    /// Client GUID the camera requires: a random GUID gets `InitFail 0x201D`.
+    pub const CLIENT_GUID: [u8; 16] = [
+        0xad, 0xa5, 0x48, 0x5d, 0x87, 0xb2, 0x7f, 0x0b, 0xd3, 0xd5, 0xde, 0xd0, 0, 0, 0, 0,
+    ];
+    /// Fixed UTF-16LE name field: 26 characters + NUL.
+    pub const NAME_FIELD: usize = 54;
+    const INIT_LEN: u32 = 8 + 4 + 16 + NAME_FIELD as u32;
+
+    /// The 82-byte init request. `client_name` should be the name registered over BLE.
+    pub fn init_request(client_name: &str) -> Vec<u8> {
+        let mut out = Vec::with_capacity(INIT_LEN as usize);
+        out.extend_from_slice(&INIT_LEN.to_le_bytes());
+        out.extend_from_slice(&super::packet_type::INIT_COMMAND_REQUEST.to_le_bytes());
+        out.extend_from_slice(&PROTOCOL_VERSION.to_le_bytes());
+        out.extend_from_slice(&CLIENT_GUID);
+        let mut name: Vec<u8> = client_name
+            .encode_utf16()
+            .take(NAME_FIELD / 2 - 1)
+            .flat_map(u16::to_le_bytes)
+            .collect();
+        name.resize(NAME_FIELD, 0);
+        out.extend_from_slice(&name);
+        out
+    }
+
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct InitAck {
+        pub connection: u32,
+        pub camera_guid: [u8; 16],
+        pub camera_name: String,
+    }
+
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub enum InitReply {
+        Ack(InitAck),
+        /// CIPA InitFail with its reason (0x201D seen for a wrong GUID or a stale session).
+        Fail(u32),
+    }
+
+    /// Decode the reply to [`init_request`]; `Ok(None)` if more bytes are needed.
+    pub fn decode_init_reply(buf: &[u8]) -> Result<Option<(InitReply, usize)>, DecodeError> {
+        let Some((p, used)) = super::Packet::decode(buf)? else {
+            return Ok(None);
+        };
+        let mut r = Reader::new(&p.payload);
+        let reply = match p.kind {
+            super::packet_type::INIT_COMMAND_ACK => {
+                let connection = r.u32()?;
+                let camera_guid: [u8; 16] = r.bytes(16)?.try_into().unwrap();
+                let units: Vec<u16> = r
+                    .remaining()
+                    .chunks_exact(2)
+                    .map(|c| u16::from_le_bytes([c[0], c[1]]))
+                    .take_while(|&u| u != 0)
+                    .collect();
+                InitReply::Ack(InitAck {
+                    connection,
+                    camera_guid,
+                    camera_name: String::from_utf16_lossy(&units),
+                })
+            }
+            super::packet_type::INIT_FAIL => InitReply::Fail(r.u32()?),
+            other => {
+                return Err(DecodeError::Invalid {
+                    what: "init reply type",
+                    detail: other.to_string(),
+                });
+            }
+        };
+        Ok(Some((reply, used)))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fuji_init_matches_capture_layout() {
+        let req = fuji::init_request("laptop");
+        assert_eq!(req.len(), 82);
+        assert_eq!(
+            &req[..12],
+            &[0x52, 0, 0, 0, 1, 0, 0, 0, 0xf2, 0xe4, 0x53, 0x8f]
+        );
+        assert_eq!(&req[12..28], &fuji::CLIENT_GUID);
+        assert_eq!(&req[28..42], b"l\0a\0p\0t\0o\0p\0\0\0");
+        assert!(req[42..].iter().all(|&b| b == 0));
+        // Long names keep the terminating NUL inside the 54-byte field.
+        let long = fuji::init_request(&"x".repeat(40));
+        assert_eq!((long.len(), &long[80..]), (82, &[0u8, 0][..]));
+    }
+
+    #[test]
+    fn fuji_init_replies() {
+        // Same shape as the camera's 68-byte ack (synthetic GUID).
+        let mut ack = vec![0x44, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0];
+        ack.extend_from_slice(&[0x11; 16]);
+        let mut name: Vec<u8> = "X-T200".encode_utf16().flat_map(u16::to_le_bytes).collect();
+        name.resize(40, 0);
+        ack.extend_from_slice(&name);
+        assert_eq!(ack.len(), 68);
+        let (reply, used) = fuji::decode_init_reply(&ack).unwrap().unwrap();
+        assert_eq!(used, 68);
+        assert_eq!(
+            reply,
+            fuji::InitReply::Ack(fuji::InitAck {
+                connection: 0,
+                camera_guid: [0x11; 16],
+                camera_name: "X-T200".into()
+            })
+        );
+        let fail = [0x0c, 0, 0, 0, 5, 0, 0, 0, 0x1d, 0x20, 0, 0];
+        assert_eq!(
+            fuji::decode_init_reply(&fail).unwrap().unwrap().0,
+            fuji::InitReply::Fail(0x201D)
+        );
+        assert_eq!(fuji::decode_init_reply(&fail[..6]).unwrap(), None);
+    }
 
     #[test]
     fn framing_round_trip_and_partial() {

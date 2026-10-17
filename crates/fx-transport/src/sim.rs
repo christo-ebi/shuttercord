@@ -34,6 +34,8 @@ pub struct SimCamera {
     pending: Option<Container>,
     /// Every operation code received, for assertions in tests.
     pub log: Vec<u16>,
+    /// (operation, transaction ID) of every command received.
+    pub tids: Vec<(u16, u32)>,
 }
 
 impl SimCamera {
@@ -119,6 +121,7 @@ impl SimCamera {
             chunk: 64 * 1024,
             pending: None,
             log: vec![],
+            tids: vec![],
         }
     }
 
@@ -177,6 +180,7 @@ impl SimCamera {
 
     fn handle_command(&mut self, cmd: Container, data_in: Option<&[u8]>) {
         let (code, tid, p) = (cmd.code, cmd.transaction_id, cmd.params.clone());
+        self.tids.push((code, tid));
         let arg = |i: usize| p.get(i).copied().unwrap_or(0);
         self.log.push(code);
         if code != op::GET_DEVICE_INFO && code != op::OPEN_SESSION && self.session.is_none() {

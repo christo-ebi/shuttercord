@@ -16,7 +16,7 @@ crates/
 └── fx-desktop/     iced GUI (binary: xt200-companion)
 spec/               protocol facts with sources (drives code generation)
 packaging/udev/     USB permissions rule
-tools/              capture analysis (btsnoop decoder)
+tools/              capture tools: btsnoop decoder, Wi-Fi monitor capture + decoder
 ```
 
 ---
@@ -35,9 +35,9 @@ Every decoder returns `Result<_, DecodeError>` and never panics on hostile input
 | `dataset.rs` | `DeviceInfo`, `StorageInfo`, `ObjectInfo`, `DevicePropDesc` (+ `PropValue`, `PropForm`, `datatype` codes), `parse_ptp_datetime`. Each one has `decode` **and** `encode`, so fixtures round-trip byte for byte. |
 | `ble_payload.rs` | Captured X-T200 BLE payloads: `PairingToken::from_advert` (manufacturer data `02` + 4 bytes; `Debug` hides the value), `client_name()`, `PAIRING_EB41_VALUE`, `BleDateTime` (7-byte time, plus `from_unix_utc`), `GeoFix` (23-byte geotag), `WifiFunction` (`04` live view, `03` import), `FUNCTION_READY` |
 | `ble.rs` | BLE identifiers: the generated tables (`company_ids::FUJIFILM`, `sig_services`, `sig_characteristics`, `fuji_services`, `fuji_characteristics`), `parse_uuid` (full form or `0xNNNN`), `uuid_to_string`, `uuid_name`, `uuid_short`, `hex`. UUIDs are plain `u128`, with no uuid crate. Payload layouts (time, geotag, shutter) belong here once captured. |
-| `policy.rs` | `Policy { scratch_card }` and `Policy::check(code, first_param, has_data_out)` for PTP, plus `check_ble_write(characteristic, data)`, the BLE allowlist; both return `Blocked`. See the table in [hardware.md §6](hardware.md#6-safety-things-that-can-hurt-the-camera-or-the-card). |
+| `policy.rs` | `Policy { scratch_card }` and `Policy::check(code, first_param, data_out)` for PTP (SetDevicePropValue goes through `check_prop_write`, an allowlist of Fuji protocol properties/values), plus `check_ble_write(characteristic, data)`; all return `Blocked`. See the table in [hardware.md §6](hardware.md#6-safety-things-that-can-hurt-the-camera-or-the-card). |
 | `mjpeg.rs` | `FrameSplitter` (cuts a byte stream into JPEGs at SOI/EOI; for Wi-Fi live view later) and `ensure_huffman_tables` (inserts the ITU T.81 Annex K tables that UVC frames omit) |
-| `ptpip.rs` | CIPA DC-005 `Packet` framing and the `init_command_request` builder. The Fuji-specific handshake is deliberately missing until captures confirm it. |
+| `ptpip.rs` | CIPA DC-005 `Packet` framing, plus `ptpip::fuji`: the X-T200's init request (`init_request`, magic version, required `CLIENT_GUID`, 54-byte name) and `decode_init_reply` (`InitAck` / `Fail(reason)`) |
 
 **Tests** (`cargo test -p fx-proto`) cover string layout against the ISO examples,
 round-trips for every dataset and prop-desc form, the blocklist, and a check that
@@ -51,6 +51,8 @@ the default Huffman tables decode identically to an encoder's own tables.
 | --- | --- |
 | `lib.rs` | `PtpTransport` trait, `TransportError`, `AnyTransport` (runtime switch between USB and sim) |
 | `ble.rs` | `BleLink` trait, `BleError`, `WriteKind`, `Notifications` (an mpsc receiver) |
+| `ptpip.rs` | `PtpIpTransport::connect(ip, interface, client_name)`: Fuji handshake, then `PtpTransport` over the TCP stream; `CAMERA_IP`. `TransportError::InitRejected` explains the one-shot rule |
+| `tcp.rs` | `connect(ip, port, interface, timeout)`: TCP bound to one interface with `SO_BINDTODEVICE` (no root needed on Linux ≥ 5.7), because the camera AP and many home networks share 192.168.0.0/24 |
 | `usb.rs` | `list_cameras(vendor)` returns `Vec<UsbCamera>`, each with a `UsbMode` (`Ptp` or `Webcam`, judged by interface class). `UsbTransport::open(&UsbCamera)` claims the Still Image interface, finds the bulk endpoints, and implements `send`/`recv`. `reset()` sends the PTP class "Device Reset" (0x66) and clears endpoint halts. |
 | `sim.rs` | `SimCamera::new(n)`: a PTP responder with `DCIM/100_FUJI/` holding *n* generated JPEGs (with thumbnails), one 3 MB RAF and one MOV. It supports the read operations, `DeleteObject`, and two properties. `log` records every operation it received, so tests can assert that blocked operations never arrive. |
 
@@ -128,6 +130,11 @@ Behaviour worth knowing:
 | `download(h, sink)` | GetObject | Streaming |
 | `delete(h)` | DeleteObject | Needs `Policy { scratch_card: true }` |
 | `prop_desc(code)` | GetDevicePropDesc | Read-only |
+| `open_fuji_wifi()` | OpenSession (tid 1), GetDeviceInfo (tid 2) | Fuji over Wi-Fi, right after the init handshake |
+| `fuji_events()` | GetDevicePropValue `0xD212` | Fuji event list as (property, value) pairs |
+| `fuji_wifi_enter_gallery()` | allowlisted SetDevicePropValue writes | Makes the card visible over Wi-Fi; returns the object count (see `spec/wifi.md`) |
+| `list_files_by_index(n)` | GetObjectInfo 1..=n | Wi-Fi listing (no folder tree) |
+| `set_prop_u16/u32()` | SetDevicePropValue | Only values that pass `check_prop_write` |
 | `list_files()` | all of the above | Every file on every card, with paths rebuilt from parent handles, sorted. Skips stores reporting `StoreNotAvailable`. |
 
 Transaction ID rules (ISO 15740): the ID is 0 until the session is open, then
@@ -175,13 +182,18 @@ aliases kernel memory.
 
 ## fxctl: CLI
 
-One file, `src/main.rs`, built on `clap`. Commands: `devices`, `info`, `props`,
-`ls [-l]`, `get`, `import`, `thumb`, `rm`, `webcam list|snap`,
+Built on `clap`. Commands: `devices`, `info`, `props`, `getprop`, `objinfo`,
+`ls [-l]`, `get`, `import`, `thumb`, `rm`, `webcam list|snap`, `wifi probe`,
 `ble scan|gatt|watch|pair|paired|forget|sync|wifi` (with `--adapter hciN`).
+`wifi.rs` holds `fxctl wifi probe` (wake over BLE, join with `nmcli`, port check,
+CIPA init request, timestamped transcript under `captures/wifi/`, restore the
+previous connection). `wake_wifi()` in `main.rs` is the shared BLE wake-up.
 `connect_paired()` loads the saved pairing and presents its token; `local_now()`
 reads the local clock with `localtime_r` for `FujiTimeSet`. Global flags: `--sim`,
 `--any-vendor` (other PTP devices, handy for testing with a phone), `--device bus:addr`,
-and `--scratch-card`.
+`--scratch-card`, and `--wifi` / `--wifi-interface`. With `--wifi`, `connect()` returns
+a `Connection` holding a `WifiGuard` that reconnects the previous network when dropped,
+and `Connection::files()` enters the Wi-Fi gallery before listing.
 
 `connect()` holds the device-selection logic, with clear messages for no camera,
 webcam mode instead of card reader, and several cameras. `resolve()` accepts a
@@ -218,6 +230,8 @@ Long-running work never blocks `update`:
 | --- | --- |
 | `spec/ptp.yaml` | Operation, response, event, property and object-format codes, each with `source`. Generates `fx_proto::codes`. |
 | `spec/gatt.yaml` | Company IDs, SIG services and characteristics, and the X-T200's Fuji services and characteristics (from cap-ble-20261017-gatt; characteristic names are placeholders). Generates `fx_proto::ble`. |
+| `tools/wifi_capture.sh` | `find-channel` (camera AP channel) and `sudo … capture CHANNEL` (monitor-mode tcpdump of data frames, always restores Wi-Fi) |
+| `tools/wifi_pcap_decode.py` | Monitor-mode pcap → 802.11 → IPv4/TCP reassembly → PTP/IP / PTP timeline with spec names (standard-library Python) |
 | `tools/btsnoop_decode.py` | Decodes an Android HCI snoop log into an ATT timeline with spec names (standard-library Python; run with `-I`) |
 | `spec/ble.md` | BLE observations per capture (advertising payload shape, pairing flow). No tokens or addresses. |
 | `spec/usb.md` | X-T200 USB facts still to capture (product IDs, DeviceInfo, UVC endpoint type) |

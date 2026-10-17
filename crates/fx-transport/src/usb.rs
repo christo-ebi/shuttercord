@@ -220,6 +220,10 @@ impl PtpTransport for UsbTransport {
         }
     }
 
+    fn set_timeout(&mut self, timeout: Duration) {
+        self.timeout = timeout;
+    }
+
     fn describe(&self) -> String {
         format!("USB {}", self.label)
     }

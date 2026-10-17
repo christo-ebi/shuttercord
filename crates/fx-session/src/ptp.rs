@@ -2,7 +2,7 @@
 
 use fx_proto::{
     Container, ContainerHeader, ContainerKind, DecodeError, Reader,
-    codes::{self, operations as op, responses as rc},
+    codes::{self, operations as op, properties as fprop, responses as rc},
     container::{HEADER_LEN, data_header},
     dataset::{DeviceInfo, DevicePropDesc, ObjectInfo, StorageInfo},
     policy::{Blocked, Policy},
@@ -105,11 +105,32 @@ impl<T: PtpTransport> PtpSession<T> {
         Ok(self.device_info.as_ref().unwrap())
     }
 
+    /// Fujifilm over Wi-Fi (spec/wifi.md): OpenSession first, with transaction ID 1,
+    /// then GetDeviceInfo with ID 2. Call right after the Fuji init handshake.
+    pub async fn open_fuji_wifi(&mut self) -> Result<&DeviceInfo, SessionError> {
+        self.next_tid = 1;
+        self.session_open = true;
+        if let Err(e) = self
+            .transaction(op::OPEN_SESSION, &[1], None, &mut |_, _| {})
+            .await
+        {
+            self.session_open = false;
+            return Err(e);
+        }
+        let info = DeviceInfo::decode(&self.get_data(op::GET_DEVICE_INFO, &[]).await?)?;
+        tracing::info!(model = %info.model, version = %info.device_version, "camera identified over Wi-Fi");
+        self.device_info = Some(info);
+        Ok(self.device_info.as_ref().unwrap())
+    }
+
     pub async fn close(&mut self) -> Result<(), SessionError> {
         if self.session_open {
+            // CloseSession belongs to the session: send it with the next transaction ID.
+            let r = self
+                .transaction(op::CLOSE_SESSION, &[], None, &mut |_, _| {})
+                .await;
             self.session_open = false;
-            self.transaction(op::CLOSE_SESSION, &[], None, &mut |_, _| {})
-                .await?;
+            r?;
         }
         Ok(())
     }
@@ -122,8 +143,7 @@ impl<T: PtpTransport> PtpSession<T> {
         data_out: Option<&[u8]>,
         sink: &mut (dyn FnMut(&[u8], u64) + Send),
     ) -> Result<Response, SessionError> {
-        self.policy
-            .check(code, params.first().copied(), data_out.is_some())?;
+        self.policy.check(code, params.first().copied(), data_out)?;
         // Operations outside a session, including OpenSession itself, use transaction ID 0.
         let tid = if self.session_open { self.next_tid } else { 0 };
         self.leftover.clear();
@@ -289,6 +309,143 @@ impl<T: PtpTransport> PtpSession<T> {
             .map(|_| ())
     }
 
+    /// Write a 16-bit property. Only allowlisted Fuji protocol values pass the policy.
+    pub async fn set_prop_u16(&mut self, property: u16, value: u16) -> Result<(), SessionError> {
+        let data = value.to_le_bytes();
+        self.transaction(
+            op::SET_DEVICE_PROP_VALUE,
+            &[property as u32],
+            Some(&data),
+            &mut |_, _| {},
+        )
+        .await
+        .map(|_| ())
+    }
+
+    /// Write a 32-bit property. Only allowlisted Fuji protocol values pass the policy.
+    pub async fn set_prop_u32(&mut self, property: u16, value: u32) -> Result<(), SessionError> {
+        let data = value.to_le_bytes();
+        self.transaction(
+            op::SET_DEVICE_PROP_VALUE,
+            &[property as u32],
+            Some(&data),
+            &mut |_, _| {},
+        )
+        .await
+        .map(|_| ())
+    }
+
+    /// Fujifilm event list (0xD212) as (property, value) pairs.
+    pub async fn fuji_events(&mut self) -> Result<Vec<(u16, u32)>, SessionError> {
+        let raw = self
+            .get_data(op::GET_DEVICE_PROP_VALUE, &[fprop::FUJI_EVENTS_LIST as u32])
+            .await?;
+        let ev = fx_proto::dataset::decode_fuji_events(&raw);
+        tracing::debug!(events = ?ev.iter().map(|(p, v)| format!("{p:04X}={v:X}")).collect::<Vec<_>>(), "fuji events");
+        Ok(ev)
+    }
+
+    /// Over Wi-Fi the camera hides its card (StoreNotAvailable) until the client
+    /// declares a mode. Tries "view all images" first, then libfuji's remote-gallery
+    /// sequence (spec/wifi.md). Returns the object count; objects are handles 1..=N.
+    pub async fn fuji_wifi_enter_gallery(&mut self) -> Result<u32, SessionError> {
+        let count = |ev: &[(u16, u32)]| {
+            ev.iter()
+                .find(|(p, _)| *p == fprop::FUJI_OBJECT_COUNT)
+                .map(|(_, v)| *v)
+        };
+        let ev = self.fuji_events().await?;
+        let mut n = count(&ev).unwrap_or(0);
+        tracing::info!(
+            objects = n,
+            state = ?ev.iter().find(|(p, _)| *p == fprop::FUJI_CAMERA_STATE),
+            "camera state"
+        );
+
+        // ClientState = 2 ("view all images") is accepted but leaves the store
+        // unavailable, and the camera drops the link ~3 s later (spec/wifi.md), so go
+        // straight to libfuji's sequence for camera state 6.
+        tracing::info!("libfuji remote-gallery sequence");
+        let steps: [(&str, u16, u32, bool); 5] = [
+            (
+                "ClientState = 5 (remote)",
+                fprop::FUJI_CLIENT_STATE,
+                5,
+                false,
+            ),
+            (
+                "RemoteVersion = 0x2000C",
+                fprop::FUJI_REMOTE_VERSION,
+                0x2000C,
+                true,
+            ),
+            ("CameraState = 6", fprop::FUJI_CAMERA_STATE, 6, false),
+            (
+                "ClientState = 11 (remote image view)",
+                fprop::FUJI_CLIENT_STATE,
+                11,
+                false,
+            ),
+            (
+                "RemoteGetObjectVersion = 5",
+                fprop::FUJI_REMOTE_GET_OBJECT_VERSION,
+                5,
+                true,
+            ),
+        ];
+        for (what, property, value, wide) in steps {
+            tracing::info!("{what}");
+            // Setting the client state can open an "accept connection?" dialog on the
+            // camera (libfuji); the reply only comes once the user answers it.
+            let prompt = property == fprop::FUJI_CLIENT_STATE;
+            if prompt {
+                tracing::warn!("if the camera asks to allow the connection, press OK");
+                self.transport
+                    .set_timeout(std::time::Duration::from_secs(90));
+            }
+            let r = if wide {
+                self.set_prop_u32(property, value).await
+            } else {
+                self.set_prop_u16(property, value as u16).await
+            };
+            if prompt {
+                self.transport
+                    .set_timeout(std::time::Duration::from_secs(15));
+            }
+            if let Err(e) = r {
+                tracing::warn!("{what} failed: {e}");
+                return Err(e);
+            }
+            n = count(&self.fuji_events().await?).unwrap_or(n);
+        }
+        match self.object_info(1).await {
+            Ok(_) => tracing::info!("gallery available"),
+            Err(e) => tracing::warn!("GetObjectInfo(1) after setup: {e}"),
+        }
+        Ok(n)
+    }
+
+    /// Files as handles 1..=count (how the camera numbers objects over Wi-Fi).
+    pub async fn list_files_by_index(
+        &mut self,
+        count: u32,
+    ) -> Result<Vec<CameraEntry>, SessionError> {
+        let mut out = Vec::new();
+        for handle in 1..=count {
+            match self.object_info(handle).await {
+                Ok(info) if !info.is_folder() => out.push(CameraEntry {
+                    handle,
+                    path: info.filename.clone(),
+                    info,
+                }),
+                Ok(_) => {}
+                Err(e) if e.response_code().is_some() => tracing::warn!(handle, "skipping: {e}"),
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(out)
+    }
+
     pub async fn prop_desc(&mut self, code: u16) -> Result<DevicePropDesc, SessionError> {
         Ok(DevicePropDesc::decode(
             &self
@@ -417,6 +574,25 @@ mod tests {
         let mut s = opened(2, Policy { scratch_card: true }).await;
         s.delete(100).await.unwrap();
         assert_eq!(s.list_files().await.unwrap().len(), 3);
+    }
+
+    #[tokio::test]
+    async fn fuji_wifi_open_uses_tid_1_and_close_stays_in_session() {
+        let mut s = PtpSession::new(SimCamera::new(1), Policy::default());
+        s.open_fuji_wifi().await.unwrap();
+        assert_eq!(s.device_info().unwrap().manufacturer, "FUJIFILM");
+        s.storage_ids().await.unwrap();
+        s.close().await.unwrap();
+        let t = &s.transport().tids;
+        assert_eq!(
+            t.as_slice(),
+            &[
+                (op::OPEN_SESSION, 1),
+                (op::GET_DEVICE_INFO, 2),
+                (op::GET_STORAGE_I_DS, 3),
+                (op::CLOSE_SESSION, 4)
+            ]
+        );
     }
 
     #[tokio::test]

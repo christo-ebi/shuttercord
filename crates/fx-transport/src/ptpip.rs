@@ -1,0 +1,179 @@
+//! Fujifilm PTP over Wi-Fi: Fuji's init handshake on TCP 55740, then USB-style PTP
+//! containers on the same socket (spec/wifi.md). Implements [`PtpTransport`], so
+//! `fx_session::PtpSession` runs over it exactly as over USB.
+
+use std::{net::Ipv4Addr, time::Duration};
+
+use fx_proto::ptpip::fuji::{self, InitAck, InitReply};
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    net::TcpStream,
+};
+
+use crate::{PtpTransport, TransportError};
+
+/// Camera address on its own access point (spec/wifi.md).
+pub const CAMERA_IP: Ipv4Addr = Ipv4Addr::new(192, 168, 0, 1);
+
+pub struct PtpIpTransport {
+    stream: TcpStream,
+    timeout: Duration,
+    label: String,
+}
+
+impl PtpIpTransport {
+    /// Connect to the camera's command port and perform Fuji's init handshake.
+    /// `client_name` should be the name registered over BLE. The camera allows one
+    /// attempt per BLE function request: after a rejection it needs a new request.
+    pub async fn connect(
+        ip: Ipv4Addr,
+        interface: Option<&str>,
+        client_name: &str,
+    ) -> Result<(Self, InitAck), TransportError> {
+        let stream =
+            crate::tcp::connect(ip, fuji::COMMAND_PORT, interface, Duration::from_secs(5)).await?;
+        Self::handshake(stream, client_name, &ip.to_string()).await
+    }
+
+    /// Fuji's init exchange on an already-connected command socket.
+    async fn handshake(
+        mut stream: TcpStream,
+        client_name: &str,
+        peer: &str,
+    ) -> Result<(Self, InitAck), TransportError> {
+        stream.write_all(&fuji::init_request(client_name)).await?;
+        let mut buf = Vec::new();
+        let reply = loop {
+            if let Some((reply, _)) =
+                fuji::decode_init_reply(&buf).map_err(|e| TransportError::Usb(e.to_string()))?
+            {
+                break reply;
+            }
+            let mut chunk = [0u8; 256];
+            let n = tokio::time::timeout(Duration::from_secs(10), stream.read(&mut chunk))
+                .await
+                .map_err(|_| TransportError::Timeout)??;
+            if n == 0 {
+                return Err(TransportError::Disconnected);
+            }
+            buf.extend_from_slice(&chunk[..n]);
+        };
+        match reply {
+            InitReply::Ack(ack) => {
+                // libfuji waits at least 50 ms before OpenSession; observed working.
+                tokio::time::sleep(Duration::from_millis(50)).await;
+                let label = format!("Wi-Fi {} ({peer})", ack.camera_name);
+                Ok((
+                    Self {
+                        stream,
+                        timeout: Duration::from_secs(15),
+                        label,
+                    },
+                    ack,
+                ))
+            }
+            InitReply::Fail(reason) => Err(TransportError::InitRejected(reason)),
+        }
+    }
+
+    pub fn set_timeout(&mut self, timeout: Duration) {
+        self.timeout = timeout;
+    }
+}
+
+impl PtpTransport for PtpIpTransport {
+    async fn send(&mut self, data: &[u8]) -> Result<(), TransportError> {
+        tokio::time::timeout(self.timeout, self.stream.write_all(data))
+            .await
+            .map_err(|_| TransportError::Timeout)??;
+        Ok(())
+    }
+
+    async fn recv(&mut self) -> Result<Vec<u8>, TransportError> {
+        let mut buf = vec![0u8; 256 * 1024];
+        let n = tokio::time::timeout(self.timeout, self.stream.read(&mut buf))
+            .await
+            .map_err(|_| TransportError::Timeout)??;
+        if n == 0 {
+            return Err(TransportError::Disconnected);
+        }
+        buf.truncate(n);
+        Ok(buf)
+    }
+
+    fn set_timeout(&mut self, timeout: Duration) {
+        self.timeout = timeout;
+    }
+
+    fn describe(&self) -> String {
+        self.label.clone()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::net::TcpListener;
+
+    /// Minimal stand-in for the camera's command port.
+    async fn fake_camera(accept: bool) -> (u16, tokio::task::JoinHandle<Vec<u8>>) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let task = tokio::spawn(async move {
+            let (mut s, _) = listener.accept().await.unwrap();
+            let mut init = [0u8; 82];
+            s.read_exact(&mut init).await.unwrap();
+            if !accept {
+                s.write_all(&[0x0c, 0, 0, 0, 5, 0, 0, 0, 0x1d, 0x20, 0, 0])
+                    .await
+                    .unwrap();
+                return init.to_vec();
+            }
+            let mut ack = vec![0x44, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0];
+            ack.extend_from_slice(&[0x22; 16]);
+            let mut name: Vec<u8> = "X-T200".encode_utf16().flat_map(u16::to_le_bytes).collect();
+            name.resize(40, 0);
+            ack.extend_from_slice(&name);
+            // Split the ack to exercise reassembly.
+            s.write_all(&ack[..10]).await.unwrap();
+            s.write_all(&ack[10..]).await.unwrap();
+            // Answer one OpenSession container with OK.
+            let mut cmd = [0u8; 16];
+            s.read_exact(&mut cmd).await.unwrap();
+            s.write_all(&[
+                0x0c, 0, 0, 0, 3, 0, 0x01, 0x20, cmd[8], cmd[9], cmd[10], cmd[11],
+            ])
+            .await
+            .unwrap();
+            init.to_vec()
+        });
+        (port, task)
+    }
+
+    async fn connect_local(port: u16) -> Result<(PtpIpTransport, InitAck), TransportError> {
+        let stream =
+            crate::tcp::connect(Ipv4Addr::LOCALHOST, port, None, Duration::from_secs(2)).await?;
+        PtpIpTransport::handshake(stream, "laptop", "loopback").await
+    }
+
+    #[tokio::test]
+    async fn handshake_then_containers() {
+        let (port, cam) = fake_camera(true).await;
+        let (mut t, ack) = connect_local(port).await.unwrap();
+        assert_eq!(ack.camera_name, "X-T200");
+        let open = fx_proto::Container::command(0x1002, 1, &[1]).encode();
+        t.send(&open).await.unwrap();
+        let resp = fx_proto::Container::decode(&t.recv().await.unwrap()).unwrap();
+        assert_eq!((resp.code, resp.transaction_id), (0x2001, 1));
+        assert_eq!(cam.await.unwrap(), fuji::init_request("laptop"));
+    }
+
+    #[tokio::test]
+    async fn rejected_init_is_reported() {
+        let (port, _cam) = fake_camera(false).await;
+        assert!(matches!(
+            connect_local(port).await,
+            Err(TransportError::InitRejected(0x201D))
+        ));
+    }
+}

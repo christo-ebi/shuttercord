@@ -122,6 +122,15 @@ properties:
   - { code: 0x501E, name: Artist, source: iso15740 }
   - { code: 0x501F, name: CopyrightInfo, source: iso15740 }
   - { code: 0xD17F, name: FujiResetSetting, source: plan, note: "never write; blocklisted" }
+  - { code: 0xD212, name: FujiEventsList, source: libfuji-hint, note: "read over Wi-Fi: u16 count + (u16 prop, u32 value) pairs (cap-wifi-20261017-init)" }
+  - { code: 0xD220, name: FujiSelectedImgsMode, source: libfuji-hint }
+  - { code: 0xD222, name: FujiObjectCount, source: libfuji-hint, note: "291 = photos on the card (cap-wifi-20261017-init)" }
+  - { code: 0xDF00, name: FujiCameraState, source: libfuji-hint, note: "6 = remote access over Wi-Fi after BLE function 03" }
+  - { code: 0xDF01, name: FujiClientState, source: libfuji-hint, note: "client mode: 2 view all, 5 remote, 11 remote image view" }
+  - { code: 0xDF21, name: FujiImageGetVersion, source: libfuji-hint, note: "3 on X-T200 1.16" }
+  - { code: 0xDF22, name: FujiGetObjectVersion, source: libfuji-hint, note: "5 on X-T200 1.16" }
+  - { code: 0xDF24, name: FujiRemoteVersion, source: libfuji-hint, note: "0x20009 on X-T200 1.16; libfuji writes 0x2000C" }
+  - { code: 0xDF25, name: FujiRemoteGetObjectVersion, source: libfuji-hint, note: "1 on X-T200 1.16; libfuji writes 5" }
 
 object_formats:
   - { code: 0x3000, name: Undefined, source: iso15740 }

@@ -2,8 +2,10 @@
 //! [`PtpTransport`]; this crate supplies the Linux implementations.
 
 pub mod ble;
+pub mod ptpip;
 #[cfg(feature = "sim")]
 pub mod sim;
+pub mod tcp;
 pub mod usb;
 
 use std::future::Future;
@@ -14,6 +16,11 @@ pub enum TransportError {
     Disconnected,
     #[error("timed out waiting for the camera")]
     Timeout,
+    #[error(
+        "camera rejected the Wi-Fi init (reason 0x{0:04X}); it allows one attempt per request. \
+         Press BACK on the camera until the shooting screen, then try again"
+    )]
+    InitRejected(u32),
     #[error("USB transfer failed: {0}")]
     Usb(String),
     #[error("{0}")]
@@ -31,11 +38,14 @@ pub trait PtpTransport: Send {
     fn recv(&mut self) -> impl Future<Output = Result<Vec<u8>, TransportError>> + Send;
     /// Human-readable description of the link, for logs and the UI.
     fn describe(&self) -> String;
+    /// How long `send`/`recv` wait (e.g. longer while the camera shows a prompt).
+    fn set_timeout(&mut self, _timeout: std::time::Duration) {}
 }
 
 /// Runtime choice of link, so apps can switch between hardware and the simulator.
 pub enum AnyTransport {
     Usb(usb::UsbTransport),
+    Wifi(ptpip::PtpIpTransport),
     #[cfg(feature = "sim")]
     Sim(sim::SimCamera),
 }
@@ -44,6 +54,7 @@ impl PtpTransport for AnyTransport {
     async fn send(&mut self, data: &[u8]) -> Result<(), TransportError> {
         match self {
             Self::Usb(t) => t.send(data).await,
+            Self::Wifi(t) => t.send(data).await,
             #[cfg(feature = "sim")]
             Self::Sim(t) => t.send(data).await,
         }
@@ -52,14 +63,25 @@ impl PtpTransport for AnyTransport {
     async fn recv(&mut self) -> Result<Vec<u8>, TransportError> {
         match self {
             Self::Usb(t) => t.recv().await,
+            Self::Wifi(t) => t.recv().await,
             #[cfg(feature = "sim")]
             Self::Sim(t) => t.recv().await,
+        }
+    }
+
+    fn set_timeout(&mut self, timeout: std::time::Duration) {
+        match self {
+            Self::Usb(t) => t.set_timeout(timeout),
+            Self::Wifi(t) => t.set_timeout(timeout),
+            #[cfg(feature = "sim")]
+            Self::Sim(_) => {}
         }
     }
 
     fn describe(&self) -> String {
         match self {
             Self::Usb(t) => t.describe(),
+            Self::Wifi(t) => t.describe(),
             #[cfg(feature = "sim")]
             Self::Sim(t) => t.describe(),
         }

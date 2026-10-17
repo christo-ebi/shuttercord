@@ -208,7 +208,17 @@ impl<L: BleLink> CameraBle<L> {
             Ok(false) => Err(BleSessionError::Protocol(
                 "status subscription ended".into(),
             )),
-            Err(_) => Err(BleSessionError::Timeout("Wi-Fi ready", timeout)),
+            Err(_) => {
+                // No new indication: if Wi-Fi is already up from an earlier request, the
+                // status reads "ready" and the camera keeps its AP running.
+                match self.link.read(ch::FUJI_FUNCTION_STATUS).await {
+                    Ok(v) if v == p::FUNCTION_READY => {
+                        tracing::info!("no new ready indication, but Wi-Fi is already active");
+                        Ok(())
+                    }
+                    _ => Err(BleSessionError::Timeout("Wi-Fi ready", timeout)),
+                }
+            }
         }
     }
 }
@@ -227,6 +237,7 @@ mod tests {
         subs: Mutex<HashMap<u128, tokio::sync::mpsc::Sender<Vec<u8>>>>,
         sub_order: Mutex<Vec<u128>>,
         never_ready: bool,
+        already_on: bool,
         asks_geotag: bool,
         silent: bool,
     }
@@ -253,6 +264,8 @@ mod tests {
                 ch::FUJI_WIFI_SSID if *self.registered.lock().unwrap() => {
                     Ok(padded("FUJIFILM-X-T200-0000"))
                 }
+                ch::FUJI_FUNCTION_STATUS if self.already_on => Ok(p::FUNCTION_READY.to_vec()),
+                ch::FUJI_FUNCTION_STATUS => Ok(vec![0, 0]),
                 _ => Err(BleError::Stack("ATT error: 0x0e".into())),
             }
         }
@@ -444,5 +457,20 @@ mod tests {
             .await
             .unwrap_err();
         assert!(matches!(err, BleSessionError::Timeout(..)), "{err}");
+
+        // Already in Wi-Fi mode: no new indication, but the status reads "ready".
+        let cam = CameraBle::new(FakeCamera {
+            never_ready: true,
+            already_on: true,
+            ..Default::default()
+        });
+        let mut ev = cam.subscribe_events().await.unwrap();
+        cam.start_wifi(
+            &mut ev,
+            WifiFunction::ImportSelectedOnApp,
+            Duration::from_millis(50),
+        )
+        .await
+        .unwrap();
     }
 }

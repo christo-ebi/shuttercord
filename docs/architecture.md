@@ -100,7 +100,7 @@ pub trait PtpTransport: Send {
 | `UsbTransport` | `fx-transport/src/usb.rs` | Claims the Still Image interface, finds the bulk endpoints, 512 KiB reads, timeouts, stall recovery |
 | `SimCamera` | `fx-transport/src/sim.rs` | Parses commands and queues responses; feature `sim` |
 | `AnyTransport` | `fx-transport/src/lib.rs` | Enum that dispatches to either, so apps can switch at runtime |
-| *PTP/IP over TCP* | — | Phase 3 |
+| `PtpIpTransport` | `fx-transport/src/ptpip.rs` | Fuji init handshake on TCP 55740, then USB-style containers; socket pinned to the Wi-Fi interface (`tcp.rs`) |
 | *Android USB fd* | — | Phase 4b: `nusb::Device::from_fd` into the same `UsbTransport` logic |
 
 ### The BLE seam
@@ -289,6 +289,6 @@ clean-room record and the code in sync. See [development.md](development.md#addi
 | Phase (plan §9) | New pieces | Plugs in at |
 | --- | --- | --- |
 | 2 · BLE on Linux | ✅ `BleLink`, `fx-ble-bluez`, `spec/gatt.yaml`, probe; ✅ pairing, clock/location sync, Wi-Fi function requests (`CameraBle`, `fx-store`, write allowlist). Next: Remote Release (needs a capture), keep-alive loop, auto-geotag | `BleLink` seam |
-| 3 · Wi-Fi PTP/IP | TCP `PtpTransport`, Fuji init handshake in `fx_proto::ptpip`, OK-prompt state, event pump, live view via `mjpeg::FrameSplitter` | Existing `PtpSession` unchanged |
+| 3 · Wi-Fi PTP/IP | ✅ `PtpIpTransport`, Fuji init (`fx_proto::ptpip::fuji`), `open_fuji_wifi`, gallery setup, browse/download via `fxctl --wifi`. Next: live view (function `04`, ports 55741/55742, `mjpeg::FrameSplitter`), faster downloads, desktop app | Existing `PtpSession`, plus Fuji-specific session steps |
 | 4b · Android | `fx-ffi` (UniFFI), `fx-uvc` (userspace UVC) | Kotlin supplies fds / `BleLink` / `NetBinder` |
 | — | `fx-store`: import history (pairings already stored, JSON) | Replaces the size-based dedupe |
