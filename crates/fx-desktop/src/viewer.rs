@@ -242,12 +242,19 @@ fn prune(root: &Path, max: u64) {
     }
 }
 
-/// Medium-resolution hook (not implemented). Over Wi-Fi the camera may offer resized
-/// JPEGs through property 0xD226, which is being tested separately; once that is
-/// understood, fetch the smaller JPEG here and it is shown before the full download.
-/// Nothing here reads or writes 0xD226.
-async fn fetch_medium(_session: &Session, _e: &CameraEntry) -> Option<Vec<u8>> {
-    None
+/// Medium resolution over Wi-Fi: the camera resizes JPEGs itself (0xD226), sending
+/// 2048×1152 (~0.5 MB, ~0.1 s) instead of the original (spec/wifi.md).
+async fn fetch_medium(session: &Session, e: &CameraEntry) -> Option<Vec<u8>> {
+    if e.info.object_format != fx_proto::codes::object_formats::EXIF_JPEG {
+        return None;
+    }
+    match session.lock().await.fuji_download_resized(e.handle).await {
+        Ok(jpeg) => Some(jpeg),
+        Err(err) => {
+            tracing::warn!(handle = e.handle, "resized download: {err}");
+            None
+        }
+    }
 }
 
 /// Decode a JPEG, apply its EXIF orientation and scale it to fit `fit`.
