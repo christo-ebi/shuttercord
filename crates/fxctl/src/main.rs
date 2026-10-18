@@ -61,6 +61,14 @@ enum Command {
         #[arg(long, value_delimiter = ',', default_values_t = [64u32, 256, 1024, 4096])]
         chunks_kib: Vec<u32>,
     },
+    /// Experiment: fetch a photo with the camera's resize (0xD226 = 1) and compare with
+    /// the original. Writes only the allowlisted 0xD226 values 1 and 2.
+    ResizeTest {
+        #[arg(default_value_t = 1)]
+        handle: u32,
+        #[arg(long, default_value = "captures/wifi/resize")]
+        out: PathBuf,
+    },
     /// Show ObjectInfo for object handles (read-only).
     Objinfo { handles: Vec<u32> },
     /// Read raw property values by code, e.g. `getprop 0xD212 0xDF00` (read-only).
@@ -237,6 +245,29 @@ async fn main() -> Result<()> {
         Command::Bench { handle, chunks_kib } => {
             let mut s = connect(&cli, policy).await?;
             bench(&mut s, &cli, *handle, chunks_kib).await
+        }
+        Command::ResizeTest { handle, out } => {
+            use codes::properties::FUJI_COMPRESS_SMALL as D226;
+            let mut s = connect(&cli, policy).await?;
+            s.prepare_files().await?;
+            std::fs::create_dir_all(out)?;
+            println!("0xD226 before: {}", read_prop_hex(&mut s, D226).await);
+            fetch_to_file(&mut s, *handle, out, "original").await?;
+            match s.set_prop_u16(D226, 1).await {
+                Ok(()) => {
+                    println!(
+                        "0xD226 = 1 accepted; now reads {}",
+                        read_prop_hex(&mut s, D226).await
+                    );
+                    let r = fetch_to_file(&mut s, *handle, out, "resized").await;
+                    let back = s.set_prop_u16(D226, 2).await;
+                    println!("0xD226 = 2 (restore): {back:?}");
+                    r?;
+                }
+                Err(e) => println!("0xD226 = 1 refused: {e}"),
+            }
+            s.close().await.ok();
+            Ok(())
         }
         Command::Objinfo { handles } => {
             let mut s = connect(&cli, policy).await?;
@@ -704,6 +735,41 @@ async fn bench(
         );
     }
     s.close().await.ok();
+    Ok(())
+}
+
+async fn read_prop_hex(s: &mut PtpSession<AnyTransport>, code: u16) -> String {
+    match s
+        .get_data(codes::operations::GET_DEVICE_PROP_VALUE, &[code as u32])
+        .await
+    {
+        Ok(v) => fx_proto::ble::hex(&v),
+        Err(e) => e.to_string(),
+    }
+}
+
+async fn fetch_to_file(
+    s: &mut PtpSession<AnyTransport>,
+    handle: u32,
+    out: &Path,
+    label: &str,
+) -> Result<()> {
+    let info = s.object_info(handle).await?;
+    let t = Instant::now();
+    let mut data = Vec::new();
+    s.download(handle, &mut |c, _| data.extend_from_slice(c))
+        .await?;
+    let secs = t.elapsed().as_secs_f64();
+    let path = out.join(format!("{label}-{}", info.filename));
+    std::fs::write(&path, &data)?;
+    println!(
+        "{label:<9} ObjectInfo {} B {}x{}; received {} B in {secs:.2} s -> {}",
+        info.compressed_size,
+        info.image_pix_width,
+        info.image_pix_height,
+        data.len(),
+        path.display()
+    );
     Ok(())
 }
 

@@ -124,6 +124,7 @@ properties:
   - { code: 0xD17F, name: FujiResetSetting, source: plan, note: "never write; blocklisted" }
   - { code: 0xD212, name: FujiEventsList, source: libfuji-hint, note: "read over Wi-Fi: u16 count + (u16 prop, u32 value) pairs (cap-wifi-20261017-init)" }
   - { code: 0xD220, name: FujiSelectedImgsMode, source: libfuji-hint }
+  - { code: 0xD226, name: FujiCompressSmall, source: libfuji-hint, note: "1 = send resized JPEGs (smartphone size), 2 = original; libfuji sets 1 before a download and 2 after" }
   - { code: 0xD222, name: FujiObjectCount, source: libfuji-hint, note: "291 = photos on the card (cap-wifi-20261017-init)" }
   - { code: 0xDF00, name: FujiCameraState, source: libfuji-hint, note: "6 = remote access over Wi-Fi after BLE function 03" }
   - { code: 0xDF01, name: FujiClientState, source: libfuji-hint, note: "client mode: 2 view all, 5 remote, 11 remote image view" }

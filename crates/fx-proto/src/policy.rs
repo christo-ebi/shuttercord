@@ -37,6 +37,7 @@ pub fn check_prop_write(property: u16, data: &[u8]) -> Result<(), Blocked> {
         prop::FUJI_CLIENT_STATE => matches!(u16v(data), Some(2 | 5 | 11)),
         prop::FUJI_REMOTE_VERSION => u32v(data) == Some(0x2000C),
         prop::FUJI_REMOTE_GET_OBJECT_VERSION => u32v(data) == Some(5),
+        prop::FUJI_COMPRESS_SMALL => matches!(u16v(data), Some(1 | 2)),
         _ => false,
     };
     if ok {
@@ -154,6 +155,8 @@ mod tests {
         assert!(w(prop::FUJI_REMOTE_VERSION, &0x2000Cu32.to_le_bytes()).is_ok());
         assert!(w(prop::FUJI_REMOTE_VERSION, &0x20009u32.to_le_bytes()).is_err());
         assert!(w(prop::FUJI_REMOTE_GET_OBJECT_VERSION, &5u32.to_le_bytes()).is_ok());
+        assert!(w(prop::FUJI_COMPRESS_SMALL, &1u16.to_le_bytes()).is_ok());
+        assert!(w(prop::FUJI_COMPRESS_SMALL, &3u16.to_le_bytes()).is_err());
         // Camera settings are never written, scratch card or not.
         assert!(w(prop::EXPOSURE_BIAS_COMPENSATION, &0u16.to_le_bytes()).is_err());
         assert!(

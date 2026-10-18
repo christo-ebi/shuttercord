@@ -293,6 +293,18 @@ impl<T: PtpTransport> PtpSession<T> {
     }
 
     /// Stream an object's bytes to `sink(chunk, total)`.
+    /// A camera-resized copy of a JPEG over Wi-Fi: with 0xD226 = 1 the X-T200 sends
+    /// 2048×1152 (~0.5 MB, ~0.1 s) instead of the original (spec/wifi.md). The property
+    /// is set back to 2 afterwards, even if the download fails.
+    pub async fn fuji_download_resized(&mut self, handle: u32) -> Result<Vec<u8>, SessionError> {
+        self.set_prop_u16(fprop::FUJI_COMPRESS_SMALL, 1).await?;
+        let r = self.get_data(op::GET_OBJECT, &[handle]).await;
+        let back = self.set_prop_u16(fprop::FUJI_COMPRESS_SMALL, 2).await;
+        let data = r?;
+        back?;
+        Ok(data)
+    }
+
     /// GetPartialObject: up to `max` bytes from `offset`, streamed to `sink`.
     /// Returns the number of bytes the camera sent.
     pub async fn download_partial(

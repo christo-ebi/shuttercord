@@ -200,6 +200,34 @@ total length  zero          frame counter zero                 JPEG (length − 
 libfuji's comment shows `… fe 7f` at the end of the header on other models; on the
 X-T200 bytes 12–17 were always zero.
 
+## Speed and resized images (2026-10-18)
+
+`fxctl --wifi bench 1` on a 7.05 MB JPEG; link: channel 6, signal −51 dBm, PHY
+rx 65 / tx 26 Mbit/s (802.11n, one stream):
+
+| Method | Throughput | Per request |
+| --- | --- | --- |
+| GetObject | 4.6 MB/s | 1.54 s |
+| GetPartialObject 64 KiB | 0.57 MB/s | 114 ms |
+| GetPartialObject 256 KiB | 1.78 MB/s | 147 ms |
+| GetPartialObject 1 MiB (libfuji's size) | 3.59 MB/s | 281 ms |
+| GetPartialObject 4 MiB | **5.07 MB/s** | 696 ms |
+
+Each request costs ~100 ms on the camera; with large requests the link is
+saturated (typical TCP goodput of a 65 Mbit/s 1×1 link). One session and one
+transaction at a time, so parallel downloads are not possible. A full import
+measured 4.4 MB/s.
+
+**Camera-side resize** (`fxctl --wifi resize-test 1`): writing `0xD226`
+(FujiCompressSmall) = 1 makes GetObject return a **2048×1152 JPEG of 530,691 bytes in
+0.11 s** instead of 6000×3376 / 7,054,403 bytes in 1.53 s. While it is set,
+ObjectInfo reports the resized byte size but the original dimensions. Writing 2
+restores originals. Direct reads of `0xD226` return junk (`18 f0`).
+
+**Bluetooth after a session:** for a while after a Wi-Fi session, and after the
+camera's auto power-off, the camera does not advertise; connecting then fails
+with "device not found" until it does.
+
 ## Still to capture
 
 - [x] Init request layout (cap-wifi-20261017-init; matches libfuji)
@@ -209,7 +237,8 @@ X-T200 bytes 12–17 were always zero.
 - [x] Object listing and download over Wi-Fi (function `03`)
 - [x] Live view (function `04`): 640×480 JPEG at ~30 fps on 55742
 - [ ] Remote shooting over Wi-Fi: shutter, exposure properties, what flows on 55741
-- [ ] Faster downloads (GetPartialObject chunk size)
+- [x] Download speed: link-limited at ~4.5–5 MB/s with ≥4 MiB requests
+- [x] Camera-side resize over Wi-Fi: 0xD226 = 1 → 2048×1152
 - [ ] Are RAF files visible over Wi-Fi?
 - [ ] When ports 55741/55742 open, and what flows on them
 - [x] AP channel and band: 2.4 GHz channel 6
