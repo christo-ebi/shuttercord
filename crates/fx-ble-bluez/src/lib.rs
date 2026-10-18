@@ -32,6 +32,8 @@ const DESCRIPTOR: &str = "org.bluez.GattDescriptor1";
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 const SERVICES_TIMEOUT: Duration = Duration::from_secs(20);
+/// How long to listen for a device BlueZ doesn't know yet.
+const DEVICE_WAIT: Duration = Duration::from_secs(20);
 
 type Props = HashMap<String, OwnedValue>;
 type Objects = HashMap<OwnedObjectPath, HashMap<String, Props>>;
@@ -140,6 +142,17 @@ impl Bluez {
     /// BlueZ merges discovery filters from every D-Bus client, so results are not
     /// pre-filtered; use [`Advert::fujifilm_payload`] to pick out cameras.
     pub async fn scan(&self, duration: Duration) -> Result<Vec<Advert>, BleError> {
+        let adapter = self.start_discovery().await?;
+        tokio::time::sleep(duration).await;
+        // Snapshot before stopping: BlueZ drops RSSI once discovery ends.
+        let devices = self.devices().await;
+        stop_discovery(&adapter).await;
+        let mut heard: Vec<Advert> = devices?.into_iter().filter(|d| d.rssi.is_some()).collect();
+        heard.sort_by_key(|d| std::cmp::Reverse(d.rssi));
+        Ok(heard)
+    }
+
+    async fn start_discovery(&self) -> Result<Proxy<'static>, BleError> {
         let adapter = self.proxy(self.adapter.as_str(), ADAPTER).await?;
         let filter: HashMap<&str, Value> = HashMap::from([("Transport", Value::from("le"))]);
         adapter
@@ -150,15 +163,7 @@ impl Bluez {
             .call::<_, _, ()>("StartDiscovery", &())
             .await
             .map_err(stack)?;
-        tokio::time::sleep(duration).await;
-        // Snapshot before stopping: BlueZ drops RSSI once discovery ends.
-        let devices = self.devices().await;
-        if let Err(e) = adapter.call::<_, _, ()>("StopDiscovery", &()).await {
-            tracing::debug!("StopDiscovery: {e}");
-        }
-        let mut heard: Vec<Advert> = devices?.into_iter().filter(|d| d.rssi.is_some()).collect();
-        heard.sort_by_key(|d| std::cmp::Reverse(d.rssi));
-        Ok(heard)
+        Ok(adapter)
     }
 
     /// Every device BlueZ knows on this adapter (heard now, cached or paired).
@@ -176,9 +181,9 @@ impl Bluez {
     pub async fn connect(&self, address: &str) -> Result<BluezLink, BleError> {
         let mut path = self.device_path(address).await?;
         if path.is_none() {
-            // Not cached yet: listen briefly so BlueZ creates the device object.
-            self.scan(Duration::from_secs(5)).await?;
-            path = self.device_path(address).await?;
+            // Not cached: listen until BlueZ creates the device object. After a Wi-Fi
+            // session the camera stays silent on Bluetooth for a while.
+            path = self.wait_for_device(address).await?;
         }
         let path = path.ok_or_else(|| BleError::DeviceNotFound(address.to_string()))?;
         let device = self.proxy(path.as_str(), DEVICE).await?;
@@ -210,6 +215,25 @@ impl Bluez {
         link.refresh().await?;
         tracing::trace!(characteristics = link.characteristics.len(), "connected");
         Ok(link)
+    }
+
+    async fn wait_for_device(&self, address: &str) -> Result<Option<OwnedObjectPath>, BleError> {
+        tracing::info!("waiting for the camera's Bluetooth");
+        let started = tokio::time::Instant::now();
+        let adapter = self.start_discovery().await?;
+        let found = loop {
+            match self.device_path(address).await {
+                Ok(None) if started.elapsed() < DEVICE_WAIT => {
+                    tokio::time::sleep(Duration::from_millis(500)).await
+                }
+                r => break r,
+            }
+        };
+        stop_discovery(&adapter).await;
+        if let Ok(Some(_)) = found {
+            tracing::info!(secs = started.elapsed().as_secs_f32(), "camera heard");
+        }
+        found
     }
 
     async fn device_path(&self, address: &str) -> Result<Option<OwnedObjectPath>, BleError> {
@@ -565,6 +589,12 @@ async fn wait_services(device: &Proxy<'static>, was_connected: bool) -> Result<(
 async fn cancel(device: &Proxy<'static>) {
     if let Err(e) = device.call::<_, _, ()>("Disconnect", &()).await {
         tracing::debug!("Disconnect: {e}");
+    }
+}
+
+async fn stop_discovery(adapter: &Proxy<'static>) {
+    if let Err(e) = adapter.call::<_, _, ()>("StopDiscovery", &()).await {
+        tracing::debug!("StopDiscovery: {e}");
     }
 }
 

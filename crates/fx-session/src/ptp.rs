@@ -123,16 +123,20 @@ impl<T: PtpTransport> PtpSession<T> {
         Ok(self.device_info.as_ref().unwrap())
     }
 
+    /// CloseSession (if open), then shut the transport down so the camera sees the
+    /// link end even while this value lives on. Don't use the session afterwards.
     pub async fn close(&mut self) -> Result<(), SessionError> {
+        let mut r = Ok(());
         if self.session_open {
             // CloseSession belongs to the session: send it with the next transaction ID.
-            let r = self
+            r = self
                 .transaction(op::CLOSE_SESSION, &[], None, &mut |_, _| {})
-                .await;
+                .await
+                .map(drop);
             self.session_open = false;
-            r?;
         }
-        Ok(())
+        self.transport.shutdown().await;
+        r
     }
 
     /// Run one transaction. Incoming data is streamed to `sink(chunk, total_len)`.
@@ -644,6 +648,66 @@ mod tests {
                 (op::CLOSE_SESSION, 4)
             ]
         );
+    }
+
+    /// Answers every command with `reply` until shut down.
+    struct Closing {
+        reply: Option<u16>,
+        pending: Option<u32>,
+        shut: bool,
+    }
+
+    impl PtpTransport for Closing {
+        async fn send(&mut self, data: &[u8]) -> Result<(), TransportError> {
+            if self.shut {
+                return Err(TransportError::Disconnected);
+            }
+            self.pending = Some(Container::decode(data).unwrap().transaction_id);
+            Ok(())
+        }
+
+        async fn recv(&mut self) -> Result<Vec<u8>, TransportError> {
+            match (self.reply, self.pending.take()) {
+                (Some(code), Some(tid)) if !self.shut => Ok(Container {
+                    kind: ContainerKind::Response,
+                    code,
+                    transaction_id: tid,
+                    params: vec![],
+                }
+                .encode()),
+                _ => Err(TransportError::Disconnected),
+            }
+        }
+
+        fn describe(&self) -> String {
+            "closing".into()
+        }
+
+        async fn shutdown(&mut self) {
+            self.shut = true;
+        }
+    }
+
+    #[tokio::test]
+    async fn close_always_shuts_the_transport_down() {
+        for (reply, open, ok) in [
+            (Some(rc::OK), true, true),
+            (None, true, false),
+            (Some(rc::OK), false, true),
+        ] {
+            let mut s = PtpSession::new(
+                Closing {
+                    reply,
+                    pending: None,
+                    shut: false,
+                },
+                Policy::default(),
+            );
+            s.session_open = open;
+            assert_eq!(s.close().await.is_ok(), ok, "{reply:?} {open}");
+            assert!(s.transport().shut);
+            assert!(s.close().await.is_ok(), "closing twice is harmless");
+        }
     }
 
     #[tokio::test]

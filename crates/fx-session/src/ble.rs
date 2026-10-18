@@ -125,21 +125,24 @@ impl<L: BleLink> CameraBle<L> {
     }
 
     /// Answer the camera's time (and, if `location` is given, location) requests for
-    /// `window`, as the app does. If the camera asked for nothing, the time is written
-    /// once anyway when `always_set_time` is true.
+    /// at most `window`, as the app does. Once a time request has been answered, stop
+    /// after `quiet` without further notifications. If the camera asked for nothing,
+    /// the time is written once anyway when `always_set_time` is true.
     pub async fn serve_requests(
         &self,
         events: &mut CameraEvents,
         local_now: &(dyn Fn() -> BleDateTime + Sync),
         location: Option<&(dyn Fn() -> GeoFix + Sync)>,
         window: Duration,
+        quiet: Duration,
         always_set_time: bool,
     ) -> Result<Served, BleSessionError> {
         let mut served = Served::default();
         let deadline = tokio::time::Instant::now() + window;
+        let mut stop = deadline;
         loop {
             tokio::select! {
-                _ = tokio::time::sleep_until(deadline) => break,
+                _ = tokio::time::sleep_until(stop) => break,
                 v = events.time_request.recv() => match v {
                     Some(v) if v == REQUEST => {
                         self.set_time(local_now()).await?;
@@ -159,6 +162,9 @@ impl<L: BleLink> CameraBle<L> {
                     Some(v) => tracing::debug!(value = ?v, "geotag request value"),
                     None => break,
                 },
+            }
+            if served.time_requests > 0 {
+                stop = deadline.min(tokio::time::Instant::now() + quiet);
             }
         }
         if served.time_requests == 0 && always_set_time {
@@ -311,6 +317,9 @@ mod tests {
         second: 48,
     };
 
+    const MS20: Duration = Duration::from_millis(20);
+    const MS50: Duration = Duration::from_millis(50);
+
     fn now() -> BleDateTime {
         T
     }
@@ -363,7 +372,7 @@ mod tests {
             ]
         );
         let served = cam
-            .serve_requests(&mut ev, &now, None, Duration::from_millis(50), true)
+            .serve_requests(&mut ev, &now, None, MS50, MS50, true)
             .await
             .unwrap();
         assert_eq!(
@@ -398,7 +407,7 @@ mod tests {
         });
         let mut ev = cam.subscribe_events().await.unwrap();
         let s = cam
-            .serve_requests(&mut ev, &now, Some(&fix), Duration::from_millis(50), true)
+            .serve_requests(&mut ev, &now, Some(&fix), MS50, MS50, true)
             .await
             .unwrap();
         assert_eq!((s.geotag_requests, s.geotags_sent), (1, 1));
@@ -410,7 +419,7 @@ mod tests {
         });
         let mut ev = cam.subscribe_events().await.unwrap();
         let s = cam
-            .serve_requests(&mut ev, &now, None, Duration::from_millis(50), true)
+            .serve_requests(&mut ev, &now, None, MS50, MS50, true)
             .await
             .unwrap();
         assert_eq!((s.geotag_requests, s.geotags_sent), (1, 0));
@@ -424,14 +433,56 @@ mod tests {
             ..Default::default()
         });
         let mut ev = cam.subscribe_events().await.unwrap();
-        cam.serve_requests(&mut ev, &now, None, Duration::from_millis(20), false)
+        cam.serve_requests(&mut ev, &now, None, MS20, MS20, false)
             .await
             .unwrap();
         assert_eq!(writes_to(&cam, ch::FUJI_TIME_SET), 0);
-        cam.serve_requests(&mut ev, &now, None, Duration::from_millis(20), true)
+        cam.serve_requests(&mut ev, &now, None, MS20, MS20, true)
             .await
             .unwrap();
         assert_eq!(writes_to(&cam, ch::FUJI_TIME_SET), 1);
+    }
+
+    #[tokio::test]
+    async fn stops_early_once_answered_and_quiet() {
+        let cam = CameraBle::new(FakeCamera::default());
+        let mut ev = cam.subscribe_events().await.unwrap();
+        let started = std::time::Instant::now();
+        let served = cam
+            .serve_requests(&mut ev, &now, None, Duration::from_secs(5), MS50, true)
+            .await
+            .unwrap();
+        assert_eq!(served.time_requests, 1);
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "{:?}",
+            started.elapsed()
+        );
+
+        // A second request inside the quiet period is still answered.
+        let cam = CameraBle::new(FakeCamera::default());
+        let mut ev = cam.subscribe_events().await.unwrap();
+        let again = async {
+            tokio::time::sleep(MS20).await;
+            cam.link().notify(ch::FUJI_TIME_REQUEST, &REQUEST);
+        };
+        let (served, ()) = tokio::join!(
+            cam.serve_requests(&mut ev, &now, None, Duration::from_secs(5), MS50 * 2, true),
+            again
+        );
+        assert_eq!(served.unwrap().time_requests, 2);
+
+        // Without a request it waits the whole window.
+        let cam = CameraBle::new(FakeCamera {
+            silent: true,
+            ..Default::default()
+        });
+        let mut ev = cam.subscribe_events().await.unwrap();
+        let started = std::time::Instant::now();
+        cam.serve_requests(&mut ev, &now, None, Duration::from_millis(200), MS20, false)
+            .await
+            .unwrap();
+        assert!(started.elapsed() >= Duration::from_millis(200));
     }
 
     #[tokio::test]

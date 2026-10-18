@@ -1,7 +1,7 @@
 //! Camera flows over BlueZ and NetworkManager: pair, sync the clock, wake the
 //! camera's Wi-Fi, and connect a PTP session over it (spec/ble.md, spec/wifi.md).
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use fx_ble_bluez::{Bluez, BluezLink};
@@ -21,6 +21,36 @@ use crate::{Say, clock, nm};
 /// How long to stay connected answering the camera's time/location requests. The
 /// camera asks right after the subscriptions (spec/ble.md).
 pub const SERVE_WINDOW: Duration = Duration::from_secs(5);
+/// Silence after an answered request that ends the window early. The camera asked
+/// twice during pairing, so leave it room for a second request.
+const SERVE_QUIET: Duration = Duration::from_millis(1500);
+
+/// Logs how long each connection step took, for tuning against the real camera.
+struct Steps {
+    start: Instant,
+    last: Instant,
+}
+
+impl Steps {
+    fn new() -> Self {
+        let now = Instant::now();
+        Self {
+            start: now,
+            last: now,
+        }
+    }
+
+    fn done(&mut self, step: &str) {
+        let now = Instant::now();
+        tracing::info!(
+            step,
+            secs = format!("{:.2}", (now - self.last).as_secs_f32()),
+            total = format!("{:.2}", (now - self.start).as_secs_f32()),
+            "connect timing"
+        );
+        self.last = now;
+    }
+}
 
 /// Name this computer registers with: `<hostname>-<app>`, at most 26 characters.
 pub fn default_client_name(app: &str) -> String {
@@ -93,7 +123,14 @@ pub async fn pair(
         // time unprompted makes the pairing screen report a date/time failure.
         let mut events = cam.subscribe_events().await?;
         let served = cam
-            .serve_requests(&mut events, &clock::local_now, None, SERVE_WINDOW, true)
+            .serve_requests(
+                &mut events,
+                &clock::local_now,
+                None,
+                SERVE_WINDOW,
+                SERVE_QUIET,
+                true,
+            )
             .await?;
         anyhow::Ok((model, firmware, ssid, served))
     }
@@ -151,7 +188,12 @@ pub async fn connect_paired(
         "Connecting to {} ({})…",
         pairing.model, pairing.address
     ));
+    let started = Instant::now();
     let cam = CameraBle::new(bluez.connect(&pairing.address).await?);
+    tracing::info!(
+        secs = format!("{:.2}", started.elapsed().as_secs_f32()),
+        "Bluetooth connected"
+    );
     if let Err(e) = cam.register(token, &pairing.client_name).await {
         cam.into_inner().disconnect().await.ok();
         return Err(anyhow::Error::new(e).context(
@@ -186,6 +228,7 @@ pub async fn sync(
                 &clock::local_now,
                 fix.as_ref().map(|f| f as &(dyn Fn() -> GeoFix + Sync)),
                 SERVE_WINDOW,
+                SERVE_QUIET,
                 true,
             )
             .await?;
@@ -205,7 +248,9 @@ pub async fn wake_wifi(
     timeout: Duration,
     say: Say<'_>,
 ) -> Result<String> {
+    let mut steps = Steps::new();
     let cam = connect_paired(bluez, address, say).await?;
+    steps.done("BLE connect + register");
     let result = async {
         let ssid = cam.wifi_ssid().await?;
         let mut events = cam.subscribe_events().await?;
@@ -216,14 +261,17 @@ pub async fn wake_wifi(
                 &clock::local_now,
                 None,
                 Duration::from_secs(2),
+                Duration::from_millis(400),
                 false,
             )
             .await?;
         if served.time_requests > 0 {
             say("Camera asked for the time; clock synced.");
         }
+        steps.done("time requests served");
         say(&format!("Asking the camera to start Wi-Fi ({function:?})…"));
         cam.start_wifi(&mut events, function, timeout).await?;
+        steps.done("Wi-Fi ready over BLE");
         anyhow::Ok(ssid)
     }
     .await;
@@ -282,6 +330,7 @@ pub async fn connect_wifi(
             .await?
             .context("no Wi-Fi device found")?,
     };
+    let mut steps = Steps::new();
     let bluez = Bluez::new(None).await?;
     let ssid = wake_wifi(&bluez, Some(&pairing.address), function, Duration::from_secs(20), say)
         .await
@@ -294,14 +343,16 @@ pub async fn connect_wifi(
     let guard = WifiGuard {
         inner: Some((iface.clone(), previous)),
     };
+    steps.done("BLE wake");
     say(&format!("Joining {ssid:?} on {iface}…"));
     {
         let (ssid, iface) = (ssid.clone(), iface.clone());
         tokio::task::spawn_blocking(move || {
-            nm::join_open_network(&ssid, &iface, &mut |m| tracing::debug!("{m}"))
+            nm::join_open_network(&ssid, &iface, &mut |m| tracing::info!("{m}"))
         })
         .await??;
     }
+    steps.done("AP visible + joined");
 
     // The command port opens a moment after the AP comes up.
     let mut last = None;
@@ -314,10 +365,12 @@ pub async fn connect_wifi(
             Err(e) => return Err(e.into()),
             Ok((transport, ack)) => {
                 tracing::info!(camera = %ack.camera_name, "Wi-Fi init accepted");
+                steps.done("init accepted");
                 let mut s = PtpSession::new(AnyTransport::Wifi(transport), policy);
                 s.open_fuji_wifi()
                     .await
                     .context("opening a PTP session over Wi-Fi")?;
+                steps.done("session open");
                 return Ok((s, guard));
             }
         }
