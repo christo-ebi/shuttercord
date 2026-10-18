@@ -169,27 +169,35 @@ pub fn active_connection(iface: &str) -> Option<String> {
 /// Wait for `ssid` to show up in scans (the camera's AP appears 5–10 s after it
 /// reports "ready", spec/wifi.md), then connect to it.
 pub fn join_open_network(ssid: &str, iface: &str, log: &mut dyn FnMut(String)) -> Result<()> {
-    let deadline = Instant::now() + Duration::from_secs(40);
+    let started = Instant::now();
     let mut seen = false;
-    while Instant::now() < deadline {
+    while started.elapsed() < JOIN_WAIT {
+        // NetworkManager refuses a rescan while one runs or right after one; the
+        // list below then shows the latest results without starting another.
+        if let Err(e) = nmcli(&["device", "wifi", "rescan", "ifname", iface])
+            && !is_scan_busy(&e.to_string())
+        {
+            log(format!("rescan: {e}"));
+        }
         let list = nmcli(&[
-            "-t", "-f", "SSID", "device", "wifi", "list", "ifname", iface, "--rescan", "yes",
+            "-t", "-f", "SSID", "device", "wifi", "list", "ifname", iface, "--rescan", "no",
         ])
         .unwrap_or_default();
         if list.lines().any(|l| l == ssid) {
             seen = true;
             break;
         }
-        std::thread::sleep(Duration::from_secs(2));
+        std::thread::sleep(Duration::from_secs(1));
     }
     if !seen {
-        bail!("the camera's network {ssid:?} did not appear within 40 s");
+        bail!(
+            "the camera's network {ssid:?} did not appear within {} s",
+            JOIN_WAIT.as_secs()
+        );
     }
     log(format!(
         "{ssid:?} visible after {:.1} s",
-        40.0 - deadline
-            .saturating_duration_since(Instant::now())
-            .as_secs_f64()
+        started.elapsed().as_secs_f64()
     ));
     let mut last = None;
     for attempt in 1..=3 {
@@ -208,6 +216,13 @@ pub fn join_open_network(ssid: &str, iface: &str, log: &mut dyn FnMut(String)) -
         }
     }
     Err(last.unwrap())
+}
+
+const JOIN_WAIT: Duration = Duration::from_secs(40);
+
+fn is_scan_busy(error: &str) -> bool {
+    let e = error.to_ascii_lowercase();
+    e.contains("not allowed") || e.contains("scanning")
 }
 
 pub fn restore(previous: Option<&str>, iface: &str, log: &mut dyn FnMut(String)) {
@@ -237,6 +252,17 @@ mod tests {
         );
         assert_eq!((l.rx_mbps, l.tx_mbps), (Some(65.0), Some(58.5)));
         assert!(parse_iw_link("Not connected.").is_none());
+    }
+
+    #[test]
+    fn busy_scanner_is_not_an_error() {
+        assert!(is_scan_busy(
+            "nmcli device wifi rescan ifname wlp2s0: Error: Scanning not allowed while already scanning."
+        ));
+        assert!(is_scan_busy(
+            "Error: Scanning not allowed immediately following previous scan."
+        ));
+        assert!(!is_scan_busy("Error: Device 'wlp9s9' not found."));
     }
 
     #[test]

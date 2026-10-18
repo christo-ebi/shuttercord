@@ -40,6 +40,10 @@ pub trait PtpTransport: Send {
     fn describe(&self) -> String;
     /// How long `send`/`recv` wait (e.g. longer while the camera shows a prompt).
     fn set_timeout(&mut self, _timeout: std::time::Duration) {}
+    /// Close the link so the camera sees the end of the session right away.
+    fn shutdown(&mut self) -> impl Future<Output = ()> + Send {
+        async {}
+    }
 }
 
 /// Runtime choice of link, so apps can switch between hardware and the simulator.
@@ -75,6 +79,15 @@ impl PtpTransport for AnyTransport {
             Self::Wifi(t) => t.set_timeout(timeout),
             #[cfg(feature = "sim")]
             Self::Sim(_) => {}
+        }
+    }
+
+    async fn shutdown(&mut self) {
+        match self {
+            Self::Usb(t) => t.shutdown().await,
+            Self::Wifi(t) => t.shutdown().await,
+            #[cfg(feature = "sim")]
+            Self::Sim(t) => t.shutdown().await,
         }
     }
 

@@ -34,6 +34,16 @@ pub async fn connect(
     }
 }
 
+/// Shut both directions down: the peer sees EOF even while this end stays alive.
+pub fn shutdown(stream: &TcpStream) -> io::Result<()> {
+    // SAFETY: valid fd owned by `stream`.
+    if unsafe { libc::shutdown(stream.as_raw_fd(), libc::SHUT_RDWR) } == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
 fn bind_to_device(socket: &TcpSocket, name: &str) -> io::Result<()> {
     let bytes = name.as_bytes();
     if bytes.is_empty() || bytes.len() >= libc::IFNAMSIZ {

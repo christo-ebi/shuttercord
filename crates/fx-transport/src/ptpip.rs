@@ -105,6 +105,12 @@ impl PtpTransport for PtpIpTransport {
         self.timeout = timeout;
     }
 
+    async fn shutdown(&mut self) {
+        if let Err(e) = crate::tcp::shutdown(&self.stream) {
+            tracing::debug!("TCP shutdown: {e}");
+        }
+    }
+
     fn describe(&self) -> String {
         self.label.clone()
     }
@@ -257,6 +263,34 @@ mod tests {
         assert_eq!(a.jpeg, b"\xff\xd8one\xff\xd9");
         assert_eq!(b.jpeg, b"\xff\xd8second\xff\xd9");
         assert_eq!(a.header[16], 0xfe);
+    }
+
+    #[tokio::test]
+    async fn shutdown_ends_the_connection_for_the_peer() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let peer = tokio::spawn(async move {
+            let (mut s, _) = listener.accept().await.unwrap();
+            let mut rest = Vec::new();
+            s.read_to_end(&mut rest).await.unwrap();
+            rest
+        });
+        let stream = crate::tcp::connect(Ipv4Addr::LOCALHOST, port, None, Duration::from_secs(2))
+            .await
+            .unwrap();
+        let mut t = PtpIpTransport {
+            stream,
+            timeout: Duration::from_secs(2),
+            label: "loopback".into(),
+        };
+        t.send(b"bye").await.unwrap();
+        t.shutdown().await;
+        let rest = tokio::time::timeout(Duration::from_secs(2), peer)
+            .await
+            .expect("peer saw EOF")
+            .unwrap();
+        assert_eq!(rest, b"bye");
+        assert!(t.send(b"more").await.is_err());
     }
 
     #[tokio::test]
