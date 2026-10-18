@@ -409,7 +409,12 @@ impl std::ops::DerefMut for Connection {
 
 async fn connect(cli: &Cli, policy: Policy) -> Result<Connection> {
     if cli.wifi {
-        let (session, guard) = wifi::connect_camera(cli.wifi_interface.as_deref(), policy).await?;
+        let (session, guard) = wifi::connect_camera(
+            cli.wifi_interface.as_deref(),
+            policy,
+            fx_proto::ble_payload::WifiFunction::ImportSelectedOnApp,
+        )
+        .await?;
         return Ok(Connection {
             session,
             wifi: Some(guard),

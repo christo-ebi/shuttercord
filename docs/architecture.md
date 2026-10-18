@@ -289,6 +289,6 @@ clean-room record and the code in sync. See [development.md](development.md#addi
 | Phase (plan §9) | New pieces | Plugs in at |
 | --- | --- | --- |
 | 2 · BLE on Linux | ✅ `BleLink`, `fx-ble-bluez`, `spec/gatt.yaml`, probe; ✅ pairing, clock/location sync, Wi-Fi function requests (`CameraBle`, `fx-store`, write allowlist). Next: Remote Release (needs a capture), keep-alive loop, auto-geotag | `BleLink` seam |
-| 3 · Wi-Fi PTP/IP | ✅ `PtpIpTransport`, Fuji init (`fx_proto::ptpip::fuji`), `open_fuji_wifi`, gallery setup, browse/download via `fxctl --wifi`. Next: live view (function `04`, ports 55741/55742, `mjpeg::FrameSplitter`), faster downloads, desktop app | Existing `PtpSession`, plus Fuji-specific session steps |
+| 3 · Wi-Fi PTP/IP | ✅ `PtpIpTransport`, Fuji init (`fx_proto::ptpip::fuji`), `open_fuji_wifi`, gallery setup, browse/download via `fxctl --wifi`. live view (`LiveViewStream`, ~30 fps). Next: remote shooting, faster downloads, desktop app | Existing `PtpSession`, plus Fuji-specific session steps |
 | 4b · Android | `fx-ffi` (UniFFI), `fx-uvc` (userspace UVC) | Kotlin supplies fds / `BleLink` / `NetBinder` |
 | — | `fx-store`: import history (pairings already stored, JSON) | Replaces the size-based dedupe |

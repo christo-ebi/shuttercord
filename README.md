@@ -11,7 +11,8 @@ An open alternative to FUJIFILM Camera Remote for the X-T200. See
 Bluetooth LE (phase 2) pairs, syncs the clock and location, and starts the camera's
 Wi-Fi, all built from captures of the official app (`spec/ble.md`). Pairing and
 clock sync are confirmed on a real X-T200. Over Wi-Fi (phase 3), `fxctl --wifi`
-lists and downloads photos (`spec/wifi.md`); live view is next. Remote Release
+lists and downloads photos, and `fxctl wifi live` streams live view (640×480 at
+~30 fps) (`spec/wifi.md`). Remote Release
 and everything over Wi-Fi (phase 3) are next.
 
 | Works now | Waiting on captures |
@@ -19,7 +20,8 @@ and everything over Wi-Fi (phase 3) are next.
 | USB CARD READER: list, thumbnails, download, import (new files only, per-day folders) | X-T200 USB product IDs (udev rule matches the whole FUJIFILM vendor ID for now) |
 | USB WEBCAM: live preview via `uvcvideo` (MJPEG, YUYV fallback) | BLE pairing, time/location sync, remote shutter |
 | BLE probe: scan, GATT map dump, watch notifications | Remote Release over BLE |
-| BLE pairing, clock and location sync, Wi-Fi start for live view or import | Live view over Wi-Fi |
+| BLE pairing, clock and location sync, Wi-Fi start for live view or import | Remote shooting over Wi-Fi |
+| Wi-Fi live view: `fxctl wifi live` (640×480 JPEG, ~30 fps) | Live view in the desktop app |
 | Wi-Fi: `fxctl --wifi info / ls / get / import` (BLE wake, join, Fuji handshake, gallery) | Faster Wi-Fi downloads; RAF over Wi-Fi |
 | Simulated camera for development without hardware | Wi-Fi PTP/IP: remote shooting, live view, wireless import |
 
@@ -88,6 +90,7 @@ fxctl ble wifi live|import    # ask the camera to start its Wi-Fi
 fxctl wifi probe --join       # wake Wi-Fi, join it, record how the camera answers
 fxctl --wifi ls -l            # same commands over Wi-Fi (restores your Wi-Fi after)
 fxctl --wifi get 1            # handle 1 = newest photo over Wi-Fi
+fxctl wifi live --frames 60   # Wi-Fi live view: rate + sample frames
 fxctl rm FILE --scratch-card  # card-changing ops need --scratch-card
 ```
 

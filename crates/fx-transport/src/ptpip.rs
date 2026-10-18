@@ -110,6 +110,71 @@ impl PtpTransport for PtpIpTransport {
     }
 }
 
+/// The camera's live view socket (TCP 55742), opened after InitiateOpenCapture.
+pub struct LiveViewStream {
+    stream: TcpStream,
+}
+
+/// One live view frame: the camera's 18-byte header and the JPEG that follows.
+pub struct LiveViewFrame {
+    pub header: [u8; fuji::LIVEVIEW_HEADER_LEN],
+    pub jpeg: Vec<u8>,
+}
+
+impl LiveViewStream {
+    pub async fn connect(ip: Ipv4Addr, interface: Option<&str>) -> Result<Self, TransportError> {
+        let stream =
+            crate::tcp::connect(ip, fuji::LIVEVIEW_PORT, interface, Duration::from_secs(5)).await?;
+        Ok(Self { stream })
+    }
+
+    pub async fn next_frame(&mut self, timeout: Duration) -> Result<LiveViewFrame, TransportError> {
+        let mut header = [0u8; fuji::LIVEVIEW_HEADER_LEN];
+        tokio::time::timeout(timeout, self.stream.read_exact(&mut header))
+            .await
+            .map_err(|_| TransportError::Timeout)??;
+        let total = fuji::liveview_frame_len(&header) as usize;
+        if !(fuji::LIVEVIEW_HEADER_LEN..=16 * 1024 * 1024).contains(&total) {
+            return Err(TransportError::Usb(format!(
+                "implausible live view frame length {total}"
+            )));
+        }
+        let mut jpeg = vec![0u8; total - fuji::LIVEVIEW_HEADER_LEN];
+        tokio::time::timeout(timeout, self.stream.read_exact(&mut jpeg))
+            .await
+            .map_err(|_| TransportError::Timeout)??;
+        Ok(LiveViewFrame { header, jpeg })
+    }
+}
+
+/// The camera's event socket (TCP 55741). Kept open and drained while live view
+/// runs; its content is logged until it is understood.
+pub struct EventStream {
+    stream: TcpStream,
+}
+
+impl EventStream {
+    pub async fn connect(ip: Ipv4Addr, interface: Option<&str>) -> Result<Self, TransportError> {
+        let stream =
+            crate::tcp::connect(ip, fuji::EVENT_PORT, interface, Duration::from_secs(5)).await?;
+        Ok(Self { stream })
+    }
+
+    /// Whatever has arrived, waiting at most `timeout` (empty if nothing came).
+    pub async fn read_available(&mut self, timeout: Duration) -> Result<Vec<u8>, TransportError> {
+        let mut buf = vec![0u8; 64 * 1024];
+        match tokio::time::timeout(timeout, self.stream.read(&mut buf)).await {
+            Err(_) => Ok(Vec::new()),
+            Ok(Ok(0)) => Err(TransportError::Disconnected),
+            Ok(Ok(n)) => {
+                buf.truncate(n);
+                Ok(buf)
+            }
+            Ok(Err(e)) => Err(e.into()),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -166,6 +231,32 @@ mod tests {
         let resp = fx_proto::Container::decode(&t.recv().await.unwrap()).unwrap();
         assert_eq!((resp.code, resp.transaction_id), (0x2001, 1));
         assert_eq!(cam.await.unwrap(), fuji::init_request("laptop"));
+    }
+
+    #[tokio::test]
+    async fn liveview_frames_are_split_by_header_length() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            let (mut s, _) = listener.accept().await.unwrap();
+            for jpeg in [&b"\xff\xd8one\xff\xd9"[..], &b"\xff\xd8second\xff\xd9"[..]] {
+                let mut header = [0u8; 18];
+                header[..4].copy_from_slice(&((18 + jpeg.len()) as u32).to_le_bytes());
+                header[16] = 0xfe;
+                s.write_all(&header).await.unwrap();
+                s.write_all(&jpeg[..3]).await.unwrap();
+                s.write_all(&jpeg[3..]).await.unwrap();
+            }
+        });
+        let stream = crate::tcp::connect(Ipv4Addr::LOCALHOST, port, None, Duration::from_secs(2))
+            .await
+            .unwrap();
+        let mut lv = LiveViewStream { stream };
+        let a = lv.next_frame(Duration::from_secs(2)).await.unwrap();
+        let b = lv.next_frame(Duration::from_secs(2)).await.unwrap();
+        assert_eq!(a.jpeg, b"\xff\xd8one\xff\xd9");
+        assert_eq!(b.jpeg, b"\xff\xd8second\xff\xd9");
+        assert_eq!(a.header[16], 0xfe);
     }
 
     #[tokio::test]

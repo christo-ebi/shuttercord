@@ -20,6 +20,12 @@ confirmed on an X-T200 before use (`spec/wifi.md`):
 - The PTP/IP init request layout on port 55740: version `0x8F53E4F2` first, then a
   16-byte GUID, then a fixed 54-byte UTF-16LE client name (82 bytes in total), and
   retrying the init after an `InitFail` (`lib/fuji.c`, `lib/fujiptp.h`).
+- After the init, USB-style PTP containers on the command socket; OpenSession with
+  transaction ID 1 (`lib/fuji.c`, libpict `PTP_IP_USB`).
+- The protocol properties `D212`, `D222`, `DF00`, `DF01`, `DF21`–`DF25`, the client
+  mode values and the gallery/remote sequences (`lib/fuji.c`, `lib/fujiptp.h`).
+- Live view: InitiateOpenCapture, ports 55741/55742, and the 18-byte frame header
+  whose first u32 is the frame length (`ptp_fuji_read_liveview_frame`).
 
 No libfuji source code is copied. libfuji's licence:
 

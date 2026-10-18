@@ -51,7 +51,7 @@ the default Huffman tables decode identically to an encoder's own tables.
 | --- | --- |
 | `lib.rs` | `PtpTransport` trait, `TransportError`, `AnyTransport` (runtime switch between USB and sim) |
 | `ble.rs` | `BleLink` trait, `BleError`, `WriteKind`, `Notifications` (an mpsc receiver) |
-| `ptpip.rs` | `PtpIpTransport::connect(ip, interface, client_name)`: Fuji handshake, then `PtpTransport` over the TCP stream; `CAMERA_IP`. `TransportError::InitRejected` explains the one-shot rule |
+| `ptpip.rs` | `PtpIpTransport::connect(ip, interface, client_name)`: Fuji handshake, then `PtpTransport` over the TCP stream; `CAMERA_IP`. `TransportError::InitRejected` explains the one-shot rule. `LiveViewStream` (TCP 55742: 18-byte header + JPEG per frame) and `EventStream` (TCP 55741) |
 | `tcp.rs` | `connect(ip, port, interface, timeout)`: TCP bound to one interface with `SO_BINDTODEVICE` (no root needed on Linux ≥ 5.7), because the camera AP and many home networks share 192.168.0.0/24 |
 | `usb.rs` | `list_cameras(vendor)` returns `Vec<UsbCamera>`, each with a `UsbMode` (`Ptp` or `Webcam`, judged by interface class). `UsbTransport::open(&UsbCamera)` claims the Still Image interface, finds the bulk endpoints, and implements `send`/`recv`. `reset()` sends the PTP class "Device Reset" (0x66) and clears endpoint halts. |
 | `sim.rs` | `SimCamera::new(n)`: a PTP responder with `DCIM/100_FUJI/` holding *n* generated JPEGs (with thumbnails), one 3 MB RAF and one MOV. It supports the read operations, `DeleteObject`, and two properties. `log` records every operation it received, so tests can assert that blocked operations never arrive. |
@@ -134,6 +134,8 @@ Behaviour worth knowing:
 | `fuji_events()` | GetDevicePropValue `0xD212` | Fuji event list as (property, value) pairs |
 | `fuji_wifi_enter_gallery()` | allowlisted SetDevicePropValue writes | Makes the card visible over Wi-Fi; returns the object count (see `spec/wifi.md`) |
 | `list_files_by_index(n)` | GetObjectInfo 1..=n | Wi-Fi listing (no folder tree) |
+| `fuji_wifi_enter_remote()` | ClientState 5, RemoteVersion | Remote/live view mode over Wi-Fi |
+| `initiate_open_capture()` / `terminate_open_capture(tid)` | InitiateOpenCapture / TerminateOpenCapture | Starts/stops live view; opens the camera's event and video sockets |
 | `set_prop_u16/u32()` | SetDevicePropValue | Only values that pass `check_prop_write` |
 | `list_files()` | all of the above | Every file on every card, with paths rebuilt from parent handles, sorted. Skips stores reporting `StoreNotAvailable`. |
 
@@ -183,7 +185,7 @@ aliases kernel memory.
 ## fxctl: CLI
 
 Built on `clap`. Commands: `devices`, `info`, `props`, `getprop`, `objinfo`,
-`ls [-l]`, `get`, `import`, `thumb`, `rm`, `webcam list|snap`, `wifi probe`,
+`ls [-l]`, `get`, `import`, `thumb`, `rm`, `webcam list|snap`, `wifi probe|live`,
 `ble scan|gatt|watch|pair|paired|forget|sync|wifi` (with `--adapter hciN`).
 `wifi.rs` holds `fxctl wifi probe` (wake over BLE, join with `nmcli`, port check,
 CIPA init request, timestamped transcript under `captures/wifi/`, restore the

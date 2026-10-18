@@ -86,6 +86,28 @@ pub mod fuji {
     use crate::codec::{DecodeError, Reader};
 
     pub const COMMAND_PORT: u16 = 55740;
+    /// Event channel, opened by the camera after InitiateOpenCapture (libfuji hint).
+    pub const EVENT_PORT: u16 = 55741;
+    /// Live view channel, opened by the camera after InitiateOpenCapture (libfuji hint).
+    pub const LIVEVIEW_PORT: u16 = 55742;
+    /// Each live view frame: an 18-byte header whose first u32 is the total length
+    /// (header included), then a JPEG (libfuji hint).
+    pub const LIVEVIEW_HEADER_LEN: usize = 18;
+
+    /// Total frame length (header + JPEG) from a live view header.
+    pub fn liveview_frame_len(header: &[u8; LIVEVIEW_HEADER_LEN]) -> u32 {
+        u32::from_le_bytes([header[0], header[1], header[2], header[3]])
+    }
+
+    /// Frame counter (bytes 8..12, +1 per frame; observed on the X-T200, spec/wifi.md).
+    pub fn liveview_sequence(header: &[u8; LIVEVIEW_HEADER_LEN]) -> u32 {
+        u32::from_le_bytes([header[8], header[9], header[10], header[11]])
+    }
+
+    /// True if the bytes seen as zero on the X-T200 (4..8 and 12..18) are zero.
+    pub fn liveview_reserved_zero(header: &[u8; LIVEVIEW_HEADER_LEN]) -> bool {
+        header[4..8].iter().chain(&header[12..]).all(|&b| b == 0)
+    }
     /// Sent first in the init request, where CIPA puts the GUID.
     pub const PROTOCOL_VERSION: u32 = 0x8F53_E4F2;
     /// Client GUID the camera requires: a random GUID gets `InitFail 0x201D`.
@@ -179,6 +201,20 @@ mod tests {
         // Long names keep the terminating NUL inside the 54-byte field.
         let long = fuji::init_request(&"x".repeat(40));
         assert_eq!((long.len(), &long[80..]), (82, &[0u8, 0][..]));
+    }
+
+    #[test]
+    fn liveview_header_fields() {
+        // First header seen on the X-T200 (cap-wifi-20261018-live).
+        let h = [
+            0x3c, 0x4a, 0, 0, 0, 0, 0, 0, 0x04, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        ];
+        assert_eq!(fuji::liveview_frame_len(&h), 0x4a3c);
+        assert_eq!(fuji::liveview_sequence(&h), 4);
+        assert!(fuji::liveview_reserved_zero(&h));
+        let mut odd = h;
+        odd[16] = 0xfe;
+        assert!(!fuji::liveview_reserved_zero(&odd));
     }
 
     #[test]

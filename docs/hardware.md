@@ -17,7 +17,7 @@ parts this codebase already implements.
 | **USB-C** | USB MODE → USB CARD READER | PTP (ISO 15740) | List, download, delete files | ✅ Implemented |
 | **USB-C** | USB MODE → USB WEBCAM | UVC (USB Video Class) | Camera as a webcam | ✅ Preview via Linux `uvcvideo` |
 | **Bluetooth LE** | Bluetooth SETTINGS → PAIRING REGISTRATION | Vendor GATT services | Pairing, clock/GPS sync, remote shutter, waking Wi-Fi | 🔶 Read-only probe; features pending captures |
-| **Wi-Fi** | WIRELESS COMMUNICATION (camera is the access point) | Fuji-flavoured PTP/IP | Remote shooting with live view, wireless browsing | 🔶 Browse + download work (`fxctl --wifi`); live view next |
+| **Wi-Fi** | WIRELESS COMMUNICATION (camera is the access point) | Fuji-flavoured PTP/IP | Remote shooting with live view, wireless browsing | 🔶 Browse, download (`fxctl --wifi`) and live view (`fxctl wifi live`) work; remote shooting next |
 | **Wi-Fi** | PC AUTO SAVE (camera joins your network) | Discovery + PTP/IP | Camera pushes new shots to a PC | ⏳ Phase 3 |
 
 The camera does only **one USB mode at a time**, and the user picks it in the camera
@@ -257,7 +257,7 @@ BlueZ owns the radio. Every program asks it over D-Bus, through objects such as
 
 ---
 
-## 5. Wi-Fi *(Phase 3: browse and download work; live view next)*
+## 5. Wi-Fi *(Phase 3: browse, download and live view work)*
 
 Everything here is confirmed on an X-T200 unless marked otherwise
 (`spec/wifi.md`). This is how `fxctl --wifi` reaches the photos:
@@ -295,8 +295,10 @@ What a developer needs to know:
   makes the camera drop the link within seconds. Setting the client state can wait
   on a dialog on the camera, so that write gets a 90 s timeout.
 - **Objects are numbered 1..N** (newest first). The listing is not a folder tree.
-- Ports 55741 (events) and 55742 (live view) refuse connections in this mode;
-  libfuji opens them via InitiateOpenCapture for remote shooting *(not yet tried)*.
+- **Live view** (Bluetooth function `04`): after ClientState 5 and RemoteVersion,
+  `InitiateOpenCapture` makes the camera open TCP 55741 (events) and 55742 (live
+  view). Port 55742 then streams **640×480 JPEGs at ~30 fps**, each behind an
+  18-byte header (total length, frame counter). `TerminateOpenCapture` stops it.
 
 ---
 

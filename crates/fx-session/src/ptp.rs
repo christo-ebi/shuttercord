@@ -425,6 +425,42 @@ impl<T: PtpTransport> PtpSession<T> {
         Ok(n)
     }
 
+    /// Remote (live view) mode over Wi-Fi, libfuji's order for camera state 6:
+    /// ClientState = 5 (may wait on a dialog on the camera), then RemoteVersion.
+    pub async fn fuji_wifi_enter_remote(&mut self) -> Result<(), SessionError> {
+        self.fuji_events().await?;
+        tracing::warn!(
+            "ClientState = 5 (remote): if the camera asks to allow the connection, press OK"
+        );
+        self.transport
+            .set_timeout(std::time::Duration::from_secs(90));
+        let r = self.set_prop_u16(fprop::FUJI_CLIENT_STATE, 5).await;
+        self.transport
+            .set_timeout(std::time::Duration::from_secs(15));
+        r?;
+        self.fuji_events().await?;
+        self.set_prop_u32(fprop::FUJI_REMOTE_VERSION, 0x2000C)
+            .await?;
+        self.fuji_events().await?;
+        Ok(())
+    }
+
+    /// InitiateOpenCapture(0, 0). On Fujifilm this enters remote mode and makes the
+    /// camera open its event and live view sockets; it does not take a picture
+    /// (libfuji hint). Returns the transaction ID, needed to terminate it.
+    pub async fn initiate_open_capture(&mut self) -> Result<u32, SessionError> {
+        let tid = self.next_tid;
+        self.transaction(op::INITIATE_OPEN_CAPTURE, &[0, 0], None, &mut |_, _| {})
+            .await?;
+        Ok(tid)
+    }
+
+    pub async fn terminate_open_capture(&mut self, tid: u32) -> Result<(), SessionError> {
+        self.transaction(op::TERMINATE_OPEN_CAPTURE, &[tid], None, &mut |_, _| {})
+            .await
+            .map(|_| ())
+    }
+
     /// Files as handles 1..=count (how the camera numbers objects over Wi-Fi).
     pub async fn list_files_by_index(
         &mut self,

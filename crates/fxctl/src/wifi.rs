@@ -56,11 +56,23 @@ pub enum WifiCommand {
         #[arg(long, default_value = "captures/wifi")]
         out: PathBuf,
     },
+    /// Start live view over Wi-Fi, receive frames, save a few JPEGs and report the rate.
+    Live {
+        /// How many frames to receive.
+        #[arg(long, default_value_t = 60)]
+        frames: u32,
+        /// Where to save sample frames.
+        #[arg(long, default_value = "captures/wifi/live")]
+        out: PathBuf,
+        /// Wi-Fi interface (default: the first Wi-Fi device).
+        #[arg(long)]
+        interface: Option<String>,
+    },
 }
 
 /// Puts the Wi-Fi interface back on its previous network when dropped.
 pub(crate) struct WifiGuard {
-    iface: String,
+    pub(crate) iface: String,
     previous: Option<String>,
 }
 
@@ -77,6 +89,7 @@ impl Drop for WifiGuard {
 pub(crate) async fn connect_camera(
     interface: Option<&str>,
     policy: fx_proto::policy::Policy,
+    function: fx_proto::ble_payload::WifiFunction,
 ) -> Result<(
     fx_session::PtpSession<fx_transport::AnyTransport>,
     WifiGuard,
@@ -94,7 +107,7 @@ pub(crate) async fn connect_camera(
     let ssid = crate::wake_wifi(
         &bluez,
         Some(&pairing.address),
-        fx_proto::ble_payload::WifiFunction::ImportSelectedOnApp,
+        function,
         Duration::from_secs(20),
     )
     .await
@@ -145,6 +158,11 @@ pub(crate) async fn connect_camera(
 
 pub async fn run(cmd: &WifiCommand) -> Result<()> {
     match cmd {
+        WifiCommand::Live {
+            frames,
+            out,
+            interface,
+        } => live(*frames, out, interface.as_deref()).await,
         WifiCommand::Probe {
             function,
             no_ble,
@@ -166,6 +184,97 @@ pub async fn run(cmd: &WifiCommand) -> Result<()> {
             .await
         }
     }
+}
+
+async fn live(frames: u32, out: &Path, interface: Option<&str>) -> Result<()> {
+    use fx_proto::ptpip::fuji;
+    use fx_transport::ptpip::{CAMERA_IP, EventStream, LiveViewStream};
+
+    let (mut s, guard) = connect_camera(
+        interface,
+        fx_proto::policy::Policy::default(),
+        fx_proto::ble_payload::WifiFunction::LiveView,
+    )
+    .await?;
+    let iface = guard.iface.clone();
+    s.fuji_wifi_enter_remote()
+        .await
+        .context("entering remote mode")?;
+    let tid = s
+        .initiate_open_capture()
+        .await
+        .context("InitiateOpenCapture")?;
+    s.fuji_events().await?;
+    tokio::time::sleep(Duration::from_millis(50)).await;
+
+    let mut events = EventStream::connect(CAMERA_IP, Some(&iface))
+        .await
+        .context("event socket 55741")?;
+    let mut lv = LiveViewStream::connect(CAMERA_IP, Some(&iface))
+        .await
+        .context("live view socket 55742")?;
+    std::fs::create_dir_all(out)?;
+
+    let start = Instant::now();
+    let (mut bytes, mut got) = (0usize, 0u32);
+    let mut last_seq: Option<u32> = None;
+    let result = async {
+        for i in 0..frames {
+            let f = lv.next_frame(Duration::from_secs(5)).await?;
+            if i == 0 {
+                println!(
+                    "first frame after {:.2} s; header {}",
+                    start.elapsed().as_secs_f64(),
+                    hex(&f.header)
+                );
+            }
+            if !f.jpeg.starts_with(&[0xFF, 0xD8]) {
+                println!(
+                    "frame {i}: not a JPEG start ({})",
+                    hex(&f.jpeg[..f.jpeg.len().min(16)])
+                );
+            }
+            if i == 0 || i + 1 == frames || i == frames / 2 {
+                std::fs::write(out.join(format!("frame-{i:03}.jpg")), &f.jpeg)?;
+            }
+            let seq = fuji::liveview_sequence(&f.header);
+            if !fuji::liveview_reserved_zero(&f.header) {
+                println!("frame {i}: unexpected header bytes: {}", hex(&f.header));
+            }
+            if let Some(prev) = last_seq
+                && seq != prev.wrapping_add(1)
+            {
+                println!("frame {i}: counter jumped {prev} -> {seq}");
+            }
+            last_seq = Some(seq);
+            bytes += f.jpeg.len();
+            got += 1;
+            let ev = events.read_available(Duration::from_millis(1)).await?;
+            if !ev.is_empty() {
+                println!(
+                    "event socket: [{}] {}",
+                    ev.len(),
+                    hex(&ev[..ev.len().min(64)])
+                );
+            }
+        }
+        anyhow::Ok(())
+    }
+    .await;
+
+    let secs = start.elapsed().as_secs_f64().max(0.001);
+    println!(
+        "{got} frames in {secs:.1} s = {:.1} fps, average {:.0} KB per frame; samples in {}",
+        got as f64 / secs,
+        bytes as f64 / got.max(1) as f64 / 1000.0,
+        out.display()
+    );
+    if let Err(e) = s.terminate_open_capture(tid).await {
+        eprintln!("TerminateOpenCapture: {e}");
+    }
+    s.close().await.ok();
+    drop(guard);
+    result
 }
 
 /// Timestamped transcript, printed live and saved at the end.

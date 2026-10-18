@@ -9,6 +9,7 @@ by shape only.
 | ID | Date | What | Notes |
 | --- | --- | --- | --- |
 | cap-wifi-20261017-probe1 | 2026-10-17 | `fxctl wifi probe --join` after `FujiFunctionRequest` = `03` (import) over BLE | Transcript: `captures/wifi/probe-1792254720/probe.txt` (git-ignored) |
+| cap-wifi-20261018-live | 2026-10-18 | `fxctl wifi live --frames 60` (BLE function `04`) | 60 frames; samples in `captures/wifi/live/` (git-ignored) |
 | cap-wifi-20261017-init | 2026-10-17 | Interactive init probes from the laptop (internet over USB tethering, `wlp2s0` joined to the camera) | Variants of the init request; camera screens photographed |
 
 ## Access point
@@ -165,6 +166,40 @@ camera showed a prompt for `DF01`=5 was not recorded.
 valid JPEG with FUJIFILM X-T200 EXIF. Measured **0.4 MB/s** end to end (2.4 GHz,
 256 KiB reads); worth tuning, e.g. with `GetPartialObject` chunks as libfuji does.
 
+## Live view (cap-wifi-20261018-live)
+
+Sequence that works (libfuji hint, confirmed):
+
+1. BLE `FujiFunctionRequest` = `04` (live view), "ready", join, Fuji init,
+   OpenSession (tid 1), GetDeviceInfo.
+2. Read `D212`; `DF01` (ClientState) = **5**; read `D212`; `DF24` = `0x2000C`;
+   read `D212`. No prompt was reported on the camera.
+3. **InitiateOpenCapture(0, 0)** (`0x101C`). On Fuji this enters remote mode and
+   opens the extra sockets; it does not take a picture.
+4. Read `D212`, wait 50 ms, then plain TCP connections (no handshake) to **55741**
+   (events) and **55742** (live view).
+5. Frames stream immediately: the first arrived **0.04 s** after connecting.
+6. Stop: **TerminateOpenCapture(tid of step 3)**, CloseSession.
+
+Each live view frame on TCP 55742:
+
+```
+3c 4a 00 00   00 00 00 00   04 00 00 00   00 00 00 00 00 00   FF D8 … FF D9
+total length  zero          frame counter zero                 JPEG (length − 18 bytes)
+(header+JPEG)               (+1 per frame)
+```
+
+| Measure | Value |
+| --- | --- |
+| Frame size | **640×480** baseline JPEG, Huffman tables included |
+| Rate | **29.8 fps** (60 frames in 2.0 s) |
+| Average frame | ~21 KB (~5 Mbit/s) |
+| Counter | started at 4 and rose by exactly 1 per frame |
+| Event socket | nothing arrived during the 60 frames |
+
+libfuji's comment shows `… fe 7f` at the end of the header on other models; on the
+X-T200 bytes 12–17 were always zero.
+
 ## Still to capture
 
 - [x] Init request layout (cap-wifi-20261017-init; matches libfuji)
@@ -172,7 +207,8 @@ valid JPEG with FUJIFILM X-T200 EXIF. Measured **0.4 MB/s** end to end (2.4 GHz,
 - [ ] Confirm that GUID against the official app (monitor-mode capture)
 - [x] After the ack: OpenSession (tid 1), no OK prompt, GetDeviceInfo, CloseSession
 - [x] Object listing and download over Wi-Fi (function `03`)
-- [ ] Live view (function `04`), ports 55741/55742
+- [x] Live view (function `04`): 640×480 JPEG at ~30 fps on 55742
+- [ ] Remote shooting over Wi-Fi: shutter, exposure properties, what flows on 55741
 - [ ] Faster downloads (GetPartialObject chunk size)
 - [ ] Are RAF files visible over Wi-Fi?
 - [ ] When ports 55741/55742 open, and what flows on them
