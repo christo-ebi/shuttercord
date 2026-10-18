@@ -4,6 +4,10 @@
 use std::{
     io::Write,
     path::{Path, PathBuf},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -801,7 +805,22 @@ async fn run_import(
 ) -> Result<()> {
     let started = Instant::now();
     let mut current = String::new();
-    let report = fx_session::import(s, entries, opts, &mut |p| match p {
+    // First Ctrl-C stops after the current chunk (the Wi-Fi network still gets
+    // restored); a second one exits at once.
+    let cancel = Arc::new(AtomicBool::new(false));
+    let watcher = tokio::spawn({
+        let cancel = cancel.clone();
+        async move {
+            if tokio::signal::ctrl_c().await.is_ok() {
+                eprintln!("\r\x1b[2KCancelling after this chunk (Ctrl-C again to quit now)…");
+                cancel.store(true, Ordering::Relaxed);
+                if tokio::signal::ctrl_c().await.is_ok() {
+                    std::process::exit(130);
+                }
+            }
+        }
+    });
+    let report = fx_session::import(s, entries, opts, Some(&cancel), &mut |p| match p {
         ImportProgress::Started {
             index, count, path, ..
         } => {
@@ -817,8 +836,12 @@ async fn run_import(
         }
         ImportProgress::Skipped { .. } => {}
         ImportProgress::Failed { path, error, .. } => eprintln!("\r\x1b[2K{path}: FAILED: {error}"),
+        ImportProgress::Cancelled { path, .. } => {
+            eprintln!("\r\x1b[2K{path}: cancelled, partial file removed")
+        }
     })
     .await;
+    watcher.abort();
     s.close().await.ok();
     let secs = started.elapsed().as_secs_f64().max(0.001);
     println!(
@@ -831,6 +854,9 @@ async fn run_import(
     );
     if !report.failed.is_empty() {
         bail!("{} files failed", report.failed.len());
+    }
+    if report.cancelled {
+        bail!("import cancelled");
     }
     Ok(())
 }

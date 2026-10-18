@@ -81,6 +81,10 @@ impl<T: PtpTransport> PtpSession<T> {
         self.policy
     }
 
+    pub fn set_policy(&mut self, policy: Policy) {
+        self.policy = policy;
+    }
+
     pub fn device_info(&self) -> Option<&DeviceInfo> {
         self.device_info.as_ref()
     }

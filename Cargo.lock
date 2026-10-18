@@ -1335,6 +1335,7 @@ dependencies = [
  "fx-v4l",
  "iced",
  "image",
+ "nusb",
  "tokio",
  "tracing",
  "tracing-subscriber",
