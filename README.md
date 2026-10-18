@@ -39,7 +39,8 @@ and everything over Wi-Fi (phase 3) are next.
 | `fxctl` | CLI dev tool |
 | `tools/btsnoop_decode.py` | Turns an Android Bluetooth snoop log into an annotated ATT timeline |
 | `tools/wifi_capture.sh`, `tools/wifi_pcap_decode.py` | Monitor-mode capture of the app's Wi-Fi traffic, decoded into a PTP/IP timeline |
-| `fx-desktop` | iced desktop app (`xt200-companion`) |
+| `fx-linux` | Linux glue shared by the apps: BLE pair/sync/wake, NetworkManager, Wi-Fi connect |
+| `fx-desktop` | iced desktop app (`xt200-companion`): card import over USB or Wi-Fi, Bluetooth pairing and clock sync, live view from a USB webcam or over Wi-Fi |
 
 ## Build and run
 

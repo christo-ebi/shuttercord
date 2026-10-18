@@ -9,7 +9,9 @@ crates/
 ├── fx-proto/       pure codecs, code tables, safety policy        (no I/O)
 ├── fx-transport/   PtpTransport + BleLink seams · USB (nusb) · simulator
 ├── fx-ble-bluez/   BleLink over BlueZ D-Bus (zbus)
-├── fx-session/     PTP transactions · browsing · import
+├── fx-session/     PTP transactions · browsing · import · BLE camera protocol
+├── fx-store/       saved pairings
+├── fx-linux/       Linux glue: BLE pair/sync/wake, NetworkManager, Wi-Fi connect
 ├── fx-model/       per-model facts (X-T200)
 ├── fx-v4l/         V4L2 webcam capture
 ├── fxctl/          CLI
@@ -149,6 +151,23 @@ re-import (dedupe), and path-traversal filenames.
 
 ---
 
+## fx-linux: Linux glue for the apps
+
+The multi-step flows shared by `fxctl` and `fx-desktop`. Progress goes through a
+`Say` callback (`&mut dyn FnMut(&str) + Send`) so a CLI can print it and a GUI can
+show it.
+
+| File | Contents |
+| --- | --- |
+| `camera.rs` | `pair` (scan for the advertised token, register, answer the camera's time request, save), `connect_paired`, `sync` (time, optional location), `wake_wifi` (BLE function request), `connect_wifi` (wake, join, Fuji init, `open_fuji_wifi`) returning a `WifiGuard`, `default_client_name(app)` |
+| `nm.rs` | `nmcli` wrappers: first Wi-Fi device, active connection, wait-then-join an open AP, restore, link summary. They block; `camera.rs` calls them through `spawn_blocking` |
+| `clock.rs` | `local_now` (for `FujiTimeSet`) and `utc_now` (for geotag fixes) |
+
+`WifiGuard::restore().await` reconnects the previous network without blocking the
+runtime. Dropping a guard restores too, synchronously, as a fallback.
+
+---
+
 ## fx-store: saved pairings
 
 `Store` holds `Pairing`s (address, token, client name, model, firmware, Wi-Fi SSID,
@@ -208,14 +227,15 @@ handle, a full camera path, or a bare filename. Logging goes to stderr; set
 
 | File | Contents |
 | --- | --- |
-| `main.rs` | `App`: tabs, the simulator toggle, routing messages to the pages, CLI flags (`--sim`, `--webcam`, `--start`), and the `XT200_SCREENSHOT` dev hook |
-| `card.rs` | `CardPage`: USB polling and auto-connect, connect/rescan/disconnect, the thumbnail stream, selection (All / None / New), import with a progress bar, "✓ imported" badges |
-| `webcam.rs` | `WebcamPage`: device picker (prefers FUJIFILM), start/stop, an FPS counter, `stream_frames` subscription, and `capture_loop` on its own thread |
+| `main.rs` | `App`: tabs (Card import, Bluetooth, Live view), the simulator toggle, routing messages to the pages, CLI flags (`--sim`, `--bluetooth`, `--live`/`--webcam`, `--start`), and the `XT200_SCREENSHOT` dev hook |
+| `card.rs` | `CardPage`: USB / Wi-Fi source. USB: polling, auto-connect, unplug detection. Wi-Fi: `fx_linux::camera::connect_wifi` (import function), gallery entry, index listing, step messages in the status line; the `WifiGuard` lives in `Conn` and is restored on disconnect. Shared: thumbnail stream, selection, import with progress, "✓ imported" badges |
+| `bluetooth.rs` | `BluetoothPage`: saved pairing (never the token), Pair (`fx_linux::camera::pair`, progress log), Sync clock with optional location (`camera::sync`), Forget with confirmation |
+| `webcam.rs` | `WebcamPage` (the Live view tab): USB webcams via V4L2 plus "X-T200 over Wi-Fi". The Wi-Fi worker runs in its own task: remote mode, InitiateOpenCapture, live view socket, JPEG decode off the UI thread. Dropping the subscription fires a stop signal, so the worker terminates capture, closes the session and restores the previous Wi-Fi |
 
 Each page follows the same pattern: a struct for state, a `Msg` enum,
 `update(&mut self, Msg) -> Task<Msg>`, `view(&self) -> Element<Msg>`, and
 `subscription()`. `App` wraps each page's messages in `Message::Card` /
-`Message::Webcam`. To add a page, copy that shape.
+`Message::Bluetooth` / `Message::Webcam`. To add a page, copy that shape.
 
 Long-running work never blocks `update`:
 

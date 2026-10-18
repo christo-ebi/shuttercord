@@ -33,6 +33,7 @@ flowchart TB
     S["fx-session<br/><i>transactions · browse · import</i>"]
     P["fx-proto<br/><i>pure codecs · policy · no I/O</i>"]
     M["fx-model<br/><i>per-model facts</i>"]
+    LX["fx-linux<br/><i>BLE pair/wake · NetworkManager · Wi-Fi connect</i>"]
   end
 
   T{{"fx-transport :: PtpTransport<br/><i>the seam</i>"}}
@@ -50,6 +51,9 @@ flowchart TB
 
   D --> S
   C --> S
+  D --> LX
+  C --> LX
+  LX --> S
   D --> V
   C --> V
   S --> P
