@@ -1,33 +1,50 @@
-//! Webcam page: live preview of USB WEBCAM mode through the kernel's uvcvideo (plan §8).
-//! Frames are decoded on the capture thread so the UI thread only uploads RGBA.
+//! Live view page: USB WEBCAM mode through the kernel's uvcvideo (plan §8), or the
+//! camera's Wi-Fi live view (spec/wifi.md). Frames are decoded off the UI thread so
+//! it only uploads RGBA.
 
-use std::{path::PathBuf, time::Instant};
+use std::{path::PathBuf, time::Duration, time::Instant};
 
+use anyhow::Context;
+use fx_transport::ptpip::{CAMERA_IP, EventStream, LiveViewStream};
 use iced::futures::{SinkExt, Stream};
 use iced::widget::{button, column, container, image, pick_list, row, space, text};
 use iced::{ContentFit, Element, Length::Fill, Subscription, Task};
+use tokio::sync::{mpsc, oneshot};
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DeviceChoice {
-    path: PathBuf,
-    label: String,
-    fuji: bool,
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum DeviceChoice {
+    Webcam {
+        path: PathBuf,
+        label: String,
+        fuji: bool,
+    },
+    /// The paired camera's live view over its own access point.
+    Wifi,
+}
+
+impl DeviceChoice {
+    fn fuji(&self) -> bool {
+        matches!(self, Self::Webcam { fuji: true, .. })
+    }
 }
 
 impl std::fmt::Display for DeviceChoice {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(
-            f,
-            "{}  ({}){}",
-            self.label,
-            self.path.display(),
-            if self.fuji { "  — FUJIFILM" } else { "" }
-        )
+        match self {
+            Self::Webcam { path, label, fuji } => write!(
+                f,
+                "{label}  ({}){}",
+                path.display(),
+                if *fuji { "  — FUJIFILM" } else { "" }
+            ),
+            Self::Wifi => f.write_str("X-T200 over Wi-Fi"),
+        }
     }
 }
 
 #[derive(Debug, Clone)]
 pub enum StreamEvent {
+    Status(String),
     Started(String),
     Frame(image::Handle),
     Error(String),
@@ -52,6 +69,8 @@ pub struct WebcamPage {
     streaming: bool,
     frame: Option<image::Handle>,
     format: String,
+    /// Progress while the Wi-Fi source connects.
+    status: String,
     fps: f32,
     window: (u32, Option<Instant>),
     error: Option<String>,
@@ -63,14 +82,18 @@ impl WebcamPage {
             Msg::Refresh => Task::perform(
                 async {
                     tokio::task::spawn_blocking(|| {
-                        fx_v4l::list_devices()
+                        let mut devices: Vec<_> = fx_v4l::list_devices()
                             .into_iter()
-                            .map(|d| DeviceChoice {
+                            .map(|d| DeviceChoice::Webcam {
                                 fuji: d.usb_id.is_some_and(|(v, _)| v == fx_model::FUJIFILM_VID),
                                 label: d.card,
                                 path: d.path,
                             })
-                            .collect()
+                            .collect();
+                        if fx_store::Store::load().is_ok_and(|s| s.find(None).is_some()) {
+                            devices.push(DeviceChoice::Wifi);
+                        }
+                        devices
                     })
                     .await
                     .unwrap_or_default()
@@ -79,12 +102,19 @@ impl WebcamPage {
             ),
             Msg::Listed(devices) => {
                 let still_there = self.selected.as_ref().is_some_and(|s| devices.contains(s));
+                // Wi-Fi takes over the network, so it is only ever picked by hand.
                 if !still_there {
-                    self.selected = devices.iter().find(|d| d.fuji).or(devices.first()).cloned();
+                    self.selected = devices
+                        .iter()
+                        .find(|d| d.fuji())
+                        .or(devices.first())
+                        .filter(|d| **d != DeviceChoice::Wifi)
+                        .cloned();
                 }
                 // A newly attached FUJIFILM webcam wins over a laptop camera that isn't streaming.
                 if !self.streaming
-                    && let Some(fuji) = devices.iter().find(|d| d.fuji)
+                    && self.selected != Some(DeviceChoice::Wifi)
+                    && let Some(fuji) = devices.iter().find(|d| d.fuji())
                 {
                     self.selected = Some(fuji.clone());
                 }
@@ -106,11 +136,17 @@ impl WebcamPage {
                 self.streaming = self.selected.is_some();
                 self.generation += 1;
                 self.error = None;
+                self.status.clear();
+                self.format.clear();
                 self.window = (0, None);
                 Task::none()
             }
             Msg::Stop => {
                 self.streaming = false;
+                Task::none()
+            }
+            Msg::Event(StreamEvent::Status(s)) => {
+                self.status = s;
                 Task::none()
             }
             Msg::Event(StreamEvent::Started(fmt)) => {
@@ -141,8 +177,7 @@ impl WebcamPage {
     pub fn subscription(&self, visible: bool) -> Subscription<Msg> {
         match (&self.selected, self.streaming && visible) {
             (Some(d), true) => {
-                Subscription::run_with((d.path.clone(), self.generation), stream_frames)
-                    .map(Msg::Event)
+                Subscription::run_with((d.clone(), self.generation), stream_frames).map(Msg::Event)
             }
             _ => Subscription::none(),
         }
@@ -167,12 +202,22 @@ impl WebcamPage {
         let mut info = String::new();
         if self.streaming && !self.format.is_empty() {
             info = format!("{}  ·  {:.1} fps", self.format, self.fps);
+        } else if self.streaming {
+            info = self.status.clone();
         }
         if let Some(e) = &self.error {
             info = e.clone();
         }
 
-        let hint = if self.devices.iter().any(|d| d.fuji) {
+        let wifi = self.selected == Some(DeviceChoice::Wifi);
+        let hint = if wifi
+            && self.error.as_ref().is_some_and(|e| {
+                e.contains("did not start Wi-Fi") || e.contains("rejected the Wi-Fi init")
+            }) {
+            "Press BACK on the camera until the shooting screen, then try again."
+        } else if wifi {
+            "Starting joins the camera's Wi-Fi; this computer's Wi-Fi is reconnected when you stop."
+        } else if self.devices.iter().any(|d| d.fuji()) {
             "FUJIFILM webcam detected."
         } else {
             "To use the X-T200 as a webcam: SET UP → CONNECTION SETTING → USB MODE → USB WEBCAM, then connect by USB."
@@ -204,14 +249,30 @@ impl WebcamPage {
     }
 }
 
-fn stream_frames(key: &(PathBuf, u64)) -> impl Stream<Item = StreamEvent> + use<> {
-    let path = key.0.clone();
+fn stream_frames(key: &(DeviceChoice, u64)) -> impl Stream<Item = StreamEvent> + use<> {
+    let source = key.0.clone();
+    with_stop_on_drop(move |tx, stop| match source {
+        DeviceChoice::Webcam { path, .. } => {
+            std::thread::Builder::new()
+                .name("webcam-capture".into())
+                .spawn(move || capture_loop(path, tx))
+                .expect("spawn capture thread");
+        }
+        DeviceChoice::Wifi => {
+            tokio::spawn(wifi_live_view(tx, stop));
+        }
+    })
+}
+
+/// Forwards what `start`'s worker sends. The worker's stop receiver fires when the
+/// subscription drops the stream, since the sender lives in the stream's future.
+fn with_stop_on_drop(
+    start: impl FnOnce(mpsc::Sender<StreamEvent>, oneshot::Receiver<()>) + Send + 'static,
+) -> impl Stream<Item = StreamEvent> {
     iced::stream::channel(4, async move |mut tx| {
-        let (ftx, mut frx) = tokio::sync::mpsc::channel(2);
-        std::thread::Builder::new()
-            .name("webcam-capture".into())
-            .spawn(move || capture_loop(path, ftx))
-            .expect("spawn capture thread");
+        let (ftx, mut frx) = mpsc::channel(2);
+        let (_stop, stop_rx) = oneshot::channel();
+        start(ftx, stop_rx);
         while let Some(ev) = frx.recv().await {
             if tx.send(ev).await.is_err() {
                 break;
@@ -220,8 +281,139 @@ fn stream_frames(key: &(PathBuf, u64)) -> impl Stream<Item = StreamEvent> + use<
     })
 }
 
+/// One Wi-Fi live view at a time: a restart waits until the previous one has put
+/// the network back.
+static WIFI_TURN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// The sequence `fxctl wifi live` uses on the real camera, then frames until `stop`
+/// fires or something fails. Always leaves remote mode and restores the network.
+async fn wifi_live_view(tx: mpsc::Sender<StreamEvent>, mut stop: oneshot::Receiver<()>) {
+    let _turn = match WIFI_TURN.try_lock() {
+        Ok(t) => t,
+        Err(_) => {
+            let _ = tx.try_send(StreamEvent::Status(
+                "Waiting for the previous Wi-Fi session to close…".into(),
+            ));
+            WIFI_TURN.lock().await
+        }
+    };
+    let mut say = {
+        let tx = tx.clone();
+        move |m: &str| {
+            let _ = tx.try_send(StreamEvent::Status(m.to_string()));
+        }
+    };
+    // Not cancelled on stop: interrupting the BLE wake or the join would skip its cleanup.
+    let (mut s, guard) = match fx_linux::camera::connect_wifi(
+        None,
+        fx_proto::policy::Policy::default(),
+        fx_proto::ble_payload::WifiFunction::LiveView,
+        &mut say,
+    )
+    .await
+    {
+        Ok(c) => c,
+        Err(e) => {
+            let _ = tx.send(StreamEvent::Error(format!("{e:#}"))).await;
+            return;
+        }
+    };
+    let iface = guard.interface().to_string();
+    say("Starting live view…");
+
+    let opened = async {
+        s.fuji_wifi_enter_remote()
+            .await
+            .context("entering remote mode")?;
+        s.initiate_open_capture()
+            .await
+            .context("InitiateOpenCapture")
+    }
+    .await;
+    let error = match opened {
+        Err(e) => Some(e),
+        Ok(tid) => {
+            let streams = async {
+                s.fuji_events().await?;
+                tokio::time::sleep(Duration::from_millis(50)).await;
+                let events = EventStream::connect(CAMERA_IP, Some(&iface))
+                    .await
+                    .context("event socket 55741")?;
+                let lv = LiveViewStream::connect(CAMERA_IP, Some(&iface))
+                    .await
+                    .context("live view socket 55742")?;
+                anyhow::Ok((lv, events))
+            }
+            .await;
+            let error = match streams {
+                Err(e) => Some(e),
+                Ok((lv, events)) => tokio::select! {
+                    e = pump_frames(lv, events, &tx) => Some(e),
+                    _ = &mut stop => None,
+                },
+            };
+            if let Err(e) = s.terminate_open_capture(tid).await {
+                tracing::warn!("TerminateOpenCapture: {e}");
+            }
+            error
+        }
+    };
+    // Report first: the preview stops, and a restart waits on WIFI_TURN for the restore.
+    if let Some(e) = error {
+        tracing::warn!("Wi-Fi live view: {e:#}");
+        let _ = tx.send(StreamEvent::Error(format!("{e:#}"))).await;
+    }
+    s.close().await.ok();
+    if let Some(m) = guard.restore().await {
+        tracing::info!("{m}");
+    }
+}
+
+/// Decodes live view frames until a socket fails or the receiver goes away. Frames
+/// are dropped rather than queued when the UI lags, so the camera's socket keeps draining.
+async fn pump_frames(
+    mut lv: LiveViewStream,
+    mut events: EventStream,
+    tx: &mpsc::Sender<StreamEvent>,
+) -> anyhow::Error {
+    let mut size = None;
+    loop {
+        let frame = match lv.next_frame(Duration::from_secs(5)).await {
+            Ok(f) => f,
+            Err(e) => return anyhow::Error::new(e).context("live view"),
+        };
+        match events.read_available(Duration::from_millis(1)).await {
+            Ok(ev) if !ev.is_empty() => tracing::debug!(len = ev.len(), "camera event socket"),
+            Ok(_) => {}
+            Err(e) => return anyhow::Error::new(e).context("event socket"),
+        }
+        let Ok(Some(rgba)) = tokio::task::spawn_blocking(move || jpeg_to_rgba(&frame.jpeg)).await
+        else {
+            continue;
+        };
+        if size != Some(rgba.dimensions()) {
+            size = Some(rgba.dimensions());
+            let started = StreamEvent::Started(format!("Wi-Fi {}×{}", rgba.width(), rgba.height()));
+            if tx.send(started).await.is_err() {
+                return anyhow::anyhow!("preview closed");
+            }
+        }
+        let handle = image::Handle::from_rgba(rgba.width(), rgba.height(), rgba.into_raw());
+        if let Err(mpsc::error::TrySendError::Closed(_)) = tx.try_send(StreamEvent::Frame(handle)) {
+            return anyhow::anyhow!("preview closed");
+        }
+    }
+}
+
+fn jpeg_to_rgba(jpeg: &[u8]) -> Option<::image::RgbaImage> {
+    let jpeg = fx_proto::mjpeg::ensure_huffman_tables(jpeg);
+    ::image::load_from_memory_with_format(&jpeg, ::image::ImageFormat::Jpeg)
+        .ok()
+        .map(|img| img.to_rgba8())
+}
+
 /// Runs until the receiver is dropped (subscription ended) or the device fails.
-fn capture_loop(path: PathBuf, tx: tokio::sync::mpsc::Sender<StreamEvent>) {
+fn capture_loop(path: PathBuf, tx: mpsc::Sender<StreamEvent>) {
     let mut cap = match fx_v4l::Capture::start(&path, (1920, 1080)) {
         Ok(c) => c,
         Err(e) => {
@@ -242,10 +434,8 @@ fn capture_loop(path: PathBuf, tx: tokio::sync::mpsc::Sender<StreamEvent>) {
     loop {
         let event = match cap.next_frame(std::time::Duration::from_secs(3)) {
             Ok(fx_v4l::Frame::Jpeg(jpeg)) => {
-                let jpeg = fx_proto::mjpeg::ensure_huffman_tables(&jpeg);
-                match ::image::load_from_memory_with_format(&jpeg, ::image::ImageFormat::Jpeg) {
-                    Ok(img) => {
-                        let rgba = img.to_rgba8();
+                match jpeg_to_rgba(&jpeg) {
+                    Some(rgba) => {
                         if std::mem::take(&mut first) {
                             let luma: u64 = rgba
                                 .pixels()
@@ -263,7 +453,7 @@ fn capture_loop(path: PathBuf, tx: tokio::sync::mpsc::Sender<StreamEvent>) {
                         ))
                     }
                     // Corrupt frames happen on USB hiccups; skip them.
-                    Err(_) => continue,
+                    None => continue,
                 }
             }
             Ok(fx_v4l::Frame::Rgba {
@@ -279,5 +469,94 @@ fn capture_loop(path: PathBuf, tx: tokio::sync::mpsc::Sender<StreamEvent>) {
         if tx.blocking_send(event).is_err() {
             return;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use iced::futures::StreamExt;
+    use tokio::io::AsyncWriteExt;
+    use tokio::net::TcpListener;
+
+    #[tokio::test]
+    async fn dropping_the_stream_stops_the_worker() {
+        let (done_tx, done_rx) = oneshot::channel();
+        let mut stream = Box::pin(with_stop_on_drop(move |tx, stop| {
+            tokio::spawn(async move {
+                tx.send(StreamEvent::Status("connecting".into()))
+                    .await
+                    .unwrap();
+                let _ = stop.await;
+                // Cleanup still runs after the stream is gone.
+                tokio::time::sleep(Duration::from_millis(20)).await;
+                done_tx.send(()).unwrap();
+            });
+        }));
+        assert!(matches!(stream.next().await, Some(StreamEvent::Status(_))));
+        drop(stream);
+        tokio::time::timeout(Duration::from_secs(2), done_rx)
+            .await
+            .expect("worker saw the stop")
+            .unwrap();
+    }
+
+    fn jpeg(width: u32, height: u32) -> Vec<u8> {
+        let mut out = std::io::Cursor::new(Vec::new());
+        ::image::RgbImage::from_pixel(width, height, ::image::Rgb([200, 40, 40]))
+            .write_to(&mut out, ::image::ImageFormat::Jpeg)
+            .unwrap();
+        out.into_inner()
+    }
+
+    /// The camera's live view and event ports, on loopback.
+    #[tokio::test]
+    async fn frames_are_decoded_and_bad_ones_skipped() {
+        use fx_proto::ptpip::fuji;
+        let lv_listener = TcpListener::bind(("127.0.0.1", fuji::LIVEVIEW_PORT))
+            .await
+            .unwrap();
+        let ev_listener = TcpListener::bind(("127.0.0.1", fuji::EVENT_PORT))
+            .await
+            .unwrap();
+        let camera = tokio::spawn(async move {
+            let (mut ev, _) = ev_listener.accept().await.unwrap();
+            let (mut lv, _) = lv_listener.accept().await.unwrap();
+            ev.write_all(&[1, 2, 3, 4]).await.unwrap();
+            for body in [jpeg(8, 6), b"not a jpeg".to_vec(), jpeg(8, 6)] {
+                let mut header = [0u8; fuji::LIVEVIEW_HEADER_LEN];
+                let len = (fuji::LIVEVIEW_HEADER_LEN + body.len()) as u32;
+                header[..4].copy_from_slice(&len.to_le_bytes());
+                lv.write_all(&header).await.unwrap();
+                lv.write_all(&body).await.unwrap();
+            }
+            (ev, lv)
+        });
+        let events = EventStream::connect(std::net::Ipv4Addr::LOCALHOST, None)
+            .await
+            .unwrap();
+        let lv = LiveViewStream::connect(std::net::Ipv4Addr::LOCALHOST, None)
+            .await
+            .unwrap();
+        let (tx, mut rx) = mpsc::channel(8);
+        let pump = tokio::spawn(async move { pump_frames(lv, events, &tx).await });
+        // Closing the live view socket ends the pump; the event socket stays up.
+        let (_ev, lv_socket) = camera.await.unwrap();
+        drop(lv_socket);
+        let err = tokio::time::timeout(Duration::from_secs(5), pump)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(format!("{err:#}").contains("live view"), "{err:#}");
+
+        let mut got = Vec::new();
+        while let Ok(ev) = rx.try_recv() {
+            got.push(match ev {
+                StreamEvent::Started(f) => f,
+                StreamEvent::Frame(_) => "frame".into(),
+                other => format!("{other:?}"),
+            });
+        }
+        assert_eq!(got, ["Wi-Fi 8×6", "frame", "frame"]);
     }
 }
