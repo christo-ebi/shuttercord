@@ -76,6 +76,66 @@ pub fn link_summary(iface: &str) -> String {
     format!("freq {freq} MHz{ch}, laptop address {}", ip.trim())
 }
 
+/// Link quality of a connected Wi-Fi interface, from `iw dev <iface> link`.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct WifiLink {
+    pub ssid: String,
+    pub freq_mhz: u32,
+    pub signal_dbm: Option<i32>,
+    /// Negotiated PHY rates in Mbit/s (not throughput).
+    pub rx_mbps: Option<f32>,
+    pub tx_mbps: Option<f32>,
+}
+
+impl std::fmt::Display for WifiLink {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let opt = |v: Option<f32>| v.map(|v| format!("{v:.0}")).unwrap_or_else(|| "?".into());
+        write!(
+            f,
+            "{} {} MHz{} · signal {} dBm · PHY rx {} / tx {} Mbit/s",
+            self.ssid,
+            self.freq_mhz,
+            channel_of(self.freq_mhz),
+            self.signal_dbm
+                .map(|v| v.to_string())
+                .unwrap_or_else(|| "?".into()),
+            opt(self.rx_mbps),
+            opt(self.tx_mbps)
+        )
+    }
+}
+
+pub fn wifi_link(iface: &str) -> Option<WifiLink> {
+    let out = Command::new("iw")
+        .args(["dev", iface, "link"])
+        .output()
+        .ok()?;
+    parse_iw_link(&String::from_utf8_lossy(&out.stdout))
+}
+
+pub fn parse_iw_link(text: &str) -> Option<WifiLink> {
+    let mut l = WifiLink::default();
+    let num = |s: &str| {
+        s.split_whitespace()
+            .next()
+            .and_then(|v| v.parse::<f32>().ok())
+    };
+    for line in text.lines().map(str::trim) {
+        if let Some(v) = line.strip_prefix("SSID: ") {
+            l.ssid = v.to_string();
+        } else if let Some(v) = line.strip_prefix("freq: ") {
+            l.freq_mhz = num(v)? as u32;
+        } else if let Some(v) = line.strip_prefix("signal: ") {
+            l.signal_dbm = num(v).map(|v| v as i32);
+        } else if let Some(v) = line.strip_prefix("rx bitrate: ") {
+            l.rx_mbps = num(v);
+        } else if let Some(v) = line.strip_prefix("tx bitrate: ") {
+            l.tx_mbps = num(v);
+        }
+    }
+    (!l.ssid.is_empty()).then_some(l)
+}
+
 pub fn channel_of(mhz: u32) -> String {
     match mhz {
         2412..=2472 => format!(" (2.4 GHz channel {})", (mhz - 2407) / 5),
@@ -165,6 +225,19 @@ pub fn restore(previous: Option<&str>, iface: &str, log: &mut dyn FnMut(String))
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parses_iw_link() {
+        let text = "Connected to aa:bb:cc:dd:ee:ff (on wlp2s0)\n\tSSID: FUJIFILM-X-T200-0000\n\tfreq: 2437.0\n\
+                    \tRX: 123 bytes (4 packets)\n\tsignal: -42 dBm\n\trx bitrate: 65.0 MBit/s MCS 7\n\ttx bitrate: 58.5 MBit/s MCS 6\n";
+        let l = parse_iw_link(text).unwrap();
+        assert_eq!(
+            (l.ssid.as_str(), l.freq_mhz, l.signal_dbm),
+            ("FUJIFILM-X-T200-0000", 2437, Some(-42))
+        );
+        assert_eq!((l.rx_mbps, l.tx_mbps), (Some(65.0), Some(58.5)));
+        assert!(parse_iw_link("Not connected.").is_none());
+    }
 
     #[test]
     fn cleans_nmcli_progress_output() {

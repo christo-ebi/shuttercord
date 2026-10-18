@@ -53,6 +53,14 @@ enum Command {
     Info,
     /// Dump every supported device property descriptor (read-only).
     Props,
+    /// Measure the link and download speed for one file (read-only; data is discarded).
+    Bench {
+        /// Object handle (default: the first JPEG; over Wi-Fi handle 1, the newest).
+        handle: Option<u32>,
+        /// GetPartialObject chunk sizes to try, in KiB.
+        #[arg(long, value_delimiter = ',', default_values_t = [64u32, 256, 1024, 4096])]
+        chunks_kib: Vec<u32>,
+    },
     /// Show ObjectInfo for object handles (read-only).
     Objinfo { handles: Vec<u32> },
     /// Read raw property values by code, e.g. `getprop 0xD212 0xDF00` (read-only).
@@ -225,6 +233,10 @@ async fn main() -> Result<()> {
         Command::Info => {
             let mut s = connect(&cli, policy).await?;
             info(&mut s).await
+        }
+        Command::Bench { handle, chunks_kib } => {
+            let mut s = connect(&cli, policy).await?;
+            bench(&mut s, &cli, *handle, chunks_kib).await
         }
         Command::Objinfo { handles } => {
             let mut s = connect(&cli, policy).await?;
@@ -608,6 +620,90 @@ async fn props(s: &mut PtpSession<AnyTransport>) -> Result<()> {
         }
     }
     s.close().await?;
+    Ok(())
+}
+
+async fn bench(
+    s: &mut Connection,
+    cli: &Cli,
+    handle: Option<u32>,
+    chunks_kib: &[u32],
+) -> Result<()> {
+    // Link details.
+    if let Some(guard) = &s.wifi {
+        match fx_linux::nm::wifi_link(guard.interface()) {
+            Some(l) => println!("Link: Wi-Fi {l}"),
+            None => println!("Link: Wi-Fi (no link details)"),
+        }
+    } else if !cli.sim {
+        for c in usb::list_cameras(Some(fx_model::FUJIFILM_VID))?
+            .iter()
+            .filter(|c| c.mode == UsbMode::Ptp)
+        {
+            println!("Link: USB {:?} ({})", c.info.speed(), c.label());
+        }
+    }
+    let entries = s.files().await?;
+    let entry = match handle {
+        Some(h) => entries
+            .iter()
+            .find(|e| e.handle == h)
+            .cloned()
+            .context("no such handle")?,
+        None => entries
+            .iter()
+            .find(|e| e.info.object_format == codes::object_formats::EXIF_JPEG)
+            .or(entries.first())
+            .cloned()
+            .context("the card is empty")?,
+    };
+    let size = entry.info.compressed_size;
+    println!(
+        "File: {} (handle {}), {:.2} MB",
+        entry.path,
+        entry.handle,
+        size as f64 / 1e6
+    );
+
+    let report = |what: &str, secs: f64, bytes: u64, requests: u32| {
+        println!(
+            "  {what:<26} {:>6.2} s  {:>6.2} MB/s  ({requests} request{}, {:.0} ms each)",
+            secs,
+            bytes as f64 / 1e6 / secs,
+            if requests == 1 { "" } else { "s" },
+            secs * 1000.0 / requests.max(1) as f64
+        )
+    };
+    let t = Instant::now();
+    let mut n = 0u64;
+    s.download(entry.handle, &mut |c, _| n += c.len() as u64)
+        .await?;
+    report("GetObject", t.elapsed().as_secs_f64(), n, 1);
+    if n != size as u64 {
+        println!("  (received {n} bytes, ObjectInfo says {size})");
+    }
+    for &kib in chunks_kib {
+        let chunk = kib.saturating_mul(1024).max(1);
+        let t = Instant::now();
+        let (mut off, mut reqs) = (0u32, 0u32);
+        while off < size {
+            let got = s
+                .download_partial(entry.handle, off, chunk, &mut |_, _| {})
+                .await?;
+            reqs += 1;
+            if got == 0 {
+                break;
+            }
+            off += got;
+        }
+        report(
+            &format!("GetPartialObject {kib} KiB"),
+            t.elapsed().as_secs_f64(),
+            off as u64,
+            reqs,
+        );
+    }
+    s.close().await.ok();
     Ok(())
 }
 

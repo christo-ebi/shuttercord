@@ -293,6 +293,21 @@ impl<T: PtpTransport> PtpSession<T> {
     }
 
     /// Stream an object's bytes to `sink(chunk, total)`.
+    /// GetPartialObject: up to `max` bytes from `offset`, streamed to `sink`.
+    /// Returns the number of bytes the camera sent.
+    pub async fn download_partial(
+        &mut self,
+        handle: u32,
+        offset: u32,
+        max: u32,
+        sink: &mut (dyn FnMut(&[u8], u64) + Send),
+    ) -> Result<u32, SessionError> {
+        let r = self
+            .transaction(op::GET_PARTIAL_OBJECT, &[handle, offset, max], None, sink)
+            .await?;
+        Ok(r.params.first().copied().unwrap_or(0))
+    }
+
     pub async fn download(
         &mut self,
         handle: u32,
@@ -629,6 +644,29 @@ mod tests {
                 (op::CLOSE_SESSION, 4)
             ]
         );
+    }
+
+    #[tokio::test]
+    async fn partial_downloads_reassemble_the_object() {
+        let mut s = opened(1, Policy::default()).await;
+        let raf = s
+            .transport()
+            .objects
+            .iter()
+            .find(|o| o.handle == 900)
+            .unwrap()
+            .data
+            .clone();
+        let (mut got, mut off) = (Vec::new(), 0u32);
+        while (off as usize) < raf.len() {
+            let n = s
+                .download_partial(900, off, 1 << 20, &mut |c, _| got.extend_from_slice(c))
+                .await
+                .unwrap();
+            assert!(n > 0);
+            off += n;
+        }
+        assert_eq!(got, raf);
     }
 
     #[tokio::test]
