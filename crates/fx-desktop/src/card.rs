@@ -1,8 +1,10 @@
-//! Card import page: USB CARD READER (PTP) browsing, thumbnails and import.
+//! Card import page: browse the card over USB CARD READER (PTP) or the camera's Wi-Fi
+//! (PTP/IP), with thumbnails and import.
 
 use std::{path::PathBuf, sync::Arc, time::Duration};
 
-use fx_proto::policy::Policy;
+use fx_linux::camera::WifiGuard;
+use fx_proto::{ble_payload::WifiFunction, policy::Policy};
 use fx_session::{
     CameraEntry, ImportOptions, ImportProgress, ImportReport, PtpSession, destination_for,
 };
@@ -21,12 +23,34 @@ use tokio::sync::Mutex;
 type Session = PtpSession<AnyTransport>;
 
 #[derive(Clone)]
-pub struct Conn(Arc<Mutex<Session>>);
+pub struct Conn {
+    session: Arc<Mutex<Session>>,
+    /// Restores this computer's network on disconnect (Wi-Fi only).
+    wifi: Arc<Mutex<Option<WifiGuard>>>,
+    /// Object count over Wi-Fi, where files are handles 1..=N.
+    gallery: Option<u32>,
+}
+
+impl Conn {
+    async fn list(&self) -> Result<Vec<CameraEntry>, fx_session::SessionError> {
+        let mut s = self.session.lock().await;
+        match self.gallery {
+            Some(n) => s.list_files_by_index(n).await,
+            None => s.list_files().await,
+        }
+    }
+}
 
 impl std::fmt::Debug for Conn {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("Conn")
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Source {
+    Usb,
+    Wifi,
 }
 
 #[derive(Debug, Clone)]
@@ -55,6 +79,13 @@ struct ImportState {
 
 pub struct CardPage {
     pub sim: bool,
+    source: Source,
+    /// The saved pairing Wi-Fi uses, or why there is none.
+    pairing: Result<String, String>,
+    /// Latest progress line while connecting over Wi-Fi.
+    step: Option<String>,
+    /// Reconnecting this computer's Wi-Fi after a Wi-Fi session.
+    restoring: bool,
     cameras: Vec<UsbCamera>,
     webcam_mode_seen: bool,
     conn: Option<Conn>,
@@ -72,11 +103,14 @@ pub enum Msg {
     Refresh,
     Listed(Arc<Vec<UsbCamera>>, bool),
     SetSim(bool),
+    SetSource(Source),
     Connect,
+    Step(String),
     Connected(Result<(Conn, Summary, Arc<Vec<CameraEntry>>), String>),
     Rescan,
     Rescanned(Result<Arc<Vec<CameraEntry>>, String>),
     Disconnect,
+    Released(Option<String>),
     Thumb(u32, Option<Vec<u8>>),
     Toggle(u32),
     SelectAll,
@@ -89,8 +123,21 @@ pub enum Msg {
     OpenDest,
 }
 
+const RESTORING: &str = "Disconnected; reconnecting this computer's Wi-Fi…";
+
 fn key(c: &UsbCamera) -> String {
     format!("{}:{}", c.bus, c.address)
+}
+
+fn saved_pairing() -> Result<String, String> {
+    let store = fx_store::Store::load().map_err(|e| e.to_string())?;
+    match store.find(None) {
+        Some(p) => Ok(format!("{} ({})", p.model, p.address)),
+        None if store.pairings.is_empty() => {
+            Err("Pair the camera in the Bluetooth tab first.".into())
+        }
+        None => Err("Several cameras are paired; remove the others in the Bluetooth tab.".into()),
+    }
 }
 
 impl CardPage {
@@ -103,8 +150,18 @@ impl CardPage {
             })
             .unwrap_or_else(|| PathBuf::from("."))
             .join("X-T200");
+        // Dev aid: `--card-wifi` starts on the Wi-Fi source (without connecting).
+        let source = if !sim && std::env::args().any(|a| a == "--card-wifi") {
+            Source::Wifi
+        } else {
+            Source::Usb
+        };
         Self {
             sim,
+            source,
+            pairing: saved_pairing(),
+            step: None,
+            restoring: false,
             cameras: vec![],
             webcam_mode_seen: false,
             conn: None,
@@ -148,32 +205,67 @@ impl CardPage {
         let Some(conn) = self.conn.clone() else {
             return Task::none();
         };
+        let wifi = conn.gallery.is_some();
         let handles: Vec<u32> = entries
             .iter()
             .filter(|e| e.info.thumb_compressed_size > 0)
             .map(|e| e.handle)
             .collect();
         Task::stream(iced::stream::channel(16, async move |mut tx| {
+            let mut failures = 0;
             for h in handles {
-                let thumb = conn.0.lock().await.thumbnail(h).await;
+                let thumb = conn.session.lock().await.thumbnail(h).await;
                 let lost = matches!(&thumb, Err(fx_session::SessionError::Transport(_)));
-                if tx.send(Msg::Thumb(h, thumb.ok())).await.is_err() || lost {
+                failures = if thumb.is_ok() { 0 } else { failures + 1 };
+                // GetThumb is untested over Wi-Fi: give up quietly if it keeps failing.
+                let give_up = wifi && failures >= 3;
+                if tx.send(Msg::Thumb(h, thumb.ok())).await.is_err() || lost || give_up {
                     break;
                 }
             }
         }))
     }
 
-    fn drop_connection(&mut self, why: impl Into<String>) {
-        self.conn = None;
+    /// Forget the connection. A Wi-Fi session is closed and the previous network
+    /// restored off the UI thread; `close` also closes a USB session.
+    fn drop_connection(&mut self, why: impl Into<String>, close: bool) -> Task<Msg> {
         self.summary = None;
         self.files.clear();
         self.import = None;
         self.status = Some(why.into());
+        let Some(conn) = self.conn.take() else {
+            return Task::none();
+        };
+        if conn.gallery.is_none() {
+            if close {
+                tokio::spawn(async move {
+                    let _ = conn.session.lock().await.close().await;
+                });
+            }
+            return Task::none();
+        }
+        self.restoring = true;
+        Task::perform(
+            async move {
+                let _ = conn.session.lock().await.close().await;
+                let guard = conn.wifi.lock().await.take();
+                match guard {
+                    Some(g) => g.restore().await,
+                    None => None,
+                }
+            },
+            Msg::Released,
+        )
     }
 
     pub fn update(&mut self, msg: Msg) -> Task<Msg> {
         match msg {
+            Msg::Refresh if self.source == Source::Wifi => {
+                if self.conn.is_none() && !self.connecting {
+                    self.pairing = saved_pairing();
+                }
+                Task::none()
+            }
             Msg::Refresh => Task::perform(
                 async {
                     tokio::task::spawn_blocking(|| {
@@ -191,10 +283,13 @@ impl CardPage {
             Msg::Listed(cams, webcam) => {
                 self.cameras = (*cams).clone();
                 self.webcam_mode_seen = webcam;
+                if self.source == Source::Wifi {
+                    return Task::none();
+                }
                 if let Some(k) = self.summary.as_ref().and_then(|s| s.usb_key.clone())
                     && !self.cameras.iter().any(|c| key(c) == k)
                 {
-                    self.drop_connection("Camera disconnected.");
+                    return self.drop_connection("Camera disconnected.", false);
                 }
                 if self.cameras.is_empty() {
                     self.auto_tried = None;
@@ -211,17 +306,59 @@ impl CardPage {
             }
             Msg::SetSim(on) => {
                 self.sim = on;
-                self.drop_connection(if on {
-                    "Using the simulated camera."
-                } else {
-                    "Simulator off."
-                });
-                self.auto_tried = None;
+                // The simulator is a USB-style camera.
                 if on {
+                    self.source = Source::Usb;
+                }
+                let released = self.drop_connection(
+                    if on {
+                        "Using the simulated camera."
+                    } else {
+                        "Simulator off."
+                    },
+                    false,
+                );
+                self.auto_tried = None;
+                let next = if on {
                     self.update(Msg::Connect)
                 } else {
                     self.update(Msg::Refresh)
+                };
+                Task::batch([released, next])
+            }
+            Msg::SetSource(source) => {
+                if source == self.source {
+                    return Task::none();
                 }
+                self.source = source;
+                self.sim = false;
+                self.auto_tried = None;
+                self.pairing = saved_pairing();
+                let released = self.drop_connection("", true);
+                self.status = None;
+                Task::batch([released, self.update(Msg::Refresh)])
+            }
+            Msg::Connect if self.source == Source::Wifi => {
+                if self.restoring || self.pairing.is_err() {
+                    return Task::none();
+                }
+                self.connecting = true;
+                self.status = None;
+                self.step = None;
+                Task::stream(iced::stream::channel(16, async move |mut tx| {
+                    let mut step_tx = tx.clone();
+                    let result = connect_wifi(&mut |m| {
+                        let _ = step_tx.try_send(Msg::Step(m.to_string()));
+                    })
+                    .await;
+                    let _ = tx.send(Msg::Connected(result)).await;
+                }))
+            }
+            Msg::Step(m) => {
+                if self.connecting {
+                    self.step = Some(m);
+                }
+                Task::none()
             }
             Msg::Connect => {
                 self.connecting = true;
@@ -235,6 +372,7 @@ impl CardPage {
             }
             Msg::Connected(result) => {
                 self.connecting = false;
+                self.step = None;
                 match result {
                     Ok((conn, summary, entries)) => {
                         self.conn = Some(conn);
@@ -253,15 +391,7 @@ impl CardPage {
                     return Task::none();
                 };
                 Task::perform(
-                    async move {
-                        conn.0
-                            .lock()
-                            .await
-                            .list_files()
-                            .await
-                            .map(Arc::new)
-                            .map_err(|e| e.to_string())
-                    },
+                    async move { conn.list().await.map(Arc::new).map_err(|e| e.to_string()) },
                     Msg::Rescanned,
                 )
             }
@@ -271,13 +401,18 @@ impl CardPage {
                 Task::none()
             }
             Msg::Disconnect => {
-                if let Some(conn) = self.conn.take() {
-                    tokio::spawn(async move {
-                        let _ = conn.0.lock().await.close().await;
-                    });
-                }
-                self.drop_connection("Disconnected.");
-                // Don't immediately auto-connect again to the same camera.
+                let wifi = self.conn.as_ref().is_some_and(|c| c.gallery.is_some());
+                // Doesn't immediately auto-connect again to the same camera.
+                self.drop_connection(if wifi { RESTORING } else { "Disconnected." }, true)
+            }
+            Msg::Released(restored) => {
+                self.restoring = false;
+                self.status = Some(match (self.status.take(), restored) {
+                    (Some(s), Some(m)) if s != RESTORING => format!("{s} Wi-Fi: {m}."),
+                    (_, Some(m)) => format!("Disconnected; {m}."),
+                    (Some(s), None) if s != RESTORING => s,
+                    _ => "Disconnected.".into(),
+                });
                 Task::none()
             }
             Msg::Thumb(handle, bytes) => {
@@ -341,7 +476,7 @@ impl CardPage {
                 Task::stream(iced::stream::channel(256, async move |mut tx| {
                     let mut progress_tx = tx.clone();
                     let report = {
-                        let mut session = conn.0.lock().await;
+                        let mut session = conn.session.lock().await;
                         fx_session::import(&mut session, &entries, &opts, &mut |p| {
                             let _ = progress_tx.try_send(Msg::Progress(p));
                         })
@@ -380,8 +515,7 @@ impl CardPage {
                 if let Some((path, err)) = report.failed.first() {
                     s.push_str(&format!(" {} failed — {path}: {err}", report.failed.len()));
                     if err.contains(&TransportError::Disconnected.to_string()) {
-                        self.drop_connection(s);
-                        return Task::none();
+                        return self.drop_connection(s, false);
                     }
                 }
                 self.status = Some(s);
@@ -423,8 +557,33 @@ impl CardPage {
             .spacing(8)
             .align_y(iced::Center)
             .into()
+        } else if self.connecting && self.source == Source::Wifi {
+            column![
+                text("Connecting over Wi-Fi…").size(18),
+                text(self.step.as_deref().unwrap_or("Starting…")).size(13),
+            ]
+            .spacing(4)
+            .into()
         } else if self.connecting {
             text("Connecting… (if this hangs, check the camera's screen)").into()
+        } else if self.source == Source::Wifi {
+            let (label, connect) = match &self.pairing {
+                Ok(p) => (format!("Paired with {p}"), !self.restoring),
+                Err(e) => (e.clone(), false),
+            };
+            row![
+                column![
+                    text(label).size(16),
+                    text("Connecting joins the camera's Wi-Fi; this computer's Wi-Fi is reconnected when you disconnect.")
+                        .size(13),
+                ]
+                .spacing(4),
+                space().width(Fill),
+                button("Connect").on_press_maybe(connect.then_some(Msg::Connect))
+            ]
+            .spacing(8)
+            .align_y(iced::Center)
+            .into()
         } else if self.sim {
             row![
                 text("Simulated camera").size(18),
@@ -454,7 +613,27 @@ impl CardPage {
             .into()
         };
 
+        let idle = !self.connecting && !self.restoring && self.import.is_none();
+        let source_button = |label, source| {
+            button(text(label))
+                .padding([4, 12])
+                .style(if self.source == source {
+                    button::primary
+                } else {
+                    button::secondary
+                })
+                .on_press_maybe(idle.then_some(Msg::SetSource(source)))
+        };
+        let sources = row![
+            text("Source").size(13),
+            source_button("USB", Source::Usb),
+            source_button("Wi-Fi", Source::Wifi),
+        ]
+        .spacing(8)
+        .align_y(iced::Center);
+
         let mut page = column![
+            sources,
             container(status_card)
                 .padding(12)
                 .width(Fill)
@@ -588,8 +767,29 @@ async fn connect(
         .await
         .map_err(|e| format!("Could not open a session: {e}"))?
         .clone();
+    let storage = storage(&mut s).await.map_err(|e| e.to_string())?;
+    let files = s
+        .list_files()
+        .await
+        .map_err(|e| format!("Listing the card failed: {e}"))?;
+    let summary = Summary {
+        model: format!("{} {}", info.manufacturer, info.model),
+        firmware: info.device_version.clone(),
+        link,
+        storage,
+        usb_key,
+    };
+    let conn = Conn {
+        session: Arc::new(Mutex::new(s)),
+        wifi: Arc::new(Mutex::new(None)),
+        gallery: None,
+    };
+    Ok((conn, summary, Arc::new(files)))
+}
+
+async fn storage(s: &mut Session) -> Result<String, fx_session::SessionError> {
     let mut storage = Vec::new();
-    for id in s.storage_ids().await.map_err(|e| e.to_string())? {
+    for id in s.storage_ids().await? {
         if let Ok(si) = s.storage_info(id).await {
             storage.push(format!(
                 "{} {:.1} of {:.1} GB free",
@@ -599,20 +799,72 @@ async fn connect(
             ));
         }
     }
-    let files = s
-        .list_files()
-        .await
-        .map_err(|e| format!("Listing the card failed: {e}"))?;
-    let summary = Summary {
-        model: format!("{} {}", info.manufacturer, info.model),
-        firmware: info.device_version.clone(),
-        link,
-        storage: if storage.is_empty() {
-            "no card".into()
+    Ok(if storage.is_empty() {
+        "no card".into()
+    } else {
+        storage.join(", ")
+    })
+}
+
+/// Wake the camera's Wi-Fi over BLE, join it and enter its gallery. On failure after
+/// joining, the previous network is restored before returning.
+async fn connect_wifi(
+    say: &mut (dyn FnMut(&str) + Send),
+) -> Result<(Conn, Summary, Arc<Vec<CameraEntry>>), String> {
+    let (mut s, guard) = fx_linux::camera::connect_wifi(
+        None,
+        Policy::default(),
+        WifiFunction::ImportSelectedOnApp,
+        say,
+    )
+    .await
+    .map_err(|e| {
+        let full = format!("{e:#}");
+        tracing::warn!("Wi-Fi connect failed: {full}");
+        if full.contains("rejected the Wi-Fi init") || full.contains("did not start Wi-Fi") {
+            "Press BACK on the camera until the shooting screen, then try again.".to_string()
         } else {
-            storage.join(", ")
-        },
-        usb_key,
+            full
+        }
+    })?;
+    say("Opening the camera's gallery…");
+    let listed = async {
+        let n = s.fuji_wifi_enter_gallery().await?;
+        let files = s.list_files_by_index(n).await?;
+        anyhow::Ok((n, files))
+    }
+    .await;
+    let (n, files) = match listed {
+        Ok(v) => v,
+        Err(e) => {
+            let _ = s.close().await;
+            guard.restore().await;
+            return Err(format!("Listing the card over Wi-Fi failed: {e}"));
+        }
     };
-    Ok((Conn(Arc::new(Mutex::new(s))), summary, Arc::new(files)))
+    let storage = storage(&mut s)
+        .await
+        .unwrap_or_else(|_| "storage unknown".into());
+    let (model, firmware) = s
+        .device_info()
+        .map(|i| {
+            (
+                format!("{} {}", i.manufacturer, i.model),
+                i.device_version.clone(),
+            )
+        })
+        .unwrap_or_default();
+    let summary = Summary {
+        model,
+        firmware,
+        link: s.transport().describe(),
+        storage,
+        usb_key: None,
+    };
+    let conn = Conn {
+        session: Arc::new(Mutex::new(s)),
+        wifi: Arc::new(Mutex::new(Some(guard))),
+        gallery: Some(n),
+    };
+    Ok((conn, summary, Arc::new(files)))
 }
