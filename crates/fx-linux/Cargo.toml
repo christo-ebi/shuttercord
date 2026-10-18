@@ -1,0 +1,18 @@
+[package]
+name = "fx-linux"
+description = "Linux glue shared by fxctl and the desktop app: BLE pairing/wake over BlueZ, NetworkManager join/restore, Wi-Fi camera connect."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+fx-proto.workspace = true
+fx-transport.workspace = true
+fx-session.workspace = true
+fx-store.workspace = true
+fx-model.workspace = true
+fx-ble-bluez.workspace = true
+anyhow.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+libc.workspace = true

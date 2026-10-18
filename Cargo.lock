@@ -1337,6 +1337,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "fx-linux"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "fx-ble-bluez",
+ "fx-model",
+ "fx-proto",
+ "fx-session",
+ "fx-store",
+ "fx-transport",
+ "libc",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "fx-model"
 version = "0.1.0"
 
@@ -1400,6 +1416,7 @@ dependencies = [
  "clap",
  "directories",
  "fx-ble-bluez",
+ "fx-linux",
  "fx-model",
  "fx-proto",
  "fx-session",

@@ -10,7 +10,6 @@ use std::{
     fmt::Write as _,
     net::Ipv4Addr,
     path::{Path, PathBuf},
-    process::Command,
     time::{Duration, Instant},
 };
 
@@ -20,6 +19,7 @@ use fx_proto::{ble::hex, ptpip};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use crate::WifiFunctionArg;
+use fx_linux::nm;
 
 /// Ports to check: Fuji command/event/live view (libfuji hint) and the CIPA default.
 const PORTS: [(u16, &str); 4] = [
@@ -70,92 +70,6 @@ pub enum WifiCommand {
     },
 }
 
-/// Puts the Wi-Fi interface back on its previous network when dropped.
-pub(crate) struct WifiGuard {
-    pub(crate) iface: String,
-    previous: Option<String>,
-}
-
-impl Drop for WifiGuard {
-    fn drop(&mut self) {
-        restore(self.previous.as_deref(), &self.iface, &mut |m| {
-            eprintln!("{m}")
-        });
-    }
-}
-
-/// Wake the camera's Wi-Fi over BLE (import function), join it, do Fuji's init and
-/// open a PTP session (spec/wifi.md). The guard restores the previous network.
-pub(crate) async fn connect_camera(
-    interface: Option<&str>,
-    policy: fx_proto::policy::Policy,
-    function: fx_proto::ble_payload::WifiFunction,
-) -> Result<(
-    fx_session::PtpSession<fx_transport::AnyTransport>,
-    WifiGuard,
-)> {
-    let store = fx_store::Store::load()?;
-    let pairing = store
-        .find(None)
-        .cloned()
-        .context("no saved pairing (or several); pair with `fxctl ble pair` first")?;
-    let iface = match interface {
-        Some(i) => i.to_string(),
-        None => first_wifi_device().context("no Wi-Fi device found; pass --wifi-interface")?,
-    };
-    let bluez = fx_ble_bluez::Bluez::new(None).await?;
-    let ssid = crate::wake_wifi(
-        &bluez,
-        Some(&pairing.address),
-        function,
-        Duration::from_secs(20),
-    )
-    .await
-    .context("camera did not start Wi-Fi; if it shows an error, press BACK until the shooting screen and retry")?;
-
-    let guard = WifiGuard {
-        previous: active_connection(&iface),
-        iface: iface.clone(),
-    };
-    eprintln!("Joining {ssid:?} on {iface}…");
-    join_open_network(&ssid, &iface, &mut |m| tracing::debug!("{m}"))?;
-
-    // The command port opens a moment after the AP comes up.
-    let mut last = None;
-    for _ in 0..15 {
-        match fx_transport::ptpip::PtpIpTransport::connect(
-            fx_transport::ptpip::CAMERA_IP,
-            Some(&iface),
-            &pairing.client_name,
-        )
-        .await
-        {
-            Err(fx_transport::TransportError::Io(e))
-                if e.kind() == std::io::ErrorKind::ConnectionRefused =>
-            {
-                last = Some(e);
-                tokio::time::sleep(Duration::from_secs(1)).await;
-            }
-            Err(e) => return Err(e.into()),
-            Ok((transport, ack)) => {
-                tracing::info!(camera = %ack.camera_name, "Wi-Fi init accepted");
-                let mut s = fx_session::PtpSession::new(
-                    fx_transport::AnyTransport::Wifi(transport),
-                    policy,
-                );
-                s.open_fuji_wifi()
-                    .await
-                    .context("opening a PTP session over Wi-Fi")?;
-                return Ok((s, guard));
-            }
-        }
-    }
-    Err(anyhow::anyhow!(
-        "camera command port never opened: {:?}",
-        last
-    ))
-}
-
 pub async fn run(cmd: &WifiCommand) -> Result<()> {
     match cmd {
         WifiCommand::Live {
@@ -190,13 +104,14 @@ async fn live(frames: u32, out: &Path, interface: Option<&str>) -> Result<()> {
     use fx_proto::ptpip::fuji;
     use fx_transport::ptpip::{CAMERA_IP, EventStream, LiveViewStream};
 
-    let (mut s, guard) = connect_camera(
+    let (mut s, guard) = fx_linux::camera::connect_wifi(
         interface,
         fx_proto::policy::Policy::default(),
         fx_proto::ble_payload::WifiFunction::LiveView,
+        &mut |m| eprintln!("{m}"),
     )
     .await?;
-    let iface = guard.iface.clone();
+    let iface = guard.interface().to_string();
     s.fuji_wifi_enter_remote()
         .await
         .context("entering remote mode")?;
@@ -273,7 +188,9 @@ async fn live(frames: u32, out: &Path, interface: Option<&str>) -> Result<()> {
         eprintln!("TerminateOpenCapture: {e}");
     }
     s.close().await.ok();
-    drop(guard);
+    if let Some(m) = guard.restore().await {
+        eprintln!("{m}");
+    }
     result
 }
 
@@ -311,7 +228,7 @@ async fn probe(
     };
     let iface = match interface {
         Some(i) => i,
-        None => first_wifi_device().context("no Wi-Fi device found; pass --interface")?,
+        None => nm::first_wifi_device().context("no Wi-Fi device found; pass --interface")?,
     };
     log.line(format!(
         "probe: function {function:?}, interface {iface}, camera {camera_ip}"
@@ -325,7 +242,14 @@ async fn probe(
             .filter(|s| !s.is_empty())
     } else {
         let bluez = fx_ble_bluez::Bluez::new(None).await?;
-        let ssid = crate::wake_wifi(&bluez, None, function.into(), Duration::from_secs(20)).await?;
+        let ssid = fx_linux::camera::wake_wifi(
+            &bluez,
+            None,
+            function.into(),
+            Duration::from_secs(20),
+            &mut |m| eprintln!("{m}"),
+        )
+        .await?;
         log.line(format!("BLE: camera reports Wi-Fi ready, SSID {ssid:?}"));
         Some(ssid)
     };
@@ -334,15 +258,15 @@ async fn probe(
         let ssid = ssid
             .as_deref()
             .context("SSID unknown; pair first (`fxctl ble pair`) or drop --join")?;
-        let prev = active_connection(&iface);
+        let prev = nm::active_connection(&iface);
         log.line(format!(
             "joining {ssid:?} on {iface} (previous connection: {prev:?})"
         ));
-        if let Err(e) = join_open_network(ssid, &iface, &mut |m| log.line(m)) {
-            restore(prev.as_deref(), &iface, &mut |m| log.line(m));
+        if let Err(e) = nm::join_open_network(ssid, &iface, &mut |m| log.line(m)) {
+            nm::restore(prev.as_deref(), &iface, &mut |m| log.line(m));
             return Err(e);
         }
-        log.line(format!("link: {}", link_summary(&iface)));
+        log.line(format!("link: {}", nm::link_summary(&iface)));
         prev
     } else {
         None
@@ -353,7 +277,7 @@ async fn probe(
         log.line(format!("probe failed: {e:#}"));
     }
     if join {
-        restore(previous.as_deref(), &iface, &mut |m| log.line(m));
+        nm::restore(previous.as_deref(), &iface, &mut |m| log.line(m));
     }
 
     let dir = out.join(format!(
@@ -467,174 +391,9 @@ fn random_guid() -> [u8; 16] {
     g
 }
 
-fn nmcli(args: &[&str]) -> Result<String> {
-    let out = Command::new("nmcli")
-        .args(args)
-        .output()
-        .context("running nmcli (is NetworkManager installed?)")?;
-    if !out.status.success() {
-        bail!(
-            "nmcli {}: {}",
-            args.join(" "),
-            String::from_utf8_lossy(&out.stderr).trim()
-        );
-    }
-    Ok(clean_terminal_output(&String::from_utf8_lossy(&out.stdout)))
-}
-
-/// nmcli redraws progress lines with ANSI escapes and `\r`; keep the final text.
-fn clean_terminal_output(s: &str) -> String {
-    let mut out = String::new();
-    let mut chars = s.chars().peekable();
-    while let Some(c) = chars.next() {
-        match c {
-            '\x1b' => {
-                // Skip a CSI sequence: ESC [ ... final byte in @..~
-                if chars.peek() == Some(&'[') {
-                    chars.next();
-                    for c in chars.by_ref() {
-                        if ('@'..='~').contains(&c) {
-                            break;
-                        }
-                    }
-                }
-            }
-            '\r' => {
-                // Carriage return: drop what was drawn on the current line.
-                let line_start = out.rfind('\n').map_or(0, |i| i + 1);
-                out.truncate(line_start);
-            }
-            c => out.push(c),
-        }
-    }
-    out
-}
-
-/// Channel, frequency and our IPv4 address on `iface`, for the transcript.
-fn link_summary(iface: &str) -> String {
-    let link = Command::new("iw")
-        .args(["dev", iface, "link"])
-        .output()
-        .ok();
-    let link = link
-        .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
-        .unwrap_or_default();
-    let freq = link
-        .lines()
-        .find_map(|l| l.trim().strip_prefix("freq: "))
-        .unwrap_or("?")
-        .to_string();
-    let ip = nmcli(&["-t", "-g", "IP4.ADDRESS", "device", "show", iface]).unwrap_or_default();
-    let ch = freq
-        .split('.')
-        .next()
-        .and_then(|f| f.parse::<u32>().ok())
-        .map(channel_of)
-        .unwrap_or_default();
-    format!("freq {freq} MHz{ch}, laptop address {}", ip.trim())
-}
-
-fn channel_of(mhz: u32) -> String {
-    match mhz {
-        2412..=2472 => format!(" (2.4 GHz channel {})", (mhz - 2407) / 5),
-        2484 => " (2.4 GHz channel 14)".into(),
-        5000..=5900 => format!(" (5 GHz channel {})", (mhz - 5000) / 5),
-        _ => String::new(),
-    }
-}
-
-fn first_wifi_device() -> Option<String> {
-    nmcli(&["-t", "-f", "DEVICE,TYPE", "device"])
-        .ok()?
-        .lines()
-        .find_map(|l| {
-            let (dev, ty) = l.split_once(':')?;
-            (ty == "wifi").then(|| dev.to_string())
-        })
-}
-
-/// Name of the connection currently active on `iface`, to restore later.
-fn active_connection(iface: &str) -> Option<String> {
-    nmcli(&["-t", "-f", "NAME,DEVICE", "connection", "show", "--active"])
-        .ok()?
-        .lines()
-        .find_map(|l| {
-            let (name, dev) = l.rsplit_once(':')?;
-            (dev == iface).then(|| name.replace("\\:", ":"))
-        })
-}
-
-fn join_open_network(ssid: &str, iface: &str, log: &mut dyn FnMut(String)) -> Result<()> {
-    // The AP appears 5-10 s after the camera reports "ready" (spec/wifi.md), and
-    // `nmcli device wifi connect` fails at once if the SSID isn't in the scan list,
-    // so wait until a scan shows it.
-    let deadline = Instant::now() + Duration::from_secs(40);
-    let mut seen = false;
-    while Instant::now() < deadline {
-        let list = nmcli(&[
-            "-t", "-f", "SSID", "device", "wifi", "list", "ifname", iface, "--rescan", "yes",
-        ])
-        .unwrap_or_default();
-        if list.lines().any(|l| l == ssid) {
-            seen = true;
-            break;
-        }
-        std::thread::sleep(Duration::from_secs(2));
-    }
-    if !seen {
-        bail!("the camera's network {ssid:?} did not appear within 40 s");
-    }
-    log(format!(
-        "{ssid:?} visible after {:.1} s",
-        40.0 - deadline
-            .saturating_duration_since(Instant::now())
-            .as_secs_f64()
-    ));
-    let mut last = None;
-    for attempt in 1..=3 {
-        match nmcli(&[
-            "--wait", "30", "device", "wifi", "connect", ssid, "ifname", iface,
-        ]) {
-            Ok(out) => {
-                log(format!("joined: {}", out.trim()));
-                return Ok(());
-            }
-            Err(e) => {
-                log(format!("join attempt {attempt}: {e}"));
-                last = Some(e);
-                std::thread::sleep(Duration::from_secs(2));
-            }
-        }
-    }
-    Err(last.unwrap())
-}
-
-fn restore(previous: Option<&str>, iface: &str, log: &mut dyn FnMut(String)) {
-    match previous {
-        Some(name) => match nmcli(&["--wait", "30", "connection", "up", name, "ifname", iface]) {
-            Ok(_) => log(format!("restored {name:?} on {iface}")),
-            Err(e) => log(format!(
-                "could not restore {name:?}: {e} (run `nmcli connection up {name:?}`)"
-            )),
-        },
-        None => log("no previous connection to restore".into()),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn cleans_nmcli_progress_output() {
-        let raw = "\x1b[2K\rWaiting\r\x1b[2K\rDevice 'wlp2s0' successfully activated.\n";
-        assert_eq!(
-            clean_terminal_output(raw),
-            "Device 'wlp2s0' successfully activated.\n"
-        );
-        assert_eq!(channel_of(2462), " (2.4 GHz channel 11)");
-        assert_eq!(channel_of(5180), " (5 GHz channel 36)");
-    }
 
     #[test]
     fn guid_is_random_and_nonzero() {

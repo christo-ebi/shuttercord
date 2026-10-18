@@ -13,6 +13,7 @@ fx-model.workspace = true
 fx-v4l.workspace = true
 fx-ble-bluez.workspace = true
 fx-store.workspace = true
+fx-linux.workspace = true
 libc.workspace = true
 serde_json.workspace = true
 serde.workspace = true

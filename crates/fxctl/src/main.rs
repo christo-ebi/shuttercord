@@ -363,7 +363,7 @@ async fn main() -> Result<()> {
 /// An open session, plus whatever must be undone when it ends (the Wi-Fi network).
 struct Connection {
     session: PtpSession<AnyTransport>,
-    wifi: Option<wifi::WifiGuard>,
+    wifi: Option<fx_linux::camera::WifiGuard>,
     /// Object count once the Wi-Fi gallery has been entered.
     gallery: Option<u32>,
 }
@@ -409,10 +409,11 @@ impl std::ops::DerefMut for Connection {
 
 async fn connect(cli: &Cli, policy: Policy) -> Result<Connection> {
     if cli.wifi {
-        let (session, guard) = wifi::connect_camera(
+        let (session, guard) = fx_linux::camera::connect_wifi(
             cli.wifi_interface.as_deref(),
             policy,
             fx_proto::ble_payload::WifiFunction::ImportSelectedOnApp,
+            &mut |m| eprintln!("{m}"),
         )
         .await?;
         return Ok(Connection {
@@ -747,6 +748,7 @@ async fn ble(adapter: Option<&str>, cmd: &BleCommand) -> Result<()> {
     use fx_transport::ble::BleLink;
 
     let bluez = fx_ble_bluez::Bluez::new(adapter).await?;
+    let mut say = |m: &str| eprintln!("{m}");
     match cmd {
         BleCommand::Scan { seconds, all, json } => {
             eprintln!("Scanning on {} for {seconds} s…", bluez.adapter_name());
@@ -872,7 +874,29 @@ async fn ble(adapter: Option<&str>, cmd: &BleCommand) -> Result<()> {
             link.disconnect().await.ok();
             Ok(())
         }
-        BleCommand::Pair { name, seconds } => ble_pair(&bluez, name.as_deref(), *seconds).await,
+        BleCommand::Pair { name, seconds } => {
+            let client_name = name
+                .clone()
+                .unwrap_or_else(|| fx_linux::camera::default_client_name("fxctl"));
+            let p = fx_linux::camera::pair(
+                &bluez,
+                &client_name,
+                Duration::from_secs(*seconds),
+                &mut say,
+            )
+            .await?;
+            println!(
+                "Paired with {} (firmware {}) at {}.",
+                p.model, p.firmware, p.address
+            );
+            report_served(&p.served, false);
+            println!(
+                "Camera Wi-Fi network: {} (open). Saved to {}.",
+                p.wifi_ssid,
+                fx_store::Store::default_path()?.display()
+            );
+            Ok(())
+        }
         BleCommand::Paired => {
             let store = fx_store::Store::load()?;
             if store.pairings.is_empty() {
@@ -902,50 +926,25 @@ async fn ble(adapter: Option<&str>, cmd: &BleCommand) -> Result<()> {
             alt,
         } => {
             let location = match (lat, lon) {
-                (Some(lat), Some(lon)) => {
-                    // Validate now; the fix is rebuilt with a fresh timestamp when the camera asks.
-                    fx_proto::ble_payload::GeoFix::new(*lat, *lon, *alt, utc_now())
-                        .context("latitude must be within ±90 and longitude within ±180")?;
-                    Some((*lat, *lon, *alt))
-                }
+                (Some(lat), Some(lon)) => Some((*lat, *lon, *alt)),
                 _ => None,
             };
-            let cam = connect_paired(&bluez, address.as_deref()).await?;
-            let result = async {
-                let mut events = cam.subscribe_events().await?;
-                let fix = |(lat, lon, alt): (f64, f64, i32)| {
-                    move || {
-                        fx_proto::ble_payload::GeoFix::new(lat, lon, alt, utc_now())
-                            .expect("validated above")
-                    }
-                };
-                let fix_fn = location.map(fix);
-                let served = cam
-                    .serve_requests(
-                        &mut events,
-                        &local_now,
-                        fix_fn.as_ref().map(|f| f as &(dyn Fn() -> _ + Sync)),
-                        SERVE_WINDOW,
-                        true,
-                    )
-                    .await?;
-                report_served(&served, location.is_some());
-                anyhow::Ok(())
-            }
-            .await;
-            cam.into_inner().disconnect().await.ok();
-            result
+            let served =
+                fx_linux::camera::sync(&bluez, address.as_deref(), location, &mut say).await?;
+            report_served(&served, location.is_some());
+            Ok(())
         }
         BleCommand::Wifi {
             function,
             address,
             timeout,
         } => {
-            let ssid = wake_wifi(
+            let ssid = fx_linux::camera::wake_wifi(
                 &bluez,
                 address.as_deref(),
                 (*function).into(),
                 Duration::from_secs(*timeout),
+                &mut say,
             )
             .await?;
             println!("Camera Wi-Fi is ready: join the open network {ssid:?}.");
@@ -965,147 +964,6 @@ impl From<WifiFunctionArg> for fx_proto::ble_payload::WifiFunction {
     }
 }
 
-/// Over BLE: register, answer any time request, ask for `function`, wait for "ready".
-/// Returns the camera's (open) Wi-Fi SSID.
-pub(crate) async fn wake_wifi(
-    bluez: &fx_ble_bluez::Bluez,
-    address: Option<&str>,
-    function: fx_proto::ble_payload::WifiFunction,
-    timeout: Duration,
-) -> Result<String> {
-    let cam = connect_paired(bluez, address).await?;
-    let result = async {
-        let ssid = cam.wifi_ssid().await?;
-        let mut events = cam.subscribe_events().await?;
-        // Answer any time request first, as the app does, without forcing a write.
-        let served = cam
-            .serve_requests(&mut events, &local_now, None, Duration::from_secs(2), false)
-            .await?;
-        if served.time_requests > 0 {
-            eprintln!("Camera asked for the time; clock synced.");
-        }
-        eprintln!("Asking the camera to start Wi-Fi ({function:?})…");
-        cam.start_wifi(&mut events, function, timeout).await?;
-        anyhow::Ok(ssid)
-    }
-    .await;
-    cam.into_inner().disconnect().await.ok();
-    result
-}
-
-async fn ble_pair(bluez: &fx_ble_bluez::Bluez, name: Option<&str>, seconds: u64) -> Result<()> {
-    use fx_proto::ble_payload::PairingToken;
-
-    eprintln!("Looking for a camera in PAIRING REGISTRATION for {seconds} s…");
-    let found = bluez.scan(Duration::from_secs(seconds)).await?;
-    let mut candidates: Vec<_> = found
-        .iter()
-        .filter_map(|d| Some((d, PairingToken::from_advert(d.fujifilm_payload()?)?)))
-        .collect();
-    candidates.sort_by_key(|(d, _)| std::cmp::Reverse(d.rssi));
-    let Some((dev, token)) = candidates.first().copied() else {
-        bail!(
-            "no camera in pairing registration found. On the camera open Bluetooth SETTINGS → \
-             PAIRING REGISTRATION, keep it on that screen, and run this again"
-        );
-    };
-    if candidates.len() > 1 {
-        eprintln!(
-            "{} cameras are in pairing registration; using the strongest signal.",
-            candidates.len()
-        );
-    }
-    let client_name = name.map(str::to_owned).unwrap_or_else(default_client_name);
-    eprintln!(
-        "Pairing with {} ({}) as {client_name:?}…",
-        dev.name.as_deref().unwrap_or("camera"),
-        dev.address
-    );
-
-    let link = bluez.connect(&dev.address).await?;
-    let cam = fx_session::CameraBle::new(link);
-    let result = async {
-        cam.register(token, &client_name).await?;
-        let model = cam.model().await?;
-        let firmware = cam.firmware().await?;
-        let ssid = cam.wifi_ssid().await?;
-        // Like the app: subscribe, then answer the camera's own time request. Writing the
-        // time unprompted makes the pairing screen report a date/time failure.
-        let mut events = cam.subscribe_events().await?;
-        let served = cam
-            .serve_requests(&mut events, &local_now, None, SERVE_WINDOW, true)
-            .await?;
-        anyhow::Ok((model, firmware, ssid, served))
-    }
-    .await;
-    cam.into_inner().disconnect().await.ok();
-    let (model, firmware, ssid, served) = result?;
-
-    let mut store = fx_store::Store::load()?;
-    let paired_at = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0);
-    store.upsert(fx_store::Pairing::new(
-        &dev.address,
-        token,
-        &client_name,
-        &model,
-        &firmware,
-        &ssid,
-        paired_at,
-    ));
-    store.save()?;
-    if fx_model::by_ble_gap_name(&model).is_none() {
-        eprintln!(
-            "Note: {model:?} is not a model this tool knows; only the X-T200 has been tested."
-        );
-    }
-    println!(
-        "Paired with {model} (firmware {firmware}) at {}.",
-        dev.address
-    );
-    report_served(&served, false);
-    println!(
-        "Camera Wi-Fi network: {ssid} (open). Saved to {}.",
-        fx_store::Store::default_path()?.display()
-    );
-    Ok(())
-}
-
-/// Connect to a saved camera and present its token.
-async fn connect_paired(
-    bluez: &fx_ble_bluez::Bluez,
-    address: Option<&str>,
-) -> Result<fx_session::CameraBle<fx_ble_bluez::BluezLink>> {
-    let store = fx_store::Store::load()?;
-    let pairing = match store.find(address) {
-        Some(p) => p.clone(),
-        None if store.pairings.is_empty() => bail!("no saved pairing; run `fxctl ble pair` first"),
-        None if address.is_none() => {
-            bail!("several saved pairings; pick one with --address (see `fxctl ble paired`)")
-        }
-        None => bail!("no saved pairing for {}", address.unwrap_or_default()),
-    };
-    let token = pairing
-        .token()
-        .context("saved pairing has an invalid token; pair again")?;
-    eprintln!("Connecting to {} ({})…", pairing.model, pairing.address);
-    let cam = fx_session::CameraBle::new(bluez.connect(&pairing.address).await?);
-    if let Err(e) = cam.register(token, &pairing.client_name).await {
-        cam.into_inner().disconnect().await.ok();
-        return Err(anyhow::Error::new(e).context(
-            "the camera rejected the saved pairing; it may have been paired with another device since. \
-             Pair again with `fxctl ble pair`",
-        ));
-    }
-    Ok(cam)
-}
-
-/// How long to stay connected answering the camera's time/location requests. The
-/// camera asks right after the subscriptions; the app stayed connected longer still.
-const SERVE_WINDOW: Duration = Duration::from_secs(5);
-
 fn report_served(served: &fx_session::Served, have_location: bool) {
     if served.time_requests > 0 {
         let n = served.time_requests;
@@ -1122,39 +980,6 @@ fn report_served(served: &fx_session::Served, have_location: bool) {
         (_, 0) => println!("Camera asked for a location; none given (use --lat/--lon)."),
         (_, n) => println!("Location sent ({n}x)."),
     }
-}
-
-fn default_client_name() -> String {
-    let host = std::fs::read_to_string("/proc/sys/kernel/hostname").unwrap_or_default();
-    let host = host.trim();
-    if host.is_empty() {
-        "fxctl".into()
-    } else {
-        format!("{host}-fxctl")
-    }
-}
-
-/// This computer's local wall-clock time, for the camera clock.
-fn local_now() -> fx_proto::ble_payload::BleDateTime {
-    let t = unsafe { libc::time(std::ptr::null_mut()) };
-    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
-    unsafe { libc::localtime_r(&t, &mut tm) };
-    fx_proto::ble_payload::BleDateTime {
-        year: (tm.tm_year + 1900) as u16,
-        month: (tm.tm_mon + 1) as u8,
-        day: tm.tm_mday as u8,
-        hour: tm.tm_hour as u8,
-        minute: tm.tm_min as u8,
-        second: tm.tm_sec.min(59) as u8,
-    }
-}
-
-fn utc_now() -> fx_proto::ble_payload::BleDateTime {
-    let secs = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0);
-    fx_proto::ble_payload::BleDateTime::from_unix_utc(secs)
 }
 
 /// Save `value` as pretty JSON, creating the parent folders (e.g. `captures/ble/adv/`).
