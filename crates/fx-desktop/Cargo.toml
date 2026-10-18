@@ -15,6 +15,10 @@ fx-transport = { workspace = true, features = ["sim"] }
 fx-session.workspace = true
 fx-model.workspace = true
 fx-v4l.workspace = true
+fx-linux.workspace = true
+fx-store.workspace = true
+fx-ble-bluez.workspace = true
+anyhow.workspace = true
 iced = { version = "0.14", features = ["image", "tokio"] }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 tokio.workspace = true

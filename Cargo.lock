@@ -1323,10 +1323,14 @@ dependencies = [
 name = "fx-desktop"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
  "directories",
+ "fx-ble-bluez",
+ "fx-linux",
  "fx-model",
  "fx-proto",
  "fx-session",
+ "fx-store",
  "fx-transport",
  "fx-v4l",
  "iced",
