@@ -25,8 +25,8 @@ pub struct Model {
 
 pub const X_T200: Model = Model {
     name: "X-T200",
-    // TODO(capture): `lsusb -v -d 04cb:` in each USB MODE (plan §10.3 step 1).
-    ptp_pids: &[],
+    // USB CARD READER: `fxctl devices`, 2026-10-18. Webcam mode still to capture.
+    ptp_pids: &[0x02E0],
     webcam_pids: &[],
     usb_tether: false,
     // cap-ble-20261017-read / -gatt on firmware 1.16 (spec/ble.md).
