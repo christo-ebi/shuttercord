@@ -6,6 +6,7 @@
 
 mod bluetooth;
 mod card;
+mod viewer;
 mod webcam;
 
 use iced::widget::{button, column, container, row, space, text, toggler};

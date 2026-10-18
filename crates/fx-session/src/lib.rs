@@ -7,5 +7,7 @@ mod import;
 mod ptp;
 
 pub use ble::{BleSessionError, CameraBle, CameraEvents, Served};
-pub use import::{ImportOptions, ImportProgress, ImportReport, destination_for, import};
+pub use import::{
+    CHUNK, ImportOptions, ImportProgress, ImportReport, destination_for, download_chunked, import,
+};
 pub use ptp::{CameraEntry, PtpSession, Response, SessionError};
