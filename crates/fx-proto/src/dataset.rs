@@ -427,6 +427,29 @@ pub fn decode_fuji_events(b: &[u8]) -> Vec<(u16, u32)> {
         .collect()
 }
 
+/// MTP ObjectPropList (GetObjectPropList, 0x9805): u32 count, then (u32 handle,
+/// u16 property, u16 data type, value) elements. One request can describe every
+/// object on the card, where GetObjectInfo needs one request per object.
+pub fn decode_object_prop_list(b: &[u8]) -> Result<Vec<(u32, u16, PropValue)>, DecodeError> {
+    let mut r = Reader::new(b);
+    let n = r.u32()? as usize;
+    // Each element takes at least 9 bytes; reject counts the data cannot hold.
+    if n > r.remaining().len() / 9 {
+        return Err(DecodeError::Invalid {
+            what: "ObjectPropList count",
+            detail: format!("{n} elements in {} bytes", b.len()),
+        });
+    }
+    (0..n)
+        .map(|_| {
+            let handle = r.u32()?;
+            let property = r.u16()?;
+            let dtype = r.u16()?;
+            Ok((handle, property, PropValue::decode(&mut r, dtype)?))
+        })
+        .collect()
+}
+
 /// Parse a PTP DateTime string (`YYYYMMDDThhmmss[.s][Z|±hhmm]`) into its fields.
 pub fn parse_ptp_datetime(s: &str) -> Option<(u16, u8, u8, u8, u8, u8)> {
     let b = s.as_bytes();
@@ -448,6 +471,26 @@ pub fn parse_ptp_datetime(s: &str) -> Option<(u16, u8, u8, u8, u8, u8)> {
 mod tests {
     use super::*;
     use crate::codes::{object_formats, operations, properties};
+
+    #[test]
+    fn object_prop_list() {
+        let mut w = Writer::new();
+        w.u32(2);
+        w.u32(1)
+            .u16(0xDC07)
+            .u16(datatype::STR)
+            .string("DSCF0001.JPG");
+        w.u32(1).u16(0xDC04).u16(datatype::UINT64).u64(5_000_000);
+        let items = decode_object_prop_list(&w.finish()).unwrap();
+        assert_eq!(
+            items,
+            vec![
+                (1, 0xDC07, PropValue::Str("DSCF0001.JPG".into())),
+                (1, 0xDC04, PropValue::UInt(5_000_000)),
+            ]
+        );
+        assert!(decode_object_prop_list(&[0xFF, 0xFF, 0, 0]).is_err());
+    }
 
     #[test]
     fn device_info_round_trip() {

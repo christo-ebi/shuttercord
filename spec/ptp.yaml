@@ -35,9 +35,20 @@ operations:
   - { code: 0x101A, name: CopyObject, source: iso15740 }
   - { code: 0x101B, name: GetPartialObject, source: iso15740 }
   - { code: 0x101C, name: InitiateOpenCapture, source: iso15740 }
+  - { code: 0x9801, name: GetObjectPropsSupported, source: mtp }
+  - { code: 0x9802, name: GetObjectPropDesc, source: mtp }
+  - { code: 0x9803, name: GetObjectPropValue, source: mtp }
+  - { code: 0x9805, name: GetObjectPropList, source: mtp }
   - { code: 0x900C, name: FujiVendor900C, source: plan, note: "writes to SD card; blocklisted" }
   - { code: 0x900D, name: FujiVendor900D, source: plan, note: "writes to SD card; blocklisted" }
   - { code: 0x901D, name: FujiVendor901D, source: plan, note: "writes to SD card; blocklisted" }
+  - { code: 0x9020, name: FujiStartMovie, source: capture, note: "params 0, 0; recording starts (cap-wifi-20261020-app)" }
+  - { code: 0x9021, name: FujiStopMovie, source: capture, note: "param = transaction ID of the 0x9020 that started it" }
+  - { code: 0x9022, name: Fuji9022, source: capture, note: "sent right after InitiateCapture; purpose unknown" }
+  - { code: 0x9026, name: FujiFocusPoint, source: capture, note: "param = focus point in D17C's format; the camera then focuses there (D209 -> 1)" }
+  - { code: 0x9027, name: FujiReleaseFocus, source: capture, note: "no params; D209 -> 0" }
+  - { code: 0x902B, name: FujiRemotePropDescs, source: capture, note: "u32 count, then per entry u32 byte length + a standard DevicePropDesc: the controls remote mode offers" }
+  - { code: 0x902E, name: FujiStep902E, source: capture, note: "param 0 stepped ExposureBiasCompensation down 1/3 EV each call; other params unseen" }
 
 responses:
   - { code: 0x2001, name: OK, source: iso15740 }
@@ -88,6 +99,9 @@ events:
   - { code: 0x400C, name: StorageInfoChanged, source: iso15740 }
   - { code: 0x400D, name: CaptureComplete, source: iso15740 }
   - { code: 0x400E, name: UnreportedStatus, source: iso15740 }
+  - { code: 0xC001, name: FujiEventC001, source: capture, note: "on 55741 after InitiateCapture: params (tid, tid, ?)" }
+  - { code: 0xC004, name: FujiCaptureStarted, source: capture, note: "on 55741: params (tid, tid) of InitiateCapture or FujiStartMovie" }
+  - { code: 0xC005, name: FujiFocusEvent, source: capture, note: "on 55741 after FujiFocusPoint; no params" }
 
 properties:
   - { code: 0x5001, name: BatteryLevel, source: iso15740 }
@@ -122,6 +136,14 @@ properties:
   - { code: 0x501E, name: Artist, source: iso15740 }
   - { code: 0x501F, name: CopyrightInfo, source: iso15740 }
   - { code: 0xD17F, name: FujiResetSetting, source: plan, note: "never write; blocklisted" }
+  - { code: 0xD001, name: FujiFilmSimulation, source: capture, note: "u16 enum 1-11 (cap-wifi-20261020-app)" }
+  - { code: 0xD019, name: FujiD019, source: capture, note: "u16 read-only, 0 or 1" }
+  - { code: 0xD02A, name: FujiISO, source: capture, note: "u32: ISO, | 0x80000000 = Auto with that ceiling, | 0x40000000 = extended (L/H)" }
+  - { code: 0xD17C, name: FujiFocusPointValue, source: capture, note: "u32: low two bytes are the point (range up to 0x10090D07), then constants 0x09, 0x10" }
+  - { code: 0xD209, name: FujiFocusStatus, source: capture, note: "1 while focusing or focus held, 0 after FujiReleaseFocus" }
+  - { code: 0xD229, name: FujiShotsRemaining, source: capture, note: "fell by 1 after a photo (0x561 -> 0x560)" }
+  - { code: 0xD245, name: FujiD245, source: capture, note: "u8 enum 0-3; meaning unknown" }
+  - { code: 0xD246, name: FujiMovieMode, source: capture, note: "u8: 0 = stills, 1 = movie" }
   - { code: 0xD212, name: FujiEventsList, source: libfuji-hint, note: "read over Wi-Fi: u16 count + (u16 prop, u32 value) pairs (cap-wifi-20261017-init)" }
   - { code: 0xD220, name: FujiSelectedImgsMode, source: libfuji-hint }
   - { code: 0xD226, name: FujiCompressSmall, source: libfuji-hint, note: "1 = send resized JPEGs (smartphone size), 2 = original; libfuji sets 1 before a download and 2 after" }

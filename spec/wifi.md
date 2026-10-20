@@ -159,6 +159,17 @@ camera showed a prompt for `DF01`=5 was not recorded.
   `0x10000001` (while `GetStorageIDs` reports `0x00010001`).
 - DeviceInfo lists only ExifJpeg as an image format: RAF files are not offered in
   this mode (to confirm).
+- Listing costs one `GetObjectInfo` per photo, measured at **~116 ms each** (291
+  photos ≈ 34 s), so the desktop app fills its grid progressively.
+- The MTP property ops in DeviceInfo give **no bulk listing** in this mode (`fxctl
+  --wifi proplist-test`, X-T200 firmware 1.16):
+  - `GetObjectPropsSupported` (`0x9801`, JPEG) gets no reply at all (15 s timeout).
+  - `GetObjectPropList` (`0x9805`, handle 1, all props, depth 0) answers in 18 ms
+    with the 4 bytes `ff ff ff ff` and then Response OK, so there's no list. The
+    `fx-session` parser reads those bytes as a container length and loses sync:
+    the next request reuses the transaction ID and every later one gets
+    InvalidTransactionID (`0x2004`), so the other parameter variants went
+    untested. A single property (`0xDC07`, filename) is also untested.
 
 ### Download
 
@@ -200,6 +211,105 @@ total length  zero          frame counter zero                 JPEG (length − 
 libfuji's comment shows `… fe 7f` at the end of the header on other models; on the
 X-T200 bytes 12–17 were always zero.
 
+## Remote mode state (2026-10-18, `fxctl wifi remote-probe`)
+
+After the live view sequence (ClientState 5, RemoteVersion, InitiateOpenCapture):
+
+- **The camera hands control to the client.** Its screen goes blank and its dials
+  and buttons do nothing until the session ends.
+- **DeviceInfo is unchanged**: the same 26 operations and 8 properties as in import
+  mode. InitiateOpenCapture (`0x101C`) works but is not listed; InitiateCapture
+  (`0x100E`) is not listed either.
+- **GetDevicePropDesc answers IncompleteTransfer (`0x2007`)** for every listed
+  property except `D406` (an empty string, rw), and for every code in
+  `0x5001–0x5020` and `0xD001–0xD3FF`. Property descriptions (types, ranges,
+  allowed values) are therefore not available over Wi-Fi.
+- **The `D212` event list carries the remote state**, 24 entries:
+
+| Code | Snapshot 1 (dials: P) | Snapshot 2 (dials: M, f/8, 1/250 s, ISO 800, Daylight) | Notes |
+| --- | --- | --- | --- |
+| `500E` ExposureProgramMode | 2 | 2 | 2 = P (PTP) |
+| `5010` ExposureBiasCompensation | `0x3E8` | `0x3E8` | +1.0 EV (signed thousandths, see below) |
+| `5005` WhiteBalance | 2 | 2 | 2 = Auto (PTP) |
+| `500A` FocusMode | `0x8001` | `0x8001` | vendor range |
+| `500C` FlashMode | 2 | 2 | |
+| `5012` CaptureDelay | 0 | 0 | |
+| `5001` BatteryLevel | 1 | 1 | |
+| `D001` | 1 | 1 | film simulation? |
+| `D018` | 2 | 2 | image quality? |
+| `D028` | 0 | 0 | |
+| `D02A` | `0x80000C80` | `0x80000C80` | ISO? (flag + 3200 = Auto, max 3200?) |
+| `D02B` | `0xFFFFFFFF` | `0xFFFFFFFF` | |
+| `D17C` | `0x10090502` | `0x10090405` | **changed**: focus point? |
+| `D209` | 0 | 0 | AF status? |
+| `D21B` | 0 | 0 | |
+| `D229` / `D22A` | `0x563` / `0x705` | same | |
+| `D241` / `D242` / `D245` / `D246` | `0xB` / 2 / 2 / 0 | same | |
+| `DF26` / `DF27` / `DF41` | 1 / 1 / 0 | same | |
+
+  The camera's own dial settings are **not** reflected: changing the mode dial,
+  aperture, shutter speed, ISO and white balance between the snapshots left these
+  values unchanged. Remote mode appears to run on its own shooting settings, which
+  the client sets. The meanings in the Notes column are guesses until a capture of
+  the official app, or a write and read-back, confirms them.
+- Nothing arrived on the event socket (55741) during a 150 s watch.
+
+## The official app in remote mode (cap-wifi-20261020-app)
+
+Captured with the laptop's AX200 in monitor mode (`tools/wifi_capture.sh`, via a
+separate `mon0` interface, channel 6) while Camera Remote ran remote shooting.
+PCAPdroid on the phone cannot do this: Camera Remote pins its sockets to the camera's
+network, and Android refuses that inside a VPN (`setNetworkForSocket … failed`), so
+the app cannot connect while PCAPdroid captures. About 1.4 % of frames had a bad FCS
+and some segments were missed; `tools/wifi_pcap_decode.py` drops the former and marks
+the gaps. The capture started after the app had connected, so the BLE and init steps
+are not in it.
+
+**Polling.** Camera Remote reads `D212` every 0.2–3 s and `0x902B` (22 times in
+2 min). The event socket 55741 carries events around captures.
+
+**`0x902B` lists the remote controls.** u32 count, then for each entry a u32 byte
+length and a standard DevicePropDesc. This is how the app learns types, writability
+and allowed values; GetDevicePropDesc itself answers IncompleteTransfer. In P mode
+(camera dial) it listed:
+
+| Property | Type | Access | Allowed values | Meaning |
+| --- | --- | --- | --- | --- |
+| `5010` ExposureBiasCompensation | u16 (used signed) | rw | −5000 … +5000 in 31 steps | EV × 1000: −5 to +5 EV in ⅓ steps |
+| `D02A` | u32 | rw | 27 values | ISO; `0x80000000` set = Auto up to that ISO (400–6400); `0x40000000` = extended (L100, H25600, H51200); else 200–12800 |
+| `5005` WhiteBalance | u16 | rw | 2, 4, 6, `0x8001–0x8003`, `0x8006`, `0x800A–0x800C` | 2 = Auto |
+| `D001` | u16 | rw | 1–11 | film simulation |
+| `5012` CaptureDelay | u16 | rw | 0, 2, 4 | self-timer? |
+| `500C` FlashMode | u16 | rw | 2 | |
+| `D17C` | u32 | rw | range 0 … `0x10090D07` | focus point (low two bytes) |
+| `D245` | u8 | rw | 0–3 | unknown |
+| `D246` | u8 | rw | 0, 1 | 0 = stills, 1 = movie |
+| `D019` | u16 | ro | 0, 1 | unknown |
+
+No aperture, shutter speed or program mode: the camera's dial was on P, which the
+app cannot change (`500E` stays 2).
+
+**What each action sent** (times from the start of the capture):
+
+| Action in the app | Commands | Effect in `D212` / events |
+| --- | --- | --- |
+| Exposure compensation down | `0x902E`(0), six times | `5010`: +3.0 → +1.0 EV, ⅓ EV per call |
+| ISO | `SetDevicePropValue D02A` = `0x80000C80`, then `0x80000640` | `D02A` follows |
+| White balance | `SetDevicePropValue 5005` = `0x800A`, `0x8006`, then 2 | `5005` follows |
+| Film simulation | `SetDevicePropValue D001` = 1 (u16) | `D001`: 5 → 1 |
+| Tap the preview | `0x9026`(`0x10090505`); later `0x9027`, then `0x9026`(`0x10090305`) | `D17C` takes the value, `D209` → 1; event `0xC005`; after `0x9027` `D209` → 0 |
+| Take a photo | `InitiateCapture` (`0x100E`, params 0, 0; works although not in DeviceInfo), then `0x9022` | events `0xC004`(tid), `0xC001`(tid, tid, `0xB362`), `CaptureComplete`(tid); `D229` 0x561 → 0x560; `D209` → 0 |
+| Movie mode | `SetDevicePropValue D246` = 1 (u8) | `D246` → 1, `5010` → 0 |
+| Record a video | `0x9020`(0, 0) … `0x9021`(tid of the `0x9020`) | `0xC004`(tid) at the start, `CaptureComplete`(tid) at the end |
+| Gallery | `TerminateOpenCapture`(tid of InitiateOpenCapture), `DF00` = 6, `DF01` = 11, `DF25` | as in "Gallery" above |
+| Back to remote | `DF00` = 6, `DF01` = 5, `DF24` = `0x2000C`, `InitiateOpenCapture`, `D246` = 0 | |
+
+Event parameters carry the transaction ID of the command that caused them (as with
+PTP's CaptureComplete). The focus point's encoding (two coordinates in the low bytes,
+constants `0x09`, `0x10` above them) is a reading of three values, to be confirmed by
+tapping the corners. Whether `0x902E` with another parameter steps upwards is
+unconfirmed.
+
 ## Speed and resized images (2026-10-18)
 
 `fxctl --wifi bench 1` on a 7.05 MB JPEG; link: channel 6, signal −51 dBm, PHY
@@ -236,7 +346,10 @@ with "device not found" until it does.
 - [x] After the ack: OpenSession (tid 1), no OK prompt, GetDeviceInfo, CloseSession
 - [x] Object listing and download over Wi-Fi (function `03`)
 - [x] Live view (function `04`): 640×480 JPEG at ~30 fps on 55742
-- [ ] Remote shooting over Wi-Fi: shutter, exposure properties, what flows on 55741
+- [x] Remote shooting over Wi-Fi: shutter, exposure properties, what flows on 55741
+  (cap-wifi-20261020-app, in P mode)
+- [ ] Remote controls in A, S and M modes (aperture, shutter speed in `0x902B`?)
+- [ ] `0x902E` upward step; focus point corners; `D245`, `D019`, `0x9022`
 - [x] Download speed: link-limited at ~4.5–5 MB/s with ≥4 MiB requests
 - [x] Camera-side resize over Wi-Fi: 0xD226 = 1 → 2048×1152
 - [ ] Are RAF files visible over Wi-Fi?

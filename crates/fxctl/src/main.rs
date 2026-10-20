@@ -73,6 +73,9 @@ enum Command {
         #[arg(long, default_value = "captures/wifi/resize")]
         out: PathBuf,
     },
+    /// Experiment: list the card with MTP GetObjectPropList (0x9805), one request for
+    /// every object, and compare with GetObjectInfo per object (read-only).
+    ProplistTest,
     /// Show ObjectInfo for object handles (read-only).
     Objinfo { handles: Vec<u32> },
     /// Read raw property values by code, e.g. `getprop 0xD212 0xDF00` (read-only).
@@ -270,6 +273,13 @@ async fn main() -> Result<()> {
                 }
                 Err(e) => println!("0xD226 = 1 refused: {e}"),
             }
+            s.close().await.ok();
+            Ok(())
+        }
+        Command::ProplistTest => {
+            let mut s = connect(&cli, policy).await?;
+            s.prepare_files().await?;
+            proplist_test(&mut s).await;
             s.close().await.ok();
             Ok(())
         }
@@ -626,36 +636,39 @@ async fn info(s: &mut PtpSession<AnyTransport>) -> Result<()> {
 async fn props(s: &mut PtpSession<AnyTransport>) -> Result<()> {
     let codes_list = s.device_info().unwrap().device_properties_supported.clone();
     for code in codes_list {
-        let name = codes::label(codes::properties::name(code), code);
-        match s.prop_desc(code).await {
-            Ok(d) => {
-                let form = match &d.form {
-                    PropForm::None => String::new(),
-                    PropForm::Range { min, max, step } => {
-                        format!("  range {min}..{max} step {step}")
-                    }
-                    PropForm::Enum(v) => {
-                        format!(
-                            "  enum [{}]",
-                            v.iter()
-                                .map(|x| x.to_string())
-                                .collect::<Vec<_>>()
-                                .join(", ")
-                        )
-                    }
-                };
-                println!(
-                    "0x{code:04X} {name:<28} {} type 0x{:04X} = {}{form}",
-                    if d.writable { "rw" } else { "ro" },
-                    d.datatype,
-                    d.current
-                );
-            }
-            Err(e) => println!("0x{code:04X} {name:<28} error: {e}"),
-        }
+        println!("{}", prop_line(code, s.prop_desc(code).await));
     }
     s.close().await?;
     Ok(())
+}
+
+/// One property as `0xCODE name rw type = value  enum [...]`, or its error.
+pub(crate) fn prop_line(
+    code: u16,
+    desc: Result<fx_proto::dataset::DevicePropDesc, fx_session::SessionError>,
+) -> String {
+    let name = codes::label(codes::properties::name(code), code);
+    let d = match desc {
+        Ok(d) => d,
+        Err(e) => return format!("0x{code:04X} {name:<28} error: {e}"),
+    };
+    let form = match &d.form {
+        PropForm::None => String::new(),
+        PropForm::Range { min, max, step } => format!("  range {min}..{max} step {step}"),
+        PropForm::Enum(v) => format!(
+            "  enum [{}]",
+            v.iter()
+                .map(|x| x.to_string())
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+    };
+    format!(
+        "0x{code:04X} {name:<28} {} type 0x{:04X} = {}{form}",
+        if d.writable { "rw" } else { "ro" },
+        d.datatype,
+        d.current
+    )
 }
 
 async fn bench(
@@ -1177,4 +1190,65 @@ fn write_json(path: &Path, value: &impl serde::Serialize) -> Result<()> {
     }
     std::fs::write(path, serde_json::to_string_pretty(value)?)
         .with_context(|| format!("writing {}", path.display()))
+}
+
+async fn proplist_test<T: PtpTransport>(s: &mut PtpSession<T>) {
+    use codes::operations as op;
+    let t = std::time::Instant::now();
+    for h in 1..=10 {
+        if let Err(e) = s.object_info(h).await {
+            println!("GetObjectInfo {h}: {e}");
+        }
+    }
+    println!(
+        "GetObjectInfo x10: {:.0} ms each",
+        t.elapsed().as_secs_f64() * 100.0
+    );
+    let all = 0xFFFF_FFFF;
+    let tries: [(&str, [u32; 5]); 4] = [
+        ("all objects, filename only", [all, 0, 0xDC07, 0, 0]),
+        ("all objects, all props, depth 0", [all, 0, all, 0, 0]),
+        ("all objects, all props, depth all", [all, 0, all, 0, all]),
+        ("root, all props, depth all", [0, 0, all, 0, all]),
+    ];
+    for (what, params) in tries {
+        let t = std::time::Instant::now();
+        let r = s.get_data(op::GET_OBJECT_PROP_LIST, &params).await;
+        let ms = t.elapsed().as_secs_f64() * 1000.0;
+        match r {
+            Ok(b) => match fx_proto::dataset::decode_object_prop_list(&b) {
+                Ok(items) => {
+                    let mut handles: Vec<u32> = items.iter().map(|(h, ..)| *h).collect();
+                    handles.dedup();
+                    println!(
+                        "{what}: {} bytes, {} elements, {} objects in {ms:.0} ms",
+                        b.len(),
+                        items.len(),
+                        handles.len()
+                    );
+                    for (h, p, v) in items.iter().take(16) {
+                        println!("    {h:>5} {p:04X} {v}");
+                    }
+                }
+                Err(e) => println!("{what}: {} bytes in {ms:.0} ms, undecodable: {e}", b.len()),
+            },
+            Err(e) => println!("{what}: {e} ({ms:.0} ms)"),
+        }
+    }
+    match s
+        .get_data(
+            op::GET_OBJECT_PROPS_SUPPORTED,
+            &[codes::object_formats::EXIF_JPEG as u32],
+        )
+        .await
+    {
+        Ok(b) => {
+            let props = fx_proto::codec::Reader::new(&b)
+                .u16_array()
+                .unwrap_or_default();
+            let props: Vec<String> = props.iter().map(|p| format!("{p:04X}")).collect();
+            println!("GetObjectPropsSupported(JPEG): {}", props.join(" "));
+        }
+        Err(e) => println!("GetObjectPropsSupported(JPEG): {e}"),
+    }
 }

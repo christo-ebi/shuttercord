@@ -56,6 +56,24 @@ pub enum WifiCommand {
         #[arg(long, default_value = "captures/wifi")]
         out: PathBuf,
     },
+    /// Enter remote mode (as live view does) and record what the camera offers for
+    /// remote shooting: DeviceInfo, every property's description, the event list.
+    /// Then watch for `--watch` seconds, printing every change while you turn one dial
+    /// at a time on the camera. Read-only: no camera setting is written.
+    RemoteProbe {
+        /// Seconds to watch for changes made on the camera.
+        #[arg(long, default_value_t = 90)]
+        watch: u64,
+        /// Also try GetDevicePropDesc on 0x5001–0x5020 and 0xD001–0xD3FF (~2 min).
+        #[arg(long)]
+        scan: bool,
+        /// Where the transcript goes.
+        #[arg(long, default_value = "captures/wifi/remote")]
+        out: PathBuf,
+        /// Wi-Fi interface (default: the first Wi-Fi device).
+        #[arg(long)]
+        interface: Option<String>,
+    },
     /// Start live view over Wi-Fi, receive frames, save a few JPEGs and report the rate.
     Live {
         /// How many frames to receive.
@@ -77,6 +95,12 @@ pub async fn run(cmd: &WifiCommand) -> Result<()> {
             out,
             interface,
         } => live(*frames, out, interface.as_deref()).await,
+        WifiCommand::RemoteProbe {
+            watch,
+            scan,
+            out,
+            interface,
+        } => remote_probe(*watch, *scan, out, interface.as_deref()).await,
         WifiCommand::Probe {
             function,
             no_ble,
@@ -389,6 +413,141 @@ fn random_guid() -> [u8; 16] {
         }
     }
     g
+}
+
+async fn remote_probe(watch: u64, scan: bool, out: &Path, interface: Option<&str>) -> Result<()> {
+    use fx_proto::{codes, dataset::DeviceInfo};
+    use fx_transport::ptpip::{CAMERA_IP, EventStream, LiveViewStream};
+
+    let mut log = Log {
+        start: Instant::now(),
+        text: String::new(),
+    };
+    let (mut s, guard) = fx_linux::camera::connect_wifi(
+        interface,
+        fx_proto::policy::Policy::default(),
+        fx_proto::ble_payload::WifiFunction::LiveView,
+        &mut |m| eprintln!("{m}"),
+    )
+    .await?;
+    let iface = guard.interface().to_string();
+    let info_line = |i: &DeviceInfo| {
+        let list = |v: &[u16]| {
+            v.iter()
+                .map(|c| format!("{c:04X}"))
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
+        format!(
+            "operations [{}]\n          events [{}]\n          properties [{}]",
+            list(&i.operations_supported),
+            list(&i.events_supported),
+            list(&i.device_properties_supported)
+        )
+    };
+    if let Some(i) = s.device_info() {
+        log.line(format!("DeviceInfo before remote mode: {}", info_line(i)));
+    }
+    s.fuji_wifi_enter_remote()
+        .await
+        .context("entering remote mode")?;
+    let tid = s
+        .initiate_open_capture()
+        .await
+        .context("InitiateOpenCapture")?;
+    log.line("remote mode: InitiateOpenCapture OK");
+
+    let result = async {
+        let info = DeviceInfo::decode(&s.get_data(codes::operations::GET_DEVICE_INFO, &[]).await?)?;
+        log.line(format!("DeviceInfo in remote mode: {}", info_line(&info)));
+        let mut props = info.device_properties_supported.clone();
+        if scan {
+            let listed = props.clone();
+            props.extend(
+                (0x5001..=0x5020)
+                    .chain(0xD001..=0xD3FF)
+                    .filter(|c| !listed.contains(c)),
+            );
+        }
+        log.line("--- property descriptions (GetDevicePropDesc) ---");
+        for code in props {
+            let d = s.prop_desc(code).await;
+            // While scanning, only codes that answer are worth a line.
+            if d.is_ok() || info.device_properties_supported.contains(&code) {
+                log.line(crate::prop_line(code, d));
+            }
+        }
+        let mut events = s.fuji_events().await?;
+        log.line(format!("event list (D212): {}", fmt_events(&events)));
+
+        // Live view must be drained or the camera stalls; events may arrive on 55741.
+        s.fuji_events().await?;
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let mut ev_sock = EventStream::connect(CAMERA_IP, Some(&iface))
+            .await
+            .context("event socket 55741")?;
+        let mut lv = LiveViewStream::connect(CAMERA_IP, Some(&iface))
+            .await
+            .context("live view socket 55742")?;
+        log.line(format!(
+            "--- watching {watch} s: change ONE setting at a time on the camera ---"
+        ));
+        let end = Instant::now() + Duration::from_secs(watch);
+        let mut next_poll = Instant::now();
+        while Instant::now() < end {
+            lv.next_frame(Duration::from_secs(5)).await?;
+            let raw = ev_sock.read_available(Duration::from_millis(1)).await?;
+            if !raw.is_empty() {
+                log.line(format!("event socket [{}]: {}", raw.len(), hex(&raw)));
+            }
+            if Instant::now() >= next_poll {
+                next_poll = Instant::now() + Duration::from_millis(500);
+                let now = s.fuji_events().await?;
+                let changed: Vec<(u16, u32)> = now
+                    .iter()
+                    .filter(|e| !events.contains(e))
+                    .copied()
+                    .collect();
+                if !changed.is_empty() {
+                    log.line(format!("changed: {}", fmt_events(&changed)));
+                }
+                events = now;
+            }
+        }
+        anyhow::Ok(())
+    }
+    .await;
+    if let Err(e) = &result {
+        log.line(format!("stopped: {e:#}"));
+    }
+    s.terminate_open_capture(tid).await.ok();
+    s.close().await.ok();
+    if let Some(m) = guard.restore().await {
+        eprintln!("{m}");
+    }
+    std::fs::create_dir_all(out)?;
+    let path = out.join(format!(
+        "remote-probe-{}.txt",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0)
+    ));
+    std::fs::write(&path, &log.text)?;
+    println!("transcript: {}", path.display());
+    result
+}
+
+/// `D212` pairs as `CODE=value` with the property name when known.
+fn fmt_events(ev: &[(u16, u32)]) -> String {
+    use fx_proto::codes;
+    ev.iter()
+        .map(|(p, v)| match codes::properties::name(*p) {
+            Some(n) => format!("{p:04X}({n})={v:#X}"),
+            None => format!("{p:04X}={v:#X}"),
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 #[cfg(test)]

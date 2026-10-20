@@ -83,6 +83,7 @@ impl PtpIpTransport {
 
 impl PtpTransport for PtpIpTransport {
     async fn send(&mut self, data: &[u8]) -> Result<(), TransportError> {
+        tracing::trace!(len = data.len(), "send {}", hex_head(data));
         tokio::time::timeout(self.timeout, self.stream.write_all(data))
             .await
             .map_err(|_| TransportError::Timeout)??;
@@ -98,6 +99,7 @@ impl PtpTransport for PtpIpTransport {
             return Err(TransportError::Disconnected);
         }
         buf.truncate(n);
+        tracing::trace!(len = n, "recv {}", hex_head(&buf));
         Ok(buf)
     }
 
@@ -179,6 +181,13 @@ impl EventStream {
             Ok(Err(e)) => Err(e.into()),
         }
     }
+}
+
+/// The first 64 bytes as hex, for trace logs.
+fn hex_head(b: &[u8]) -> String {
+    let head: Vec<String> = b.iter().take(64).map(|x| format!("{x:02x}")).collect();
+    let more = if b.len() > 64 { " …" } else { "" };
+    format!("{}{more}", head.join(" "))
 }
 
 #[cfg(test)]

@@ -8,6 +8,7 @@ Read these in order if you're new to the project:
 | [architecture.md](architecture.md) | How the code is layered, the transport seam, transaction and import flows, the desktop runtime model, and where future phases plug in |
 | [modules.md](modules.md) | A crate-by-crate, file-by-file tour with key types and gotchas |
 | [development.md](development.md) | Building, working with or without a camera, adding protocol facts, operations and transports, and conventions |
+| [remote-control-plan.md](remote-control-plan.md) | Proposal for focus, shutter and exposure controls in live view: what the camera exposes, how to identify the rest, safety and phases |
 
 Background and roadmap: [../xt200-companion-plan.md](../xt200-companion-plan.md).
 
