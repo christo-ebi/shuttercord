@@ -496,6 +496,50 @@ impl<T: PtpTransport> PtpSession<T> {
             .map(|_| ())
     }
 
+    /// The controls remote mode offers (Fuji 0x902B): one DevicePropDesc each, with
+    /// the values allowed in the camera's current mode. GetDevicePropDesc itself
+    /// refuses over Wi-Fi (spec/wifi.md).
+    pub async fn fuji_remote_props(&mut self) -> Result<Vec<DevicePropDesc>, SessionError> {
+        let raw = self.get_data(op::FUJI_REMOTE_PROP_DESCS, &[]).await?;
+        Ok(fx_proto::dataset::decode_fuji_prop_desc_list(&raw)?)
+    }
+
+    /// Focus at a point (Fuji 0x9026). The camera reports `FujiFocusStatus` (0xD209)
+    /// = 1 while focusing or holding focus, and event 0xC005.
+    pub async fn fuji_focus_at(
+        &mut self,
+        point: fx_proto::fuji_remote::FocusPoint,
+    ) -> Result<(), SessionError> {
+        self.transaction(op::FUJI_FOCUS_POINT, &[point.raw()], None, &mut |_, _| {})
+            .await
+            .map(|_| ())
+    }
+
+    /// Let go of the focus (Fuji 0x9027); 0xD209 returns to 0.
+    pub async fn fuji_release_focus(&mut self) -> Result<(), SessionError> {
+        self.transaction(op::FUJI_RELEASE_FOCUS, &[], None, &mut |_, _| {})
+            .await
+            .map(|_| ())
+    }
+
+    /// InitiateCapture(0, 0) in remote mode: takes a photo onto the card. Works
+    /// over Wi-Fi although DeviceInfo does not list it. Returns the transaction ID,
+    /// which the capture events on port 55741 carry (0xC004, 0xC001, CaptureComplete).
+    pub async fn fuji_initiate_capture(&mut self) -> Result<u32, SessionError> {
+        let tid = self.next_tid;
+        self.transaction(op::INITIATE_CAPTURE, &[0, 0], None, &mut |_, _| {})
+            .await?;
+        Ok(tid)
+    }
+
+    /// Fuji 0x9022, which the official app sends once the camera reports the
+    /// exposure (event 0xC001); CaptureComplete follows. Its exact purpose is unknown.
+    pub async fn fuji_capture_continue(&mut self) -> Result<(), SessionError> {
+        self.transaction(op::FUJI9022, &[], None, &mut |_, _| {})
+            .await
+            .map(|_| ())
+    }
+
     /// Files as handles 1..=count (how the camera numbers objects over Wi-Fi).
     pub async fn list_files_by_index(
         &mut self,

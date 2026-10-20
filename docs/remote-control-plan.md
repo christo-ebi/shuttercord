@@ -1,7 +1,8 @@
 # Remote control plan: focus, shutter and exposure
 
-Status: proposal, updated 2026-10-20 after capturing the official app
-(cap-wifi-20261020-app). The evidence is in [spec/wifi.md](../spec/wifi.md), in
+Status: phases 1 and 2 done and tested on the camera (2026-10-20): readout, tap
+to focus, and taking a photo over Wi-Fi. Phases 3–5 are proposals. Based on a
+capture of the official app (cap-wifi-20261020-app). The evidence is in [spec/wifi.md](../spec/wifi.md), in
 "Remote mode state" and "The official app in remote mode".
 
 ## Goal
@@ -33,9 +34,9 @@ the result appearing in the app right after.
 
 | Feature | Commands (observed) | Confidence |
 | --- | --- | --- |
-| Take a photo | `InitiateCapture` (0, 0), then `0x9022`; wait for `CaptureComplete` | High |
+| Take a photo | `InitiateCapture` (0, 0), then `0x9022`; wait for `CaptureComplete` | **Working**: complete within 1 s |
 | Show the new photo | After `CaptureComplete`: object count rises; fetch handle 1 resized (`D226` = 1) | High (same path as the viewer) |
-| Tap to focus | `0x9026`(point) → camera focuses, `D209` = 1, event `0xC005`; `0x9027` releases | High for the call; point encoding needs corner taps |
+| Tap to focus | `0x9026`(point) → camera focuses, `D209` = 1, event `0xC005`; `0x9027` releases | **Working** (corners confirmed) |
 | Exposure compensation | `5010` = EV × 1000 (−5 … +5, ⅓ steps). The app used `0x902E`(0) per step down; a direct write is untested | Medium |
 | ISO | `SetDevicePropValue D02A` (Auto ceilings, L/H, 200–12800) | High |
 | White balance | `SetDevicePropValue 5005` (10 values) | High; labels for the vendor values needed |

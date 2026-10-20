@@ -17,6 +17,8 @@ pub enum Blocked {
     NeedsScratchCard(u16),
     #[error("unknown vendor operation 0x{0:04X} with a data-out phase")]
     UnknownVendorWrite(u16),
+    #[error("vendor operation 0x{0:04X} is not on the list of identified ones")]
+    UnknownVendorOp(u16),
     #[error("operation 0x{0:04X} is not allowed from this tool")]
     Forbidden(u16),
     #[error("BLE write to {0} is not allowed: {1}")]
@@ -85,6 +87,23 @@ pub fn check_ble_write(characteristic: u128, data: &[u8]) -> Result<(), Blocked>
     }
 }
 
+/// Vendor operations seen from the official app and understood well enough to send
+/// (spec/wifi.md): remote-mode focus, capture, movie and the control list, plus
+/// MTP's object-property reads. Anything else from 0x9000 up is refused, e.g.
+/// 0x902E, whose parameter is not understood yet.
+const KNOWN_VENDOR_OPS: &[u16] = &[
+    op::FUJI_START_MOVIE,
+    op::FUJI_STOP_MOVIE,
+    op::FUJI9022,
+    op::FUJI_FOCUS_POINT,
+    op::FUJI_RELEASE_FOCUS,
+    op::FUJI_REMOTE_PROP_DESCS,
+    op::GET_OBJECT_PROPS_SUPPORTED,
+    op::GET_OBJECT_PROP_DESC,
+    op::GET_OBJECT_PROP_VALUE,
+    op::GET_OBJECT_PROP_LIST,
+];
+
 impl Policy {
     /// Check an operation before it is sent. `first_param` is the first command
     /// parameter (the property code for SetDevicePropValue); `data_out` is the
@@ -127,6 +146,15 @@ impl Policy {
             {
                 Err(Blocked::UnknownVendorWrite(c))
             }
+            c if c >= 0x9000
+                && !KNOWN_VENDOR_OPS.contains(&c)
+                && !matches!(
+                    c,
+                    op::FUJI_VENDOR900_C | op::FUJI_VENDOR900_D | op::FUJI_VENDOR901_D
+                ) =>
+            {
+                Err(Blocked::UnknownVendorOp(c))
+            }
             _ => Ok(()),
         }
     }
@@ -135,6 +163,32 @@ impl Policy {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn vendor_ops_must_be_identified() {
+        let p = Policy::default();
+        for code in [
+            op::FUJI_FOCUS_POINT,
+            op::FUJI_RELEASE_FOCUS,
+            op::FUJI_REMOTE_PROP_DESCS,
+        ] {
+            assert_eq!(p.check(code, Some(0x1009_0505), None), Ok(()));
+        }
+        assert_eq!(p.check(op::INITIATE_CAPTURE, Some(0), None), Ok(()));
+        assert_eq!(
+            p.check(op::FUJI_STEP902_E, Some(0), None),
+            Err(Blocked::UnknownVendorOp(op::FUJI_STEP902_E))
+        );
+        assert_eq!(
+            p.check(0x9040, None, None),
+            Err(Blocked::UnknownVendorOp(0x9040))
+        );
+        // The SD-card writes keep their own, stricter rule.
+        assert_eq!(
+            p.check(op::FUJI_VENDOR900_C, None, None),
+            Err(Blocked::NeedsScratchCard(op::FUJI_VENDOR900_C))
+        );
+    }
 
     #[test]
     fn prop_write_allowlist() {
@@ -223,7 +277,8 @@ mod tests {
         );
         assert!(scratch.check(op::FORMAT_STORE, None, None).is_err());
         assert!(scratch.check(0x9123, None, Some(&[0])).is_err());
-        assert!(safe.check(0x9123, None, None).is_ok());
+        // Unidentified vendor operations are refused even without a data phase.
+        assert!(safe.check(0x9123, None, None).is_err());
         assert!(safe.check(op::FUJI_VENDOR900_C, None, Some(&[0])).is_err());
         assert!(
             scratch

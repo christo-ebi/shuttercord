@@ -63,6 +63,10 @@ XT200_SIM_WIFI=24 XT200_SIM_LATENCY_MS=100 cargo run -p fx-desktop -- --sim
 
 Set `XDG_CACHE_HOME` to a scratch folder to start without saved thumbnails or listings.
 
+`XT200_REMOTE_DEMO=1` opens the Live view tab with the remote controls over a still,
+letterboxed frame and sample camera values, for checking their layout. No camera is
+contacted and the buttons do nothing.
+
 ---
 
 ## Working with the real camera

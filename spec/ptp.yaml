@@ -139,7 +139,7 @@ properties:
   - { code: 0xD001, name: FujiFilmSimulation, source: capture, note: "u16 enum 1-11 (cap-wifi-20261020-app)" }
   - { code: 0xD019, name: FujiD019, source: capture, note: "u16 read-only, 0 or 1" }
   - { code: 0xD02A, name: FujiISO, source: capture, note: "u32: ISO, | 0x80000000 = Auto with that ceiling, | 0x40000000 = extended (L/H)" }
-  - { code: 0xD17C, name: FujiFocusPointValue, source: capture, note: "u32: low two bytes are the point (range up to 0x10090D07), then constants 0x09, 0x10" }
+  - { code: 0xD17C, name: FujiFocusPointValue, source: capture, note: "u32: byte 1 = column 0-13, byte 0 = row 0-7 over the visible picture; upper half 0x1009 kept (confirmed)" }
   - { code: 0xD209, name: FujiFocusStatus, source: capture, note: "1 while focusing or focus held, 0 after FujiReleaseFocus" }
   - { code: 0xD229, name: FujiShotsRemaining, source: capture, note: "fell by 1 after a photo (0x561 -> 0x560)" }
   - { code: 0xD245, name: FujiD245, source: capture, note: "u8 enum 0-3; meaning unknown" }

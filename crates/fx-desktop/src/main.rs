@@ -7,6 +7,7 @@
 mod bluetooth;
 mod card;
 mod listing_cache;
+mod remote;
 mod viewer;
 mod webcam;
 
@@ -55,19 +56,23 @@ impl App {
     fn boot() -> (Self, Task<Message>) {
         let args: Vec<String> = std::env::args().collect();
         let sim = args.iter().any(|a| a == "--sim");
-        let tab = if args.iter().any(|a| a == "--webcam" || a == "--live") {
+        let remote_demo = std::env::var_os("XT200_REMOTE_DEMO").is_some();
+        let tab = if remote_demo || args.iter().any(|a| a == "--webcam" || a == "--live") {
             Tab::Webcam
         } else if args.iter().any(|a| a == "--bluetooth") {
             Tab::Bluetooth
         } else {
             Tab::Card
         };
-        let app = Self {
+        let mut app = Self {
             tab,
             card: card::CardPage::new(sim),
             bluetooth: bluetooth::BluetoothPage::default(),
             webcam: webcam::WebcamPage::default(),
         };
+        if remote_demo {
+            app.webcam.remote_demo();
+        }
         let mut tasks = vec![
             Task::done(Message::Card(if sim {
                 card::Msg::Connect

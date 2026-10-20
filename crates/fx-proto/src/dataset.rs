@@ -427,6 +427,27 @@ pub fn decode_fuji_events(b: &[u8]) -> Vec<(u16, u32)> {
         .collect()
 }
 
+/// Fujifilm's list of remote controls (operation 0x902B): u32 count, then for each
+/// entry a u32 byte length (including itself) and a standard DevicePropDesc.
+/// Observed from the official app (spec/wifi.md, cap-wifi-20261020-app).
+pub fn decode_fuji_prop_desc_list(b: &[u8]) -> Result<Vec<DevicePropDesc>, DecodeError> {
+    let mut r = Reader::new(b);
+    let n = r.u32()? as usize;
+    let mut out = Vec::with_capacity(n.min(64));
+    for _ in 0..n {
+        let at = r.position();
+        let len = r.u32()? as usize;
+        if len < 4 + 8 {
+            return Err(DecodeError::Invalid {
+                what: "0x902B entry length",
+                detail: format!("{len} at offset {at}"),
+            });
+        }
+        out.push(DevicePropDesc::decode(r.bytes(len - 4)?)?);
+    }
+    Ok(out)
+}
+
 /// MTP ObjectPropList (GetObjectPropList, 0x9805): u32 count, then (u32 handle,
 /// u16 property, u16 data type, value) elements. One request can describe every
 /// object on the card, where GetObjectInfo needs one request per object.
@@ -471,6 +492,40 @@ pub fn parse_ptp_datetime(s: &str) -> Option<(u16, u8, u8, u8, u8, u8)> {
 mod tests {
     use super::*;
     use crate::codes::{object_formats, operations, properties};
+
+    #[test]
+    fn fuji_prop_desc_list() {
+        let descs = [
+            DevicePropDesc {
+                code: properties::EXPOSURE_BIAS_COMPENSATION,
+                datatype: datatype::UINT16,
+                writable: true,
+                default: PropValue::UInt(0),
+                current: PropValue::UInt(1000),
+                form: PropForm::Enum(vec![PropValue::UInt(0), PropValue::UInt(1000)]),
+            },
+            DevicePropDesc {
+                code: properties::FUJI_MOVIE_MODE,
+                datatype: datatype::UINT8,
+                writable: true,
+                default: PropValue::UInt(0),
+                current: PropValue::UInt(0),
+                form: PropForm::Range {
+                    min: PropValue::UInt(0),
+                    max: PropValue::UInt(1),
+                    step: PropValue::UInt(1),
+                },
+            },
+        ];
+        let mut w = Writer::new();
+        w.u32(descs.len() as u32);
+        for d in &descs {
+            let b = d.encode();
+            w.u32(4 + b.len() as u32).bytes(&b);
+        }
+        assert_eq!(decode_fuji_prop_desc_list(&w.finish()).unwrap(), descs);
+        assert!(decode_fuji_prop_desc_list(&[1, 0, 0, 0, 2, 0, 0, 0]).is_err());
+    }
 
     #[test]
     fn object_prop_list() {

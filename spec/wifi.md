@@ -305,10 +305,11 @@ app cannot change (`500E` stays 2).
 | Back to remote | `DF00` = 6, `DF01` = 5, `DF24` = `0x2000C`, `InitiateOpenCapture`, `D246` = 0 | |
 
 Event parameters carry the transaction ID of the command that caused them (as with
-PTP's CaptureComplete). The focus point's encoding (two coordinates in the low bytes,
-constants `0x09`, `0x10` above them) is a reading of three values, to be confirmed by
-tapping the corners. Whether `0x902E` with another parameter steps upwards is
-unconfirmed.
+PTP's CaptureComplete). **Focus point:** byte 1 is the column (0–13) and byte 0 the
+row (0–7) of a grid over the visible picture (the 16:9 area inside the letterboxed
+640×480 live view); the upper half (`0x1009`) is sent back unchanged. Confirmed from
+this app by tapping the four corners (2026-10-20). Whether `0x902E` with another
+parameter steps upwards is unconfirmed.
 
 ## Speed and resized images (2026-10-18)
 

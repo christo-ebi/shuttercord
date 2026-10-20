@@ -142,6 +142,30 @@ impl Container {
     }
 }
 
+/// Takes the first complete small container (an event, say) off the front of a
+/// byte stream. `None` until a whole one has arrived; a malformed one is an error
+/// and its bytes are dropped.
+pub fn take_container(buf: &mut Vec<u8>) -> Option<Result<Container, DecodeError>> {
+    if buf.len() < HEADER_LEN {
+        return None;
+    }
+    let len = u32::from_le_bytes(buf[..4].try_into().unwrap()) as usize;
+    if !(HEADER_LEN..=HEADER_LEN + 20).contains(&len) {
+        let detail = format!("{len} bytes");
+        buf.clear();
+        return Some(Err(DecodeError::Invalid {
+            what: "small container length",
+            detail,
+        }));
+    }
+    if buf.len() < len {
+        return None;
+    }
+    let c = Container::decode(&buf[..len]);
+    buf.drain(..len);
+    Some(c)
+}
+
 /// Header for an outgoing data phase carrying `payload_len` bytes.
 pub fn data_header(code: u16, transaction_id: u32, payload_len: usize) -> [u8; HEADER_LEN] {
     let length = (HEADER_LEN + payload_len)
@@ -160,6 +184,28 @@ pub fn data_header(code: u16, transaction_id: u32, payload_len: usize) -> [u8; H
 mod tests {
     use super::*;
     use crate::codes::operations;
+
+    #[test]
+    fn events_from_a_stream() {
+        let ev = |code, tid, p: &[u32]| Container {
+            kind: ContainerKind::Event,
+            code,
+            transaction_id: tid,
+            params: p.to_vec(),
+        };
+        let a = ev(0xC004, 1, &[0x1B1, 0x1B1, 0, 0]);
+        let b = ev(0x400D, 1, &[0x1B1]);
+        let mut buf = [a.encode(), b.encode()].concat();
+        let tail = buf.split_off(buf.len() - 3);
+        assert_eq!(take_container(&mut buf), Some(Ok(a)));
+        assert_eq!(take_container(&mut buf), None); // second one not complete yet
+        buf.extend(tail);
+        assert_eq!(take_container(&mut buf), Some(Ok(b)));
+        assert!(buf.is_empty());
+        let mut junk = vec![0xFF; 16];
+        assert!(matches!(take_container(&mut junk), Some(Err(_))));
+        assert!(junk.is_empty());
+    }
 
     #[test]
     fn open_session_bytes() {

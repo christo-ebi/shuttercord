@@ -5,11 +5,20 @@
 use std::{path::PathBuf, time::Duration, time::Instant};
 
 use anyhow::Context;
-use fx_transport::ptpip::{CAMERA_IP, EventStream, LiveViewStream};
+use fx_session::PtpSession;
+use fx_transport::{
+    PtpTransport,
+    ptpip::{CAMERA_IP, EventStream, LiveViewStream},
+};
 use iced::futures::{SinkExt, Stream};
-use iced::widget::{button, column, container, image, pick_list, row, space, text};
-use iced::{ContentFit, Element, Length::Fill, Subscription, Task};
+use iced::widget::{
+    button, column, container, image, mouse_area, pick_list, pin, responsive, row, space, stack,
+    text,
+};
+use iced::{Color, ContentFit, Element, Length::Fill, Subscription, Task, Theme, keyboard, mouse};
 use tokio::sync::{mpsc, oneshot};
+
+use crate::remote::{self, Remote};
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum DeviceChoice {
@@ -45,8 +54,13 @@ impl std::fmt::Display for DeviceChoice {
 #[derive(Debug, Clone)]
 pub enum StreamEvent {
     Status(String),
-    Started(String),
+    /// Format line and frame size.
+    Started(String, (u32, u32)),
     Frame(image::Handle),
+    /// Where the picture sits inside the frame: top and bottom as fractions of its
+    /// height (the camera letterboxes; see [`remote::picture_rows`]).
+    Area(f32, f32),
+    Remote(remote::Update),
     Error(String),
 }
 
@@ -58,6 +72,12 @@ pub enum Msg {
     Start,
     Stop,
     Event(StreamEvent),
+    /// Take a photo (remote shooting over Wi-Fi).
+    Shoot,
+    /// The pointer over the picture, as fractions of its width and height.
+    Cursor(Option<(f32, f32)>),
+    /// Click on the picture: focus there.
+    Tap,
 }
 
 #[derive(Default)]
@@ -74,6 +94,12 @@ pub struct WebcamPage {
     fps: f32,
     window: (u32, Option<Instant>),
     error: Option<String>,
+    /// Frame size, and the picture's rows within it (top, bottom fractions).
+    size: (u32, u32),
+    area: (f32, f32),
+    remote: Remote,
+    /// `XT200_REMOTE_DEMO`: showing the remote controls without a camera.
+    demo: bool,
 }
 
 impl WebcamPage {
@@ -100,6 +126,10 @@ impl WebcamPage {
                 },
                 Msg::Listed,
             ),
+            Msg::Listed(devices) if self.demo => {
+                self.devices = devices;
+                Task::none()
+            }
             Msg::Listed(devices) => {
                 let still_there = self.selected.as_ref().is_some_and(|s| devices.contains(s));
                 // Wi-Fi takes over the network, so it is only ever picked by hand.
@@ -139,18 +169,42 @@ impl WebcamPage {
                 self.status.clear();
                 self.format.clear();
                 self.window = (0, None);
+                self.area = (0.0, 1.0);
+                self.remote = Remote::default();
                 Task::none()
             }
             Msg::Stop => {
                 self.streaming = false;
+                self.remote = Remote::default();
+                Task::none()
+            }
+            Msg::Shoot => {
+                self.remote.shoot();
+                Task::none()
+            }
+            Msg::Cursor(c) => {
+                self.remote.cursor = c;
+                Task::none()
+            }
+            Msg::Tap => {
+                self.remote.focus_at_cursor();
+                Task::none()
+            }
+            Msg::Event(StreamEvent::Area(top, bottom)) => {
+                self.area = (top, bottom);
+                Task::none()
+            }
+            Msg::Event(StreamEvent::Remote(u)) => {
+                self.remote.apply(u, self.frame.as_ref());
                 Task::none()
             }
             Msg::Event(StreamEvent::Status(s)) => {
                 self.status = s;
                 Task::none()
             }
-            Msg::Event(StreamEvent::Started(fmt)) => {
+            Msg::Event(StreamEvent::Started(fmt, size)) => {
                 self.format = fmt;
+                self.size = size;
                 Task::none()
             }
             Msg::Event(StreamEvent::Frame(h)) => {
@@ -174,12 +228,67 @@ impl WebcamPage {
         }
     }
 
+    /// Dev aid for checking the remote controls' layout without a camera
+    /// (`XT200_REMOTE_DEMO=1`): a letterboxed still frame and sample camera values.
+    /// No worker runs and no command reaches a camera.
+    pub fn remote_demo(&mut self) {
+        let mut img = ::image::RgbaImage::from_pixel(640, 480, ::image::Rgba([0, 0, 0, 255]));
+        for y in 60..420 {
+            for x in 0..640 {
+                let (r, g) = ((x * 255 / 640) as u8, (y * 255 / 480) as u8);
+                img.put_pixel(x, y, ::image::Rgba([r / 2 + 40, g / 2 + 60, 110, 255]));
+            }
+        }
+        self.area = remote::picture_rows(&img);
+        self.size = img.dimensions();
+        self.frame = Some(image::Handle::from_rgba(640, 480, img.into_raw()));
+        self.selected = Some(DeviceChoice::Wifi);
+        self.streaming = true;
+        self.demo = true;
+        self.format = "Wi-Fi 640×480 (demo, no camera)".into();
+        let (tx, _rx) = mpsc::channel(1);
+        self.remote.apply(remote::Update::Ready(tx), None);
+        let values = [
+            (fx_proto::codes::properties::EXPOSURE_PROGRAM_MODE, 2),
+            (
+                fx_proto::codes::properties::EXPOSURE_BIAS_COMPENSATION,
+                0x3E8,
+            ),
+            (fx_proto::codes::properties::FUJI_ISO, 0x8000_0C80),
+            (fx_proto::codes::properties::WHITE_BALANCE, 2),
+            (fx_proto::codes::properties::FUJI_FILM_SIMULATION, 1),
+            (
+                fx_proto::codes::properties::FUJI_FOCUS_POINT_VALUE,
+                0x1009_0504,
+            ),
+            (fx_proto::codes::properties::FUJI_FOCUS_STATUS, 1),
+            (fx_proto::codes::properties::FUJI_SHOTS_REMAINING, 1376),
+        ];
+        self.remote.apply(
+            remote::Update::Values(std::sync::Arc::new(values.into_iter().collect())),
+            None,
+        );
+    }
+
     pub fn subscription(&self, visible: bool) -> Subscription<Msg> {
-        match (&self.selected, self.streaming && visible) {
+        let frames = match (&self.selected, self.streaming && visible && !self.demo) {
             (Some(d), true) => {
                 Subscription::run_with((d.clone(), self.generation), stream_frames).map(Msg::Event)
             }
             _ => Subscription::none(),
+        };
+        if visible && self.remote.ready() {
+            let space = keyboard::listen().filter_map(|e| match e {
+                keyboard::Event::KeyPressed {
+                    key: keyboard::Key::Named(keyboard::key::Named::Space),
+                    repeat: false,
+                    ..
+                } => Some(Msg::Shoot),
+                _ => None,
+            });
+            Subscription::batch([frames, space])
+        } else {
+            frames
         }
     }
 
@@ -224,6 +333,7 @@ impl WebcamPage {
         };
 
         let preview: Element<'_, Msg> = match (&self.frame, self.streaming) {
+            (Some(h), true) if wifi && self.remote.ready() => self.remote_preview(h.clone()),
             (Some(h), true) => image(h.clone())
                 .content_fit(ContentFit::Contain)
                 .width(Fill)
@@ -232,7 +342,7 @@ impl WebcamPage {
             _ => container(text("No preview").size(18)).center(Fill).into(),
         };
 
-        column![
+        let mut page = column![
             controls,
             row![
                 text(hint).size(13),
@@ -244,8 +354,109 @@ impl WebcamPage {
                 .height(Fill)
                 .style(container::dark),
         ]
-        .spacing(10)
+        .spacing(10);
+        if wifi && self.streaming && self.remote.ready() {
+            page = page.push(self.remote_bar());
+        }
+        page.into()
+    }
+
+    /// The preview with the focus box; a click focuses there.
+    fn remote_preview(&self, frame: image::Handle) -> Element<'_, Msg> {
+        let (fw, fh) = (self.size.0.max(1) as f32, self.size.1.max(1) as f32);
+        let (top, bottom) = self.area;
+        let focus = self.remote.focus_box();
+        let focused = self.remote.focused();
+        responsive(move |size| {
+            // Where ContentFit::Contain draws the frame, then the picture inside it.
+            let scale = (size.width / fw).min(size.height / fh);
+            let (dw, dh) = (fw * scale, fh * scale);
+            let (ox, oy) = ((size.width - dw) / 2.0, (size.height - dh) / 2.0);
+            let (px, py, pw, ph) = (ox, oy + top * dh, dw, (bottom - top) * dh);
+            let mut layers: Vec<Element<'_, Msg>> = vec![
+                image(frame.clone())
+                    .content_fit(ContentFit::Contain)
+                    .width(Fill)
+                    .height(Fill)
+                    .into(),
+            ];
+            if let Some((x, y, w, h)) = focus {
+                let color = if focused {
+                    Color::from_rgb(0.3, 0.9, 0.4)
+                } else {
+                    Color::WHITE
+                };
+                let frame_box =
+                    container(space())
+                        .width(w * pw)
+                        .height(h * ph)
+                        .style(move |_: &Theme| container::Style {
+                            border: iced::Border {
+                                color,
+                                width: 2.0,
+                                radius: 2.0.into(),
+                            },
+                            ..container::Style::default()
+                        });
+                layers.push(pin(frame_box).x(px + x * pw).y(py + y * ph).into());
+            }
+            // Some(cursor) while moving or leaving, None for a click.
+            let target: Element<'_, Option<Option<(f32, f32)>>> =
+                mouse_area(container(space()).width(pw).height(ph))
+                    .on_move(move |p| Some(Some((p.x / pw, p.y / ph))))
+                    .on_exit(Some(None))
+                    .on_press(None)
+                    .interaction(mouse::Interaction::Crosshair)
+                    .into();
+            layers.push(
+                pin(target.map(|m| match m {
+                    Some(c) => Msg::Cursor(c),
+                    None => Msg::Tap,
+                }))
+                .x(px)
+                .y(py)
+                .into(),
+            );
+            stack(layers).width(Fill).height(Fill).into()
+        })
         .into()
+    }
+
+    /// Readout, shutter button and the last shot.
+    fn remote_bar(&self) -> Element<'_, Msg> {
+        let r = &self.remote;
+        let shutter = button(
+            text(if r.shooting {
+                "Taking photo…"
+            } else {
+                "Take photo"
+            })
+            .size(15),
+        )
+        .padding([8, 20])
+        .on_press_maybe((!r.shooting).then_some(Msg::Shoot));
+        let mut bar = row![
+            column![
+                text(r.readout()).size(13),
+                text(r.note.clone().unwrap_or_else(|| {
+                    "Click the picture to focus there · Space takes a photo".into()
+                }))
+                .size(12)
+                .style(text::secondary),
+            ]
+            .spacing(2),
+            space().width(Fill),
+        ]
+        .spacing(12)
+        .align_y(iced::Center);
+        if let Some(shot) = &r.last_shot {
+            bar = bar.push(
+                image(shot.clone())
+                    .height(48)
+                    .content_fit(ContentFit::Contain),
+            );
+        }
+        bar.push(shutter).into()
     }
 }
 
@@ -368,9 +579,12 @@ async fn wifi_live_view(tx: mpsc::Sender<StreamEvent>, mut stop: oneshot::Receiv
                 .await;
                 let error = match streams {
                     Err(e) => Some(e),
-                    Ok((lv, events)) => tokio::select! {
-                        e = pump_frames(lv, events, &tx) => Some(e),
-                        _ = &mut stop => None,
+                    Ok((lv, events)) => match remote::Worker::start(&mut s, &tx).await {
+                        Err(e) => Some(e),
+                        Ok(mut worker) => tokio::select! {
+                            e = pump(lv, events, &tx, Some((&mut s, &mut worker))) => Some(e),
+                            _ = &mut stop => None,
+                        },
                     },
                 };
                 if let Err(e) = s.terminate_open_capture(tid).await {
@@ -396,21 +610,39 @@ async fn wifi_live_view(tx: mpsc::Sender<StreamEvent>, mut stop: oneshot::Receiv
 
 /// Decodes live view frames until a socket fails or the receiver goes away. Frames
 /// are dropped rather than queued when the UI lags, so the camera's socket keeps draining.
+#[cfg(test)]
 async fn pump_frames(
+    lv: LiveViewStream,
+    events: EventStream,
+    tx: &mpsc::Sender<StreamEvent>,
+) -> anyhow::Error {
+    pump::<fx_transport::AnyTransport>(lv, events, tx, None).await
+}
+
+/// The live view loop. With a session and a remote [`remote::Worker`], the worker
+/// runs between frames: camera events, the page's commands, the state poll.
+async fn pump<T: PtpTransport>(
     mut lv: LiveViewStream,
     mut events: EventStream,
     tx: &mpsc::Sender<StreamEvent>,
+    mut remote: Option<(&mut PtpSession<T>, &mut remote::Worker)>,
 ) -> anyhow::Error {
     let mut size = None;
+    let mut area = (0.0, 1.0);
+    let mut n: u64 = 0;
     loop {
         let frame = match lv.next_frame(Duration::from_secs(5)).await {
             Ok(f) => f,
             Err(e) => return anyhow::Error::new(e).context("live view"),
         };
-        match events.read_available(Duration::from_millis(1)).await {
-            Ok(ev) if !ev.is_empty() => tracing::debug!(len = ev.len(), "camera event socket"),
-            Ok(_) => {}
+        let ev = match events.read_available(Duration::from_millis(1)).await {
+            Ok(ev) => ev,
             Err(e) => return anyhow::Error::new(e).context("event socket"),
+        };
+        if let Some((s, worker)) = remote.as_mut()
+            && let Err(e) = worker.tick(s, &ev, tx).await
+        {
+            return e.context("remote control");
         }
         let Ok(Some(rgba)) = tokio::task::spawn_blocking(move || jpeg_to_rgba(&frame.jpeg)).await
         else {
@@ -418,11 +650,23 @@ async fn pump_frames(
         };
         if size != Some(rgba.dimensions()) {
             size = Some(rgba.dimensions());
-            let started = StreamEvent::Started(format!("Wi-Fi {}×{}", rgba.width(), rgba.height()));
+            let started = StreamEvent::Started(
+                format!("Wi-Fi {}×{}", rgba.width(), rgba.height()),
+                rgba.dimensions(),
+            );
             if tx.send(started).await.is_err() {
                 return anyhow::anyhow!("preview closed");
             }
         }
+        // Where the picture sits in the frame: checked now and then, it rarely changes.
+        if n.is_multiple_of(90) {
+            let now = remote::picture_rows(&rgba);
+            if now != area {
+                area = now;
+                let _ = tx.send(StreamEvent::Area(area.0, area.1)).await;
+            }
+        }
+        n += 1;
         let handle = image::Handle::from_rgba(rgba.width(), rgba.height(), rgba.into_raw());
         if let Err(mpsc::error::TrySendError::Closed(_)) = tx.try_send(StreamEvent::Frame(handle)) {
             return anyhow::anyhow!("preview closed");
@@ -447,10 +691,10 @@ fn capture_loop(path: PathBuf, tx: mpsc::Sender<StreamEvent>) {
         }
     };
     if tx
-        .blocking_send(StreamEvent::Started(format!(
-            "{} {}×{}",
-            cap.format, cap.width, cap.height
-        )))
+        .blocking_send(StreamEvent::Started(
+            format!("{} {}×{}", cap.format, cap.width, cap.height),
+            (cap.width, cap.height),
+        ))
         .is_err()
     {
         return;
@@ -577,7 +821,7 @@ mod tests {
         let mut got = Vec::new();
         while let Ok(ev) = rx.try_recv() {
             got.push(match ev {
-                StreamEvent::Started(f) => f,
+                StreamEvent::Started(f, _) => f,
                 StreamEvent::Frame(_) => "frame".into(),
                 other => format!("{other:?}"),
             });

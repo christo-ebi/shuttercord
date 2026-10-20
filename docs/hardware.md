@@ -312,10 +312,12 @@ The code enforces a blocklist (`fx_proto::policy`) instead of relying on memory:
 | Reads (`GetDeviceInfo`, `GetObject`, `GetDevicePropDesc`, …) | ✅ allowed | ✅ |
 | `DeleteObject`, `SendObjectInfo`, `SendObject` | ❌ blocked | ✅ |
 | Fuji vendor ops `0x900C`, `0x900D`, `0x901D` (write to SD) | ❌ blocked | ✅ |
-| Any other vendor op (`≥ 0x9000`) **with a data-out phase** | ❌ blocked | ❌ blocked |
+| Identified vendor ops: remote focus `0x9026`/`0x9027`, capture `0x9022`, movie `0x9020`/`0x9021`, control list `0x902B`, MTP reads `0x9801–0x9805` | ✅ allowed | ✅ |
+| Any other vendor op (`≥ 0x9000`), e.g. `0x902E` | ❌ blocked | ❌ blocked |
+| `InitiateCapture` (takes a photo onto the card) | ✅ allowed | ✅ |
 | `FormatStore`, `ResetDevice` | ❌ blocked | ❌ blocked |
 | Writing property `0xD17F` (ResetSetting) | ❌ blocked | ❌ blocked |
 | Writing any other property, e.g. a camera setting | ❌ blocked | ❌ blocked |
-| Writing Fuji protocol-negotiation properties (`DF00`=6, `DF01`=2/5/11, `DF24`=`0x2000C`, `DF25`=5) | ✅ allowed | ✅ |
+| Writing Fuji protocol-negotiation properties (`DF00`=6, `DF01`=2/5/11, `DF24`=`0x2000C`, `DF25`=5, `D226`=1/2) | ✅ allowed | ✅ |
 
 A blocked operation never reaches the camera. The session rejects it before sending.
