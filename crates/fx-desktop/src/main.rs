@@ -6,6 +6,7 @@
 
 mod bluetooth;
 mod card;
+mod listing_cache;
 mod viewer;
 mod webcam;
 

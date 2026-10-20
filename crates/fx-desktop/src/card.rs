@@ -38,7 +38,7 @@ use iced::{
 };
 use tokio::sync::Mutex;
 
-use crate::viewer;
+use crate::{listing_cache, viewer};
 
 type Session = PtpSession<AnyTransport>;
 
@@ -51,15 +51,42 @@ pub struct Conn {
     gallery: Option<u32>,
     /// The Wi-Fi interface joined to the camera.
     iface: Option<String>,
+    sim: bool,
+    /// Names the saved Wi-Fi listing for this camera (listing_cache).
+    listing_key: Option<String>,
 }
 
 impl Conn {
-    async fn list(&self) -> Result<Vec<CameraEntry>, fx_session::SessionError> {
+    /// Lists the card again. Over Wi-Fi only the object count is read here; the
+    /// grid then loads the files one by one.
+    async fn list(&self) -> Result<Listing, fx_session::SessionError> {
         let mut s = self.session.lock().await;
         match self.gallery {
-            Some(n) => s.list_files_by_index(n).await,
-            None => s.list_files().await,
+            Some(n) => {
+                let n = s
+                    .fuji_events()
+                    .await?
+                    .iter()
+                    .find(|(p, _)| *p == fx_proto::codes::properties::FUJI_OBJECT_COUNT)
+                    .map_or(n, |(_, v)| *v);
+                Ok(Listing::Handles(Arc::new((1..=n).collect())))
+            }
+            // The simulated Wi-Fi gallery.
+            None if self.listing_key.is_some() => {
+                let n = s.list_files().await?.len() as u32;
+                Ok(Listing::Handles(Arc::new((1..=n).collect())))
+            }
+            None => Ok(sim_listing(self.sim, s.list_files().await?)),
         }
+    }
+}
+
+/// With a simulated latency the simulator's files load one by one, like Wi-Fi.
+fn sim_listing(sim: bool, files: Vec<CameraEntry>) -> Listing {
+    if sim && sim_latency_env().is_some() {
+        Listing::Handles(Arc::new(files.iter().map(|f| f.handle).collect()))
+    } else {
+        Listing::All(Arc::new(files))
     }
 }
 
@@ -90,9 +117,34 @@ pub struct Summary {
 struct FileItem {
     entry: CameraEntry,
     thumb: Option<image::Handle>,
+    /// When the thumbnail arrived, for its fade-in (None: shown at once).
+    thumb_at: Option<Instant>,
+    /// A thumbnail is still on its way (the tile shimmers until then).
+    thumb_wanted: bool,
     selected: bool,
     imported: bool,
 }
+
+/// What a connect or rescan found: the whole list (USB, fast), or the handles to
+/// load one by one into the grid (Wi-Fi, ~100 ms per request).
+#[derive(Debug, Clone)]
+pub enum Listing {
+    All(Arc<Vec<CameraEntry>>),
+    Handles(Arc<Vec<u32>>),
+}
+
+/// The grid is still filling in.
+struct Loading {
+    /// Tiles to show: loaded files plus placeholders.
+    total: usize,
+    cancel: Arc<AtomicBool>,
+}
+
+/// Photo details and thumbnails are fetched in batches of this many, so the top
+/// of the grid completes first.
+const BATCH: usize = 12;
+/// How long a thumbnail takes to fade in.
+const FADE: Duration = Duration::from_millis(280);
 
 struct ImportState {
     count: usize,
@@ -163,6 +215,11 @@ pub struct CardPage {
     connecting: bool,
     auto_tried: Option<String>,
     files: Vec<FileItem>,
+    /// Bumped whenever the list is replaced; stale loader messages are dropped.
+    generation: u64,
+    loading: Option<Loading>,
+    /// Thumbnails from before a rescan, reused as their files load again.
+    kept_thumbs: HashMap<String, image::Handle>,
     dest: String,
     import: Option<ImportState>,
     /// Average rate of the last finished import, in bytes per second.
@@ -189,18 +246,27 @@ pub enum Msg {
     SetSource(Source),
     Connect,
     Step(String),
-    Connected(Result<(Conn, Summary, Arc<Vec<CameraEntry>>), String>),
+    Connected(Result<(Conn, Summary, Listing), String>),
     Rescan,
-    Rescanned(Result<Arc<Vec<CameraEntry>>, String>),
+    Rescanned(Result<Listing, String>),
     Disconnect,
     Released(Option<String>),
-    Thumb(u32, Option<Vec<u8>>),
+    /// A file's details arrived (None: the handle was a folder or unreadable).
+    Entry(u64, Option<CameraEntry>),
+    /// Many at once, from the saved listing.
+    Entries(u64, Vec<CameraEntry>),
+    Thumb(u64, u32, Option<Vec<u8>>),
+    /// The loader finished, or stopped on an error.
+    LoadDone(u64, Result<(), String>),
+    Frame,
     Toggle(u32),
     SelectAll,
     SelectNone,
     SelectNew,
     DestChanged(String),
-    Import { only_selected: bool },
+    Import {
+        only_selected: bool,
+    },
     Progress(ImportProgress),
     ImportDone(Arc<ImportReport>),
     CancelImport,
@@ -269,6 +335,9 @@ impl CardPage {
             connecting: false,
             auto_tried: None,
             files: vec![],
+            generation: 0,
+            loading: None,
+            kept_thumbs: HashMap::new(),
             dest: dest.display().to_string(),
             import: None,
             last_rate: None,
@@ -362,59 +431,101 @@ impl CardPage {
         }
     }
 
-    fn set_files(&mut self, entries: &[CameraEntry]) -> Task<Msg> {
+    /// Replace the list, stopping any loader still filling the old one.
+    fn reset_files(&mut self) {
+        self.generation += 1;
+        if let Some(l) = self.loading.take() {
+            l.cancel.store(true, Ordering::Relaxed);
+        }
         // Keep thumbnails across a rescan (keys survive Wi-Fi handle changes).
-        let mut thumbs: HashMap<String, image::Handle> = self
-            .files
-            .drain(..)
-            .filter_map(|f| Some((viewer::cache_key(&f.entry), f.thumb?)))
-            .collect();
+        self.kept_thumbs.extend(
+            self.files
+                .drain(..)
+                .filter_map(|f| Some((viewer::cache_key(&f.entry), f.thumb?))),
+        );
         self.viewer = None;
         self.menu = None;
         self.dialog = None;
-        self.files = entries
-            .iter()
-            .map(|e| FileItem {
-                entry: e.clone(),
-                thumb: thumbs.remove(&viewer::cache_key(e)),
-                selected: false,
-                imported: false,
-            })
-            .collect();
-        self.mark_imported();
+    }
+
+    fn item(&mut self, entry: CameraEntry) -> FileItem {
+        let thumb = self.kept_thumbs.remove(&viewer::cache_key(&entry));
+        let target = destination_for(&entry, &self.import_options());
+        FileItem {
+            imported: std::fs::metadata(target)
+                .is_ok_and(|m| m.len() == entry.info.compressed_size as u64),
+            thumb_at: None,
+            thumb_wanted: thumb.is_none() && entry.info.thumb_compressed_size > 0,
+            thumb,
+            entry,
+            selected: false,
+        }
+    }
+
+    fn set_listing(&mut self, listing: Listing) -> Task<Msg> {
+        self.reset_files();
         let Some(conn) = self.conn.clone() else {
             return Task::none();
         };
-        let wifi = conn.gallery.is_some();
-        let handles: Vec<u32> = self
-            .files
-            .iter()
-            .filter(|f| f.thumb.is_none() && f.entry.info.thumb_compressed_size > 0)
-            .map(|f| f.entry.handle)
-            .collect();
-        Task::stream(iced::stream::channel(16, async move |mut tx| {
-            let mut failures = 0;
-            for h in handles {
-                let thumb = conn.session.lock().await.thumbnail(h).await;
-                let lost = matches!(&thumb, Err(fx_session::SessionError::Transport(_)));
-                failures = if thumb.is_ok() { 0 } else { failures + 1 };
-                // GetThumb is untested over Wi-Fi: give up quietly if it keeps failing.
-                let give_up = wifi && failures >= 3;
-                if tx.send(Msg::Thumb(h, thumb.ok())).await.is_err() || lost || give_up {
-                    break;
+        let generation = self.generation;
+        let cancel = Arc::new(AtomicBool::new(false));
+        let (entries, handles) = match listing {
+            Listing::All(entries) => {
+                for e in entries.iter() {
+                    let item = self.item(e.clone());
+                    self.files.push(item);
                 }
+                self.kept_thumbs.clear();
+                let wanted = self
+                    .files
+                    .iter()
+                    .filter(|f| f.thumb_wanted)
+                    .map(|f| f.entry.clone())
+                    .collect();
+                (wanted, None)
+            }
+            Listing::Handles(handles) => {
+                self.loading = Some(Loading {
+                    total: handles.len(),
+                    cancel: cancel.clone(),
+                });
+                (Vec::new(), Some(handles))
+            }
+        };
+        let wifi = conn.gallery.is_some();
+        let pause = sim_latency(&conn);
+        Task::stream(iced::stream::channel(64, async move |mut tx| {
+            let done = match handles {
+                Some(handles) => {
+                    load_handles(&conn, &handles, &cancel, pause, generation, &mut tx).await
+                }
+                None => {
+                    Thumbs::new(wifi)
+                        .fetch(&conn, &entries, &cancel, pause, generation, &mut tx)
+                        .await
+                }
+            };
+            if !cancel.load(Ordering::Relaxed) {
+                let _ = tx.send(Msg::LoadDone(generation, done)).await;
             }
         }))
+    }
+
+    /// Something on the page is moving: placeholders, or a thumbnail fading in.
+    fn animating(&self) -> bool {
+        self.loading.is_some()
+            || self
+                .files
+                .iter()
+                .any(|f| f.thumb_wanted || f.thumb_at.is_some_and(|t| t.elapsed() < FADE))
     }
 
     /// Forget the connection. A Wi-Fi session is closed and the previous network
     /// restored off the UI thread; `close` also closes a USB session.
     fn drop_connection(&mut self, why: impl Into<String>, close: bool) -> Task<Msg> {
         self.summary = None;
-        self.files.clear();
-        self.viewer = None;
-        self.menu = None;
-        self.dialog = None;
+        self.reset_files();
+        self.kept_thumbs.clear();
         if let Some(st) = self.import.take() {
             st.cancel.store(true, Ordering::Relaxed);
         }
@@ -560,7 +671,7 @@ impl CardPage {
                 self.connecting = false;
                 self.step = None;
                 match result {
-                    Ok((conn, summary, entries)) => {
+                    Ok((conn, summary, listing)) => {
                         self.conn = Some(conn);
                         self.summary = Some(summary);
                         self.status = None;
@@ -578,7 +689,7 @@ impl CardPage {
                             Task::none()
                         };
                         Task::batch([
-                            self.set_files(&entries),
+                            self.set_listing(listing),
                             window,
                             self.update(Msg::LinkTick),
                             demo,
@@ -595,11 +706,11 @@ impl CardPage {
                     return Task::none();
                 };
                 Task::perform(
-                    async move { conn.list().await.map(Arc::new).map_err(|e| e.to_string()) },
+                    async move { conn.list().await.map_err(|e| e.to_string()) },
                     Msg::Rescanned,
                 )
             }
-            Msg::Rescanned(Ok(entries)) => self.set_files(&entries),
+            Msg::Rescanned(Ok(listing)) => self.set_listing(listing),
             Msg::Rescanned(Err(e)) => {
                 self.status = Some(e);
                 Task::none()
@@ -619,15 +730,51 @@ impl CardPage {
                 });
                 Task::none()
             }
-            Msg::Thumb(handle, bytes) => {
-                if let (Some(f), Some(b)) = (
-                    self.files.iter_mut().find(|f| f.entry.handle == handle),
-                    bytes,
-                ) {
-                    f.thumb = Some(image::Handle::from_bytes(b));
+            Msg::Entry(generation, entry) if generation == self.generation => {
+                match entry {
+                    Some(e) => {
+                        let item = self.item(e);
+                        self.files.push(item);
+                    }
+                    None => {
+                        if let Some(l) = &mut self.loading {
+                            l.total = l.total.saturating_sub(1);
+                        }
+                    }
                 }
                 Task::none()
             }
+            Msg::Entries(generation, entries) if generation == self.generation => {
+                for e in entries {
+                    let item = self.item(e);
+                    self.files.push(item);
+                }
+                Task::none()
+            }
+            Msg::Thumb(generation, handle, bytes) if generation == self.generation => {
+                if let Some(f) = self.files.iter_mut().find(|f| f.entry.handle == handle) {
+                    f.thumb_wanted = false;
+                    if let (None, Some(b)) = (&f.thumb, bytes) {
+                        f.thumb = Some(image::Handle::from_bytes(b));
+                        f.thumb_at = Some(Instant::now());
+                    }
+                }
+                Task::none()
+            }
+            Msg::LoadDone(generation, done) if generation == self.generation => {
+                self.loading = None;
+                self.kept_thumbs.clear();
+                for f in &mut self.files {
+                    f.thumb_wanted = false;
+                }
+                if let Err(e) = done {
+                    self.status = Some(e);
+                }
+                Task::none()
+            }
+            // From a list that has since been replaced.
+            Msg::Entry(..) | Msg::Entries(..) | Msg::Thumb(..) | Msg::LoadDone(..) => Task::none(),
+            Msg::Frame => Task::none(),
             Msg::Toggle(handle) => {
                 self.menu = None;
                 if let Some(f) = self.files.iter_mut().find(|f| f.entry.handle == handle) {
@@ -997,6 +1144,9 @@ impl CardPage {
         if self.viewer.is_some() || self.menu.is_some() || self.dialog.is_some() {
             subs.push(keyboard::listen().filter_map(key_msg));
         }
+        if self.animating() {
+            subs.push(iced::window::frames().map(|_| Msg::Frame));
+        }
         Subscription::batch(subs)
     }
 
@@ -1149,13 +1299,18 @@ impl CardPage {
             .align_y(iced::Center);
             page = page.push(toolbar);
 
-            let selected = match n_sel {
-                0 => format!(
+            let selected = match (n_sel, &self.loading) {
+                (0, Some(l)) => format!(
+                    "Loading {} of {} · newest first, click a loaded photo to view",
+                    self.files.len(),
+                    l.total
+                ),
+                (0, None) => format!(
                     "{} photos and videos · click to view, right-click for more",
                     self.files.len()
                 ),
-                1 => "1 item selected".into(),
-                n => format!("{n} items selected"),
+                (1, _) => "1 item selected".into(),
+                (n, _) => format!("{n} items selected"),
             };
             let mut options = row![
                 text(selected).size(13),
@@ -1212,7 +1367,18 @@ impl CardPage {
                 );
             }
 
-            let tiles = self.files.iter().map(|f| tile(f));
+            let now = Instant::now();
+            let pending = self
+                .loading
+                .as_ref()
+                .map_or(0, |l| l.total.saturating_sub(self.files.len()));
+            let loaded = self.files.len();
+            let tiles = self
+                .files
+                .iter()
+                .enumerate()
+                .map(|(i, f)| tile(f, i, now))
+                .chain((loaded..loaded + pending).map(|i| placeholder(i, now)));
             let grid = row(tiles).spacing(10).wrap().vertical_spacing(10);
             page = page.push(scrollable(container(grid).width(Fill)).height(Fill));
         }
@@ -1404,18 +1570,99 @@ fn key_msg(e: keyboard::Event) -> Option<Msg> {
     }
 }
 
-fn tile(f: &FileItem) -> Element<'_, Msg> {
+/// Where the shimmer's highlight is for tile `index`, from -0.4 to 1.4 across it.
+/// Neighbouring tiles lag slightly, so a wave runs down the grid.
+fn shimmer_at(index: usize, now: Instant) -> f32 {
+    const PERIOD: f32 = 1.5;
+    let t = now.duration_since(*EPOCH).as_secs_f32() / PERIOD - index as f32 * 0.07;
+    t.rem_euclid(1.0) * 1.8 - 0.4
+}
+
+static EPOCH: std::sync::LazyLock<Instant> = std::sync::LazyLock::new(Instant::now);
+
+/// A loading block with a soft highlight sweeping across it.
+fn skeleton<'a>(width: f32, height: f32, at: f32) -> container::Container<'a, Msg> {
+    container(space())
+        .width(width)
+        .height(height)
+        .style(move |t: &Theme| {
+            let p = t.extended_palette();
+            let base = p.background.strong.color;
+            let glow = p.background.weakest.color;
+            // Sample the highlight's bell curve at fixed stops (iced allows eight).
+            let mut g = iced::gradient::Linear::new(1.75);
+            for k in 0..8 {
+                let x = k as f32 / 7.0;
+                let w = (1.0 - ((x - at) / 0.35).powi(2)).max(0.0);
+                g = g.add_stop(x, mix(base, glow, w * w * 0.8));
+            }
+            container::Style {
+                background: Some(iced::Background::Gradient(g.into())),
+                border: iced::Border::default().rounded(4),
+                ..container::Style::default()
+            }
+        })
+}
+
+fn mix(a: Color, b: Color, t: f32) -> Color {
+    Color {
+        r: a.r + (b.r - a.r) * t,
+        g: a.g + (b.g - a.g) * t,
+        b: a.b + (b.b - a.b) * t,
+        a: a.a + (b.a - a.a) * t,
+    }
+}
+
+/// A tile whose file details have not arrived yet.
+fn placeholder<'a>(index: usize, now: Instant) -> Element<'a, Msg> {
+    let at = shimmer_at(index, now);
+    container(
+        column![
+            skeleton(160.0, 120.0, at),
+            skeleton(112.0, 13.0, at),
+            skeleton(56.0, 11.0, at),
+        ]
+        .spacing(6)
+        .width(160),
+    )
+    .padding(6)
+    .into()
+}
+
+fn tile(f: &FileItem, index: usize, now: Instant) -> Element<'_, Msg> {
     let i = &f.entry.info;
     let h = f.entry.handle;
     let preview: Element<'_, Msg> = match &f.thumb {
-        Some(t) => image(t.clone()).width(160).height(120).into(),
+        Some(t) => {
+            let shown = f.thumb_at.map_or(1.0, |at| {
+                (now.saturating_duration_since(at).as_secs_f32() / FADE.as_secs_f32()).min(1.0)
+            });
+            // Ease out, so the photo settles in softly.
+            let opacity = 1.0 - (1.0 - shown).powi(3);
+            image(t.clone())
+                .width(160)
+                .height(120)
+                .opacity(opacity)
+                .into()
+        }
         None => {
             let ext = i.filename.rsplit('.').next().unwrap_or("").to_uppercase();
-            container(text(ext).size(20))
-                .center(160)
+            let label = text(ext).size(20);
+            if f.thumb_wanted {
+                stack![
+                    skeleton(160.0, 120.0, shimmer_at(index, now)),
+                    center(label.style(text::secondary)),
+                ]
+                .width(160)
                 .height(120)
-                .style(container::dark)
                 .into()
+            } else {
+                container(label)
+                    .center(160)
+                    .height(120)
+                    .style(container::dark)
+                    .into()
+            }
         }
     };
     let size = if i.compressed_size >= 1_000_000 {
@@ -1641,13 +1888,296 @@ fn usb_rate(cam: &UsbCamera) -> String {
     format!("{name} · {mbit} Mbit/s (bus rate)")
 }
 
-async fn connect(
-    sim: bool,
-    target: Option<UsbCamera>,
-) -> Result<(Conn, Summary, Arc<Vec<CameraEntry>>), String> {
+type Sender = iced::futures::channel::mpsc::Sender<Msg>;
+
+/// Loads `handles` into the grid: details first for a batch, then its thumbnails,
+/// so the top of the grid fills in completely while the rest shows placeholders.
+/// Over Wi-Fi (handles 1..=N) a saved listing that still matches the card stands in
+/// for the GetObjectInfo of every photo it covers (listing_cache explains how), and
+/// whatever this load gets is saved after every batch, so a load cut short (or the
+/// app closed) still speeds up the next one.
+async fn load_handles(
+    conn: &Conn,
+    handles: &[u32],
+    cancel: &AtomicBool,
+    pause: Pause,
+    generation: u64,
+    tx: &mut Sender,
+) -> Result<(), String> {
+    let key = conn.listing_key.as_deref();
+    let (new, saved) = match key {
+        Some(key) => reusable(conn, key, handles).await,
+        None => (0, Vec::new()),
+    };
+    let reused = saved.len();
+    let mut l = Loader {
+        conn,
+        cancel,
+        pause,
+        generation,
+        thumbs: Thumbs::new(conn.gallery.is_some()),
+        infos: Vec::new(),
+        contiguous: true,
+        save: key.map(|k| (k, handles.len() as u32)),
+        save_from: new + reused,
+    };
+    let result = async {
+        // New photos (on top), then the saved ones, then any the save did not cover.
+        Ok(l.fetch(&handles[..new], tx).await?
+            && l.reuse(new as u32 + 1, saved, tx).await?
+            && l.fetch(&handles[new + reused..], tx).await?)
+    }
+    .await;
+    l.checkpoint();
+    result.map(|_| ())
+}
+
+struct Loader<'a> {
+    conn: &'a Conn,
+    cancel: &'a AtomicBool,
+    pause: Pause,
+    generation: u64,
+    thumbs: Thumbs,
+    /// Every entry so far, in handle order from handle 1.
+    infos: Vec<fx_proto::dataset::ObjectInfo>,
+    /// No handle was skipped, so `infos[i]` is handle `i + 1`.
+    contiguous: bool,
+    /// Where to save the listing (camera key, photos on the card), over Wi-Fi.
+    save: Option<(&'a str, u32)>,
+    /// Entries needed before saving: until the reused ones are shown again, the
+    /// old save is the better one.
+    save_from: usize,
+}
+
+impl Loader<'_> {
+    fn checkpoint(&self) {
+        if let Some((key, total)) = self.save
+            && self.contiguous
+            && !self.infos.is_empty()
+            && self.infos.len() >= self.save_from
+        {
+            listing_cache::save(key, total, &self.infos);
+        }
+    }
+
+    /// Fetches `handles` in batches. `Ok(false)`: stopped (cancelled, page gone).
+    async fn fetch(&mut self, handles: &[u32], tx: &mut Sender) -> Result<bool, String> {
+        for batch in handles.chunks(BATCH) {
+            let mut wanted = Vec::new();
+            for &h in batch {
+                if self.cancel.load(Ordering::Relaxed) {
+                    return Ok(false);
+                }
+                self.pause.wait().await;
+                let info = self.conn.session.lock().await.object_info(h).await;
+                let entry = match info {
+                    Ok(info) if !info.is_folder() => Some(CameraEntry {
+                        handle: h,
+                        path: info.filename.clone(),
+                        info,
+                    }),
+                    Ok(_) => None,
+                    Err(e) if e.response_code().is_some() => {
+                        tracing::warn!(handle = h, "skipping: {e}");
+                        None
+                    }
+                    Err(e) => return Err(format!("Listing the card failed: {e}")),
+                };
+                match &entry {
+                    Some(e) => {
+                        self.infos.push(e.info.clone());
+                        if e.info.thumb_compressed_size > 0 {
+                            wanted.push(e.clone());
+                        }
+                    }
+                    None => self.contiguous = false,
+                }
+                if tx.send(Msg::Entry(self.generation, entry)).await.is_err() {
+                    return Ok(false);
+                }
+            }
+            self.thumbs(&wanted, tx).await?;
+            self.checkpoint();
+        }
+        Ok(true)
+    }
+
+    /// Shows saved entries at handles `first..`, all at once.
+    async fn reuse(
+        &mut self,
+        first: u32,
+        saved: Vec<fx_proto::dataset::ObjectInfo>,
+        tx: &mut Sender,
+    ) -> Result<bool, String> {
+        if saved.is_empty() {
+            return Ok(true);
+        }
+        let entries: Vec<CameraEntry> = (first..)
+            .zip(&saved)
+            .map(|(handle, info)| CameraEntry {
+                handle,
+                path: info.filename.clone(),
+                info: info.clone(),
+            })
+            .collect();
+        self.infos.extend(saved);
+        let wanted: Vec<CameraEntry> = entries
+            .iter()
+            .filter(|e| e.info.thumb_compressed_size > 0)
+            .cloned()
+            .collect();
+        if tx
+            .send(Msg::Entries(self.generation, entries))
+            .await
+            .is_err()
+        {
+            return Ok(false);
+        }
+        self.thumbs(&wanted, tx).await?;
+        Ok(true)
+    }
+
+    async fn thumbs(&mut self, wanted: &[CameraEntry], tx: &mut Sender) -> Result<(), String> {
+        self.thumbs
+            .fetch(
+                self.conn,
+                wanted,
+                self.cancel,
+                self.pause,
+                self.generation,
+                tx,
+            )
+            .await
+    }
+}
+
+/// How many photos are new (handles `1..=new`), and the saved entries that follow
+/// them, checked with two GetObjectInfo requests (listing_cache explains how).
+async fn reusable(
+    conn: &Conn,
+    key: &str,
+    handles: &[u32],
+) -> (usize, Vec<fx_proto::dataset::ObjectInfo>) {
+    let saved = listing_cache::load(key);
+    let Some((new, probes)) = listing_cache::probe(&saved, handles.len() as u32) else {
+        return (0, Vec::new());
+    };
+    let mut s = conn.session.lock().await;
+    let mut holds = true;
+    for (h, want) in probes
+        .into_iter()
+        .zip([saved.infos.first(), saved.infos.last()])
+    {
+        holds &= s.object_info(h).await.ok().as_ref() == want;
+    }
+    tracing::info!(
+        saved = saved.infos.len(),
+        of = saved.total,
+        new,
+        holds,
+        "checked the saved listing"
+    );
+    if holds {
+        (new as usize, saved.infos)
+    } else {
+        (0, Vec::new())
+    }
+}
+
+/// Fetches thumbnails, from the disk cache when it has them. GetThumb is untested
+/// over Wi-Fi, so there it stops asking after three failures in a row.
+struct Thumbs {
+    wifi: bool,
+    failures: u32,
+}
+
+impl Thumbs {
+    fn new(wifi: bool) -> Self {
+        Self { wifi, failures: 0 }
+    }
+
+    async fn fetch(
+        &mut self,
+        conn: &Conn,
+        entries: &[CameraEntry],
+        cancel: &AtomicBool,
+        pause: Pause,
+        generation: u64,
+        tx: &mut Sender,
+    ) -> Result<(), String> {
+        for e in entries {
+            if cancel.load(Ordering::Relaxed) {
+                break;
+            }
+            let bytes = match viewer::cached_thumb(e) {
+                Some(b) => Some(b),
+                None if self.wifi && self.failures >= 3 => None,
+                None => {
+                    pause.wait().await;
+                    let r = conn.session.lock().await.thumbnail(e.handle).await;
+                    match r {
+                        Ok(b) => {
+                            self.failures = 0;
+                            viewer::store_thumb(e, &b);
+                            Some(b)
+                        }
+                        Err(fx_session::SessionError::Transport(err)) => {
+                            return Err(format!("Lost the camera: {err}"));
+                        }
+                        Err(err) => {
+                            tracing::debug!(handle = e.handle, "thumbnail: {err}");
+                            self.failures += 1;
+                            None
+                        }
+                    }
+                }
+            };
+            if tx
+                .send(Msg::Thumb(generation, e.handle, bytes))
+                .await
+                .is_err()
+            {
+                break;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// A delay before each simulated request (`XT200_SIM_LATENCY_MS`), to try the
+/// Wi-Fi loading experience without a camera.
+#[derive(Clone, Copy)]
+struct Pause(Option<Duration>);
+
+impl Pause {
+    async fn wait(self) {
+        if let Some(d) = self.0 {
+            tokio::time::sleep(d).await;
+        }
+    }
+}
+
+fn sim_latency_env() -> Option<Duration> {
+    let ms: u64 = std::env::var("XT200_SIM_LATENCY_MS").ok()?.parse().ok()?;
+    Some(Duration::from_millis(ms))
+}
+
+fn sim_latency(conn: &Conn) -> Pause {
+    Pause(conn.sim.then(sim_latency_env).flatten())
+}
+
+async fn connect(sim: bool, target: Option<UsbCamera>) -> Result<(Conn, Summary, Listing), String> {
+    // XT200_SIM_WIFI=<photos>: simulate the Wi-Fi gallery (handles 1..=N, newest
+    // first) to try the progressive load and the saved listing without a camera.
+    let sim_wifi: Option<u32> = sim
+        .then(|| std::env::var("XT200_SIM_WIFI").ok()?.parse().ok())
+        .flatten();
     let (transport, usb_key, rate) = if sim {
         (
-            AnyTransport::Sim(SimCamera::new(24)),
+            AnyTransport::Sim(match sim_wifi {
+                Some(n) => SimCamera::wifi_gallery(n),
+                None => SimCamera::new(24),
+            }),
             None,
             "Simulated link (no bus speed)".to_string(),
         )
@@ -1686,8 +2216,14 @@ async fn connect(
         wifi: Arc::new(Mutex::new(None)),
         gallery: None,
         iface: None,
+        sim,
+        listing_key: sim_wifi.map(|_| listing_cache::camera_key("simulator")),
     };
-    Ok((conn, summary, Arc::new(files)))
+    let listing = match sim_wifi {
+        Some(_) => Listing::Handles(Arc::new((1..=files.len() as u32).collect())),
+        None => sim_listing(sim, files),
+    };
+    Ok((conn, summary, listing))
 }
 
 async fn storage(s: &mut Session) -> Result<String, fx_session::SessionError> {
@@ -1713,7 +2249,7 @@ async fn storage(s: &mut Session) -> Result<String, fx_session::SessionError> {
 /// joining, the previous network is restored before returning.
 async fn connect_wifi(
     say: &mut (dyn FnMut(&str) + Send),
-) -> Result<(Conn, Summary, Arc<Vec<CameraEntry>>), String> {
+) -> Result<(Conn, Summary, Listing), String> {
     let (mut s, guard) = fx_linux::camera::connect_wifi(
         None,
         Policy::default(),
@@ -1731,14 +2267,9 @@ async fn connect_wifi(
         }
     })?;
     say("Opening the camera's gallery…");
-    let listed = async {
-        let n = s.fuji_wifi_enter_gallery().await?;
-        let files = s.list_files_by_index(n).await?;
-        anyhow::Ok((n, files))
-    }
-    .await;
-    let (n, files) = match listed {
-        Ok(v) => v,
+    // Only the count here: the grid then shows placeholders and fills them in.
+    let n = match s.fuji_wifi_enter_gallery().await {
+        Ok(n) => n,
         Err(e) => {
             let _ = s.close().await;
             guard.restore().await;
@@ -1757,6 +2288,9 @@ async fn connect_wifi(
             )
         })
         .unwrap_or_default();
+    let listing_key = s
+        .device_info()
+        .map(|i| listing_cache::camera_key(&format!("{} {}", i.model, i.serial_number)));
     let summary = Summary {
         model,
         firmware,
@@ -1771,6 +2305,8 @@ async fn connect_wifi(
         wifi: Arc::new(Mutex::new(Some(guard))),
         gallery: Some(n),
         iface,
+        sim: false,
+        listing_key,
     };
-    Ok((conn, summary, Arc::new(files)))
+    Ok((conn, summary, Listing::Handles(Arc::new((1..=n).collect()))))
 }

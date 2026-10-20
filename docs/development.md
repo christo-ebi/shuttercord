@@ -50,6 +50,19 @@ XT200_SCREENSHOT=/tmp/shot.png XT200_SCREENSHOT_DELAY=4 cargo run -p fx-desktop 
 
 Add `--webcam --start` to open the webcam tab and start the preview.
 
+Two switches make the simulator behave like the camera over Wi-Fi:
+
+| Variable | Effect |
+| --- | --- |
+| `XT200_SIM_LATENCY_MS=100` | Waits this long before each simulated request (Wi-Fi costs ~100 ms each), so the grid loads progressively |
+| `XT200_SIM_WIFI=24` | Lays the card out like the Wi-Fi gallery: this many JPEGs as handles 1..=N, newest first, with the saved listing in use. Raise the number between runs to simulate new photos, lower it to simulate deletions |
+
+```bash
+XT200_SIM_WIFI=24 XT200_SIM_LATENCY_MS=100 cargo run -p fx-desktop -- --sim
+```
+
+Set `XDG_CACHE_HOME` to a scratch folder to start without saved thumbnails or listings.
+
 ---
 
 ## Working with the real camera

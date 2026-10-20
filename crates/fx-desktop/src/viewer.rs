@@ -126,6 +126,30 @@ fn cache_dir() -> Option<PathBuf> {
     directories::BaseDirs::new().map(|d| d.cache_dir().join("xt200-companion").join("files"))
 }
 
+fn thumb_path(e: &CameraEntry) -> Option<PathBuf> {
+    let dir = directories::BaseDirs::new()?
+        .cache_dir()
+        .join("xt200-companion")
+        .join("thumbs");
+    Some(dir.join(format!("{}.jpg", cache_key(e))))
+}
+
+/// A thumbnail saved by an earlier session, so reconnecting skips the camera.
+pub fn cached_thumb(e: &CameraEntry) -> Option<Vec<u8>> {
+    std::fs::read(thumb_path(e)?).ok().filter(|b| !b.is_empty())
+}
+
+pub fn store_thumb(e: &CameraEntry, bytes: &[u8]) {
+    let Some(path) = thumb_path(e) else { return };
+    let saved = path
+        .parent()
+        .map_or(Ok(()), std::fs::create_dir_all)
+        .and_then(|_| std::fs::write(&path, bytes));
+    if let Err(err) = saved {
+        tracing::debug!("caching thumbnail {}: {err}", path.display());
+    }
+}
+
 /// `<cache>/<key>/<filename>`, so apps opened on it see the camera's file name.
 pub fn cache_path(e: &CameraEntry) -> Option<PathBuf> {
     let name = fx_session::destination_for(

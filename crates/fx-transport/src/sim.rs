@@ -39,6 +39,20 @@ pub struct SimCamera {
 }
 
 impl SimCamera {
+    /// The camera as its Wi-Fi gallery shows it: `n_jpeg` JPEGs as handles 1..=N,
+    /// newest first, with no folders (spec/wifi.md).
+    pub fn wifi_gallery(n_jpeg: u32) -> Self {
+        let mut cam = Self::new(n_jpeg);
+        cam.objects
+            .retain(|o| o.info.object_format == fmt::EXIF_JPEG);
+        cam.objects.reverse();
+        for (h, o) in (1..).zip(cam.objects.iter_mut()) {
+            o.handle = h;
+            o.info.parent_object = 0;
+        }
+        cam
+    }
+
     /// A camera with a DCIM/100_FUJI folder holding `n_jpeg` JPEGs, one RAF and one MOV.
     pub fn new(n_jpeg: u32) -> Self {
         let mut objects = Vec::new();
