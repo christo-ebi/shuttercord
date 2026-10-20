@@ -285,18 +285,28 @@ fn with_stop_on_drop(
 /// the network back.
 static WIFI_TURN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
+/// Stop was pressed (or the page went away): the stop sender has been dropped.
+fn stopped(stop: &mut oneshot::Receiver<()>) -> bool {
+    !matches!(stop.try_recv(), Err(oneshot::error::TryRecvError::Empty))
+}
+
 /// The sequence `fxctl wifi live` uses on the real camera, then frames until `stop`
-/// fires or something fails. Always leaves remote mode and restores the network.
+/// fires or something fails. Stop is honoured between steps (and while the camera
+/// waits for OK), so a stopped start does not go on into remote mode. Always
+/// restores the network.
 async fn wifi_live_view(tx: mpsc::Sender<StreamEvent>, mut stop: oneshot::Receiver<()>) {
     let _turn = match WIFI_TURN.try_lock() {
         Ok(t) => t,
         Err(_) => {
             let _ = tx.try_send(StreamEvent::Status(
-                "Waiting for the previous Wi-Fi session to close…".into(),
+                "Closing the previous live view first…".into(),
             ));
             WIFI_TURN.lock().await
         }
     };
+    if stopped(&mut stop) {
+        return;
+    }
     let mut say = {
         let tx = tx.clone();
         move |m: &str| {
@@ -314,54 +324,69 @@ async fn wifi_live_view(tx: mpsc::Sender<StreamEvent>, mut stop: oneshot::Receiv
     {
         Ok(c) => c,
         Err(e) => {
+            tracing::warn!("Wi-Fi live view: {e:#}");
             let _ = tx.send(StreamEvent::Error(format!("{e:#}"))).await;
             return;
         }
     };
     let iface = guard.interface().to_string();
-    say("Starting live view…");
 
-    let opened = async {
-        s.fuji_wifi_enter_remote()
-            .await
-            .context("entering remote mode")?;
-        s.initiate_open_capture()
-            .await
-            .context("InitiateOpenCapture")
-    }
-    .await;
-    let error = match opened {
-        Err(e) => Some(e),
-        Ok(tid) => {
-            let streams = async {
-                s.fuji_events().await?;
-                tokio::time::sleep(Duration::from_millis(50)).await;
-                let events = EventStream::connect(CAMERA_IP, Some(&iface))
-                    .await
-                    .context("event socket 55741")?;
-                let lv = LiveViewStream::connect(CAMERA_IP, Some(&iface))
-                    .await
-                    .context("live view socket 55742")?;
-                anyhow::Ok((lv, events))
+    let error = if stopped(&mut stop) {
+        None
+    } else {
+        say("If the camera asks to allow the connection, press OK on the camera…");
+        let opened = async {
+            s.fuji_wifi_enter_remote()
+                .await
+                .context("entering remote mode")?;
+            s.initiate_open_capture()
+                .await
+                .context("InitiateOpenCapture")
+        };
+        // The camera can wait up to 90 s for OK: Stop must not wait that long. The
+        // session is closed below either way, which ends remote mode.
+        let opened = tokio::select! {
+            r = opened => Some(r),
+            _ = &mut stop => None,
+        };
+        match opened {
+            None => None,
+            Some(Err(e)) => Some(e),
+            Some(Ok(tid)) => {
+                say("Starting live view…");
+                let streams = async {
+                    s.fuji_events().await?;
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                    let events = EventStream::connect(CAMERA_IP, Some(&iface))
+                        .await
+                        .context("event socket 55741")?;
+                    let lv = LiveViewStream::connect(CAMERA_IP, Some(&iface))
+                        .await
+                        .context("live view socket 55742")?;
+                    anyhow::Ok((lv, events))
+                }
+                .await;
+                let error = match streams {
+                    Err(e) => Some(e),
+                    Ok((lv, events)) => tokio::select! {
+                        e = pump_frames(lv, events, &tx) => Some(e),
+                        _ = &mut stop => None,
+                    },
+                };
+                if let Err(e) = s.terminate_open_capture(tid).await {
+                    tracing::warn!("TerminateOpenCapture: {e}");
+                }
+                error
             }
-            .await;
-            let error = match streams {
-                Err(e) => Some(e),
-                Ok((lv, events)) => tokio::select! {
-                    e = pump_frames(lv, events, &tx) => Some(e),
-                    _ = &mut stop => None,
-                },
-            };
-            if let Err(e) = s.terminate_open_capture(tid).await {
-                tracing::warn!("TerminateOpenCapture: {e}");
-            }
-            error
         }
     };
-    // Report first: the preview stops, and a restart waits on WIFI_TURN for the restore.
-    if let Some(e) = error {
-        tracing::warn!("Wi-Fi live view: {e:#}");
-        let _ = tx.send(StreamEvent::Error(format!("{e:#}"))).await;
+    match &error {
+        // Report first: the preview stops, and a restart waits on WIFI_TURN for the restore.
+        Some(e) => {
+            tracing::warn!("Wi-Fi live view: {e:#}");
+            let _ = tx.send(StreamEvent::Error(format!("{e:#}"))).await;
+        }
+        None => tracing::info!("Wi-Fi live view stopped"),
     }
     s.close().await.ok();
     if let Some(m) = guard.restore().await {
