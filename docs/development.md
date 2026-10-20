@@ -67,6 +67,13 @@ Set `XDG_CACHE_HOME` to a scratch folder to start without saved thumbnails or li
 letterboxed frame and sample camera values, for checking their layout. No camera is
 contacted and the buttons do nothing.
 
+To check remote shooting on the real camera, `fxctl wifi remote-test` takes a photo per
+setting (ISO, white balance, film simulation, focus points), reads each photo's
+metadata back and compares it with what was asked for. It prints the plan and stops
+unless given `--yes`, because every trial adds a photo to the card; `--only` picks
+groups (`iso`, `ev`, `wb`, `film`, `focus`, `focus-sweep`). `fxctl exif FILE` prints a
+JPEG's EXIF and Fujifilm maker-note tags.
+
 ---
 
 ## Working with the real camera

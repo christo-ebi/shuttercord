@@ -8,6 +8,7 @@ pub mod ble_payload;
 pub mod codec;
 pub mod container;
 pub mod dataset;
+pub mod exif;
 pub mod fuji_remote;
 pub mod mjpeg;
 pub mod policy;

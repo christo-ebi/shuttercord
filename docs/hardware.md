@@ -317,6 +317,7 @@ The code enforces a blocklist (`fx_proto::policy`) instead of relying on memory:
 | `InitiateCapture` (takes a photo onto the card) | ✅ allowed | ✅ |
 | `FormatStore`, `ResetDevice` | ❌ blocked | ❌ blocked |
 | Writing property `0xD17F` (ResetSetting) | ❌ blocked | ❌ blocked |
+| In Wi-Fi remote mode only: ISO, white balance, film simulation, **set to a value the camera itself offered** in its control list (`0x902B`) | ✅ allowed | ✅ |
 | Writing any other property, e.g. a camera setting | ❌ blocked | ❌ blocked |
 | Writing Fuji protocol-negotiation properties (`DF00`=6, `DF01`=2/5/11, `DF24`=`0x2000C`, `DF25`=5, `D226`=1/2) | ✅ allowed | ✅ |
 

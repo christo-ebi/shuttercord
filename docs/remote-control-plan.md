@@ -1,7 +1,9 @@
 # Remote control plan: focus, shutter and exposure
 
-Status: phases 1 and 2 done and tested on the camera (2026-10-20): readout, tap
-to focus, and taking a photo over Wi-Fi. Phases 3–5 are proposals. Based on a
+Status (2026-10-20): phases 1–3 done and tested on the camera with
+`fxctl wifi remote-test` (photos checked against their metadata): readout, tap to
+focus, taking a photo, and ISO, white balance and film simulation. Exposure
+compensation is read-only until `0x902E` is understood. Phases 4–5 are proposals. Based on a
 capture of the official app (cap-wifi-20261020-app). The evidence is in [spec/wifi.md](../spec/wifi.md), in
 "Remote mode state" and "The official app in remote mode".
 

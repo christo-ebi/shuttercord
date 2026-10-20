@@ -1,6 +1,8 @@
 //! Safety blocklist from plan §10.1, enforced in code rather than by memory.
 
+use crate::codec::Writer;
 use crate::codes::{operations as op, properties as prop};
+use crate::dataset::{DevicePropDesc, PropForm, PropValue};
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Policy {
@@ -19,6 +21,8 @@ pub enum Blocked {
     UnknownVendorWrite(u16),
     #[error("vendor operation 0x{0:04X} is not on the list of identified ones")]
     UnknownVendorOp(u16),
+    #[error("0x{1:X} is not a value the camera offered for property 0x{0:04X}")]
+    RemoteValue(u16, u32),
     #[error("operation 0x{0:04X} is not allowed from this tool")]
     Forbidden(u16),
     #[error("BLE write to {0} is not allowed: {1}")]
@@ -104,7 +108,83 @@ const KNOWN_VENDOR_OPS: &[u16] = &[
     op::GET_OBJECT_PROP_LIST,
 ];
 
+/// Camera settings that may be written in remote mode (docs/remote-control-plan.md,
+/// phase 3): ISO, white balance and film simulation. Exposure compensation is not
+/// here: the camera refuses direct writes (IncompleteTransfer) and the official app
+/// steps it with 0x902E instead, which is not understood yet (spec/wifi.md).
+pub const REMOTE_SETTINGS: &[u16] = &[
+    prop::FUJI_ISO,
+    prop::WHITE_BALANCE,
+    prop::FUJI_FILM_SIMULATION,
+];
+
+/// The remote-settings tier. Built from the camera's own control list (0x902B) when
+/// remote mode starts and refreshed with it, it allows a write to a
+/// [`REMOTE_SETTINGS`] property only if the bytes are exactly one of the values the
+/// camera offered for it, encoded with the type it declared. The camera's current
+/// mode therefore decides what is possible; nothing else is opened up.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RemoteSettings {
+    /// (property, data type, encoded allowed values)
+    allowed: Vec<(u16, u16, Vec<Vec<u8>>)>,
+}
+
+impl RemoteSettings {
+    pub fn from_descs(descs: &[DevicePropDesc]) -> Self {
+        let allowed = descs
+            .iter()
+            .filter(|d| d.writable && REMOTE_SETTINGS.contains(&d.code))
+            .filter_map(|d| match &d.form {
+                PropForm::Enum(values) => Some((
+                    d.code,
+                    d.datatype,
+                    values.iter().map(|v| encode(v, d.datatype)).collect(),
+                )),
+                // Ranges are not offered for these properties; don't guess within one.
+                _ => None,
+            })
+            .collect();
+        Self { allowed }
+    }
+
+    pub fn allows(&self, property: u16, data: &[u8]) -> bool {
+        self.allowed
+            .iter()
+            .any(|(code, _, values)| *code == property && values.iter().any(|v| v == data))
+    }
+
+    /// `value` encoded as the camera declared `property`, if the camera offered it.
+    pub fn encode(&self, property: u16, value: u32) -> Option<Vec<u8>> {
+        let (_, dtype, values) = self.allowed.iter().find(|(c, ..)| *c == property)?;
+        let data = encode(&PropValue::UInt(value as u128), *dtype);
+        values.contains(&data).then_some(data)
+    }
+}
+
+fn encode(v: &PropValue, dtype: u16) -> Vec<u8> {
+    let mut w = Writer::new();
+    v.encode(&mut w, dtype);
+    w.finish()
+}
+
 impl Policy {
+    /// [`Policy::check`], but a write the remote-settings tier allows passes first.
+    pub fn check_with(
+        &self,
+        code: u16,
+        first_param: Option<u32>,
+        data_out: Option<&[u8]>,
+        remote: Option<&RemoteSettings>,
+    ) -> Result<(), Blocked> {
+        if code == op::SET_DEVICE_PROP_VALUE
+            && let (Some(r), Some(p), Some(data)) = (remote, first_param, data_out)
+            && r.allows(p as u16, data)
+        {
+            return Ok(());
+        }
+        self.check(code, first_param, data_out)
+    }
+
     /// Check an operation before it is sent. `first_param` is the first command
     /// parameter (the property code for SetDevicePropValue); `data_out` is the
     /// outgoing data phase, if any.
@@ -163,6 +243,59 @@ impl Policy {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn enum_desc(code: u16, datatype: u16, values: &[u128]) -> DevicePropDesc {
+        DevicePropDesc {
+            code,
+            datatype,
+            writable: true,
+            default: PropValue::UInt(values[0]),
+            current: PropValue::UInt(values[0]),
+            form: PropForm::Enum(values.iter().map(|v| PropValue::UInt(*v)).collect()),
+        }
+    }
+
+    #[test]
+    fn remote_settings_tier() {
+        use crate::dataset::datatype::{UINT16, UINT32};
+        let r = RemoteSettings::from_descs(&[
+            // As the X-T200 lists them (0x902B, cap-wifi-20261020-app).
+            enum_desc(prop::WHITE_BALANCE, UINT16, &[2, 4, 0x8006]),
+            // Offered by the camera, but direct writes are refused: not in the tier.
+            enum_desc(
+                prop::EXPOSURE_BIAS_COMPENSATION,
+                UINT16,
+                &[0xFEB3, 0, 0x14D],
+            ),
+            enum_desc(prop::FUJI_ISO, UINT32, &[0x8000_0C80, 0x320]),
+            // Writable and listed, but not one of the settings: stays refused.
+            enum_desc(prop::CAPTURE_DELAY, UINT16, &[0, 2, 4]),
+        ]);
+        let p = Policy::default();
+        let set = |prop: u16, data: &[u8], r: Option<&RemoteSettings>| {
+            p.check_with(op::SET_DEVICE_PROP_VALUE, Some(prop as u32), Some(data), r)
+        };
+        assert_eq!(
+            r.encode(prop::WHITE_BALANCE, 0x8006),
+            Some(vec![0x06, 0x80])
+        );
+        assert_eq!(r.encode(prop::EXPOSURE_BIAS_COMPENSATION, 0xFEB3), None);
+        assert_eq!(r.encode(prop::FUJI_ISO, 0x320), Some(vec![0x20, 3, 0, 0]));
+        assert_eq!(r.encode(prop::FUJI_ISO, 0x321), None); // not offered
+        assert_eq!(r.encode(prop::CAPTURE_DELAY, 2), None);
+        assert!(set(prop::FUJI_ISO, &[0x20, 3, 0, 0], Some(&r)).is_ok());
+        // Without the tier, or with a value the camera did not offer: refused.
+        assert!(set(prop::FUJI_ISO, &[0x20, 3, 0, 0], None).is_err());
+        assert!(set(prop::FUJI_ISO, &[0x21, 3, 0, 0], Some(&r)).is_err());
+        assert!(set(prop::FUJI_ISO, &[0x20, 3], Some(&r)).is_err());
+        assert!(set(prop::CAPTURE_DELAY, &[2, 0], Some(&r)).is_err());
+        // The tier never opens up anything else.
+        assert!(set(prop::FUJI_RESET_SETTING, &[0, 0], Some(&r)).is_err());
+        assert!(
+            p.check_with(op::FORMAT_STORE, None, None, Some(&r))
+                .is_err()
+        );
+    }
 
     #[test]
     fn vendor_ops_must_be_identified() {

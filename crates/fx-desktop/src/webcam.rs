@@ -78,6 +78,10 @@ pub enum Msg {
     Cursor(Option<(f32, f32)>),
     /// Click on the picture: focus there.
     Tap,
+    /// Change a camera setting to a value it offered.
+    Set(u16, u32),
+    /// Put the settings back as they were when live view started.
+    Undo,
 }
 
 #[derive(Default)]
@@ -190,6 +194,14 @@ impl WebcamPage {
                 self.remote.focus_at_cursor();
                 Task::none()
             }
+            Msg::Set(code, value) => {
+                self.remote.set(code, value);
+                Task::none()
+            }
+            Msg::Undo => {
+                self.remote.undo();
+                Task::none()
+            }
             Msg::Event(StreamEvent::Area(top, bottom)) => {
                 self.area = (top, bottom);
                 Task::none()
@@ -248,6 +260,10 @@ impl WebcamPage {
         self.format = "Wi-Fi 640×480 (demo, no camera)".into();
         let (tx, _rx) = mpsc::channel(1);
         self.remote.apply(remote::Update::Ready(tx), None);
+        self.remote.apply(
+            remote::Update::Props(std::sync::Arc::new(remote::sample_controls())),
+            None,
+        );
         let values = [
             (fx_proto::codes::properties::EXPOSURE_PROGRAM_MODE, 2),
             (
@@ -422,9 +438,40 @@ impl WebcamPage {
         .into()
     }
 
-    /// Readout, shutter button and the last shot.
+    /// Settings, shutter button, status and the last shot.
     fn remote_bar(&self) -> Element<'_, Msg> {
+        use fx_proto::codes::properties as prop;
         let r = &self.remote;
+        let controls = r.controls();
+        let mut settings = row![].spacing(14).align_y(iced::Center);
+        for c in &controls {
+            let name = match c.code {
+                prop::FUJI_ISO => "ISO",
+                prop::WHITE_BALANCE => "White balance",
+                prop::FUJI_FILM_SIMULATION => "Film",
+                _ => "",
+            };
+            let control: Element<'_, Msg> =
+                pick_list(c.choices.clone(), c.current.clone(), |x: remote::Choice| {
+                    Msg::Set(x.code, x.value)
+                })
+                .text_size(13)
+                .padding([4, 8])
+                .into();
+            settings = settings.push(
+                row![text(name).size(12).style(text::secondary), control]
+                    .spacing(6)
+                    .align_y(iced::Center),
+            );
+        }
+        settings = settings.push(space().width(Fill));
+        if !r.changed().is_empty() {
+            settings = settings.push(
+                button(text("Undo changes").size(13))
+                    .style(button::secondary)
+                    .on_press(Msg::Undo),
+            );
+        }
         let shutter = button(
             text(if r.shooting {
                 "Taking photo…"
@@ -435,28 +482,32 @@ impl WebcamPage {
         )
         .padding([8, 20])
         .on_press_maybe((!r.shooting).then_some(Msg::Shoot));
-        let mut bar = row![
-            column![
-                text(r.readout()).size(13),
-                text(r.note.clone().unwrap_or_else(|| {
-                    "Click the picture to focus there · Space takes a photo".into()
-                }))
-                .size(12)
-                .style(text::secondary),
-            ]
-            .spacing(2),
+        settings = settings.push(shutter);
+
+        let status = if controls.is_empty() {
+            r.readout()
+        } else {
+            r.status_line()
+        };
+        let mut info = row![
+            text(status).size(12),
+            text(r.note.clone().unwrap_or_else(|| {
+                "Click the picture to focus there · Space takes a photo".into()
+            }))
+            .size(12)
+            .style(text::secondary),
             space().width(Fill),
         ]
-        .spacing(12)
+        .spacing(16)
         .align_y(iced::Center);
         if let Some(shot) = &r.last_shot {
-            bar = bar.push(
+            info = info.push(
                 image(shot.clone())
-                    .height(48)
+                    .height(40)
                     .content_fit(ContentFit::Contain),
             );
         }
-        bar.push(shutter).into()
+        column![settings, info].spacing(6).into()
     }
 }
 

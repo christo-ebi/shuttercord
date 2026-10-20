@@ -5,7 +5,7 @@ use fx_proto::{
     codes::{self, operations as op, properties as fprop, responses as rc},
     container::{HEADER_LEN, data_header},
     dataset::{DeviceInfo, DevicePropDesc, ObjectInfo, StorageInfo},
-    policy::{Blocked, Policy},
+    policy::{Blocked, Policy, RemoteSettings},
 };
 use fx_transport::{PtpTransport, TransportError};
 
@@ -55,6 +55,8 @@ pub struct PtpSession<T: PtpTransport> {
     session_open: bool,
     leftover: Vec<u8>,
     device_info: Option<DeviceInfo>,
+    /// Camera settings writable in remote mode (fx_proto::policy::RemoteSettings).
+    remote_settings: Option<RemoteSettings>,
 }
 
 impl<T: PtpTransport> PtpSession<T> {
@@ -66,6 +68,7 @@ impl<T: PtpTransport> PtpSession<T> {
             session_open: false,
             leftover: Vec::new(),
             device_info: None,
+            remote_settings: None,
         }
     }
 
@@ -151,7 +154,12 @@ impl<T: PtpTransport> PtpSession<T> {
         data_out: Option<&[u8]>,
         sink: &mut (dyn FnMut(&[u8], u64) + Send),
     ) -> Result<Response, SessionError> {
-        self.policy.check(code, params.first().copied(), data_out)?;
+        self.policy.check_with(
+            code,
+            params.first().copied(),
+            data_out,
+            self.remote_settings.as_ref(),
+        )?;
         // Operations outside a session, including OpenSession itself, use transaction ID 0.
         let tid = if self.session_open { self.next_tid } else { 0 };
         self.leftover.clear();
@@ -491,6 +499,7 @@ impl<T: PtpTransport> PtpSession<T> {
     }
 
     pub async fn terminate_open_capture(&mut self, tid: u32) -> Result<(), SessionError> {
+        self.remote_settings = None;
         self.transaction(op::TERMINATE_OPEN_CAPTURE, &[tid], None, &mut |_, _| {})
             .await
             .map(|_| ())
@@ -502,6 +511,35 @@ impl<T: PtpTransport> PtpSession<T> {
     pub async fn fuji_remote_props(&mut self) -> Result<Vec<DevicePropDesc>, SessionError> {
         let raw = self.get_data(op::FUJI_REMOTE_PROP_DESCS, &[]).await?;
         Ok(fx_proto::dataset::decode_fuji_prop_desc_list(&raw)?)
+    }
+
+    /// Open the remote-settings tier with the camera's control list (from
+    /// [`Self::fuji_remote_props`]), replacing any earlier one. Only for remote mode;
+    /// it is dropped again by TerminateOpenCapture.
+    pub fn allow_remote_settings(&mut self, controls: &[DevicePropDesc]) {
+        self.remote_settings = Some(RemoteSettings::from_descs(controls));
+    }
+
+    /// Set exposure compensation, ISO, white balance or film simulation, to one of
+    /// the values the camera offered (refused by the policy otherwise).
+    pub async fn set_remote_setting(
+        &mut self,
+        property: u16,
+        value: u32,
+    ) -> Result<(), SessionError> {
+        let data = self
+            .remote_settings
+            .as_ref()
+            .and_then(|r| r.encode(property, value))
+            .ok_or(Blocked::RemoteValue(property, value))?;
+        self.transaction(
+            op::SET_DEVICE_PROP_VALUE,
+            &[property as u32],
+            Some(&data),
+            &mut |_, _| {},
+        )
+        .await
+        .map(|_| ())
     }
 
     /// Focus at a point (Fuji 0x9026). The camera reports `FujiFocusStatus` (0xD209)
@@ -525,11 +563,28 @@ impl<T: PtpTransport> PtpSession<T> {
     /// InitiateCapture(0, 0) in remote mode: takes a photo onto the card. Works
     /// over Wi-Fi although DeviceInfo does not list it. Returns the transaction ID,
     /// which the capture events on port 55741 carry (0xC004, 0xC001, CaptureComplete).
+    ///
+    /// Right after a setting change or a previous photo the camera answers
+    /// DeviceBusy for a moment (spec/wifi.md); this retries for up to 8 s.
     pub async fn fuji_initiate_capture(&mut self) -> Result<u32, SessionError> {
-        let tid = self.next_tid;
-        self.transaction(op::INITIATE_CAPTURE, &[0, 0], None, &mut |_, _| {})
-            .await?;
-        Ok(tid)
+        let give_up = std::time::Instant::now() + std::time::Duration::from_secs(8);
+        loop {
+            let tid = self.next_tid;
+            match self
+                .transaction(op::INITIATE_CAPTURE, &[0, 0], None, &mut |_, _| {})
+                .await
+            {
+                Ok(_) => return Ok(tid),
+                Err(e)
+                    if e.response_code() == Some(rc::DEVICE_BUSY)
+                        && std::time::Instant::now() < give_up =>
+                {
+                    tracing::debug!("InitiateCapture: camera busy, retrying");
+                    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+                }
+                Err(e) => return Err(e),
+            }
+        }
     }
 
     /// Fuji 0x9022, which the official app sends once the camera reports the
@@ -538,6 +593,21 @@ impl<T: PtpTransport> PtpSession<T> {
         self.transaction(op::FUJI9022, &[], None, &mut |_, _| {})
             .await
             .map(|_| ())
+    }
+
+    /// From remote mode (after TerminateOpenCapture) to the gallery, as the official
+    /// app does: CameraState 6, ClientState 11, RemoteGetObjectVersion 5. Returns
+    /// the object count; objects are handles 1..=N, 1 the newest.
+    pub async fn fuji_wifi_remote_to_gallery(&mut self) -> Result<u32, SessionError> {
+        self.set_prop_u16(fprop::FUJI_CAMERA_STATE, 6).await?;
+        self.set_prop_u16(fprop::FUJI_CLIENT_STATE, 11).await?;
+        self.set_prop_u32(fprop::FUJI_REMOTE_GET_OBJECT_VERSION, 5)
+            .await?;
+        let ev = self.fuji_events().await?;
+        Ok(ev
+            .iter()
+            .find(|(p, _)| *p == fprop::FUJI_OBJECT_COUNT)
+            .map_or(0, |(_, v)| *v))
     }
 
     /// Files as handles 1..=count (how the camera numbers objects over Wi-Fi).
@@ -675,6 +745,52 @@ mod tests {
         assert_eq!(err.response_code(), Some(rc::NO_THUMBNAIL_PRESENT));
         let err = s.object_info(12345).await.unwrap_err();
         assert_eq!(err.response_code(), Some(rc::INVALID_OBJECT_HANDLE));
+    }
+
+    #[tokio::test]
+    async fn remote_settings_only_offered_values() {
+        use fx_proto::dataset::{PropForm, PropValue, datatype};
+        let mut s = opened(2, Policy::default()).await;
+        let iso = |s: &mut PtpSession<SimCamera>| {
+            s.transport()
+                .log
+                .iter()
+                .filter(|c| **c == op::SET_DEVICE_PROP_VALUE)
+                .count()
+        };
+        // Outside remote mode: refused before anything is sent.
+        let err = s
+            .set_remote_setting(fprop::FUJI_ISO, 0x320)
+            .await
+            .unwrap_err();
+        assert!(matches!(
+            err,
+            SessionError::Blocked(Blocked::RemoteValue(..))
+        ));
+        s.allow_remote_settings(&[DevicePropDesc {
+            code: fprop::FUJI_ISO,
+            datatype: datatype::UINT32,
+            writable: true,
+            default: PropValue::UInt(0x320),
+            current: PropValue::UInt(0x320),
+            form: PropForm::Enum(vec![PropValue::UInt(0x320), PropValue::UInt(0x640)]),
+        }]);
+        let err = s
+            .set_remote_setting(fprop::FUJI_ISO, 0x321)
+            .await
+            .unwrap_err();
+        assert!(matches!(err, SessionError::Blocked(_)));
+        assert_eq!(iso(&mut s), 0, "refused writes must not reach the camera");
+        // An offered value is sent (the simulator may still refuse the property).
+        let _ = s.set_remote_setting(fprop::FUJI_ISO, 0x640).await;
+        assert_eq!(iso(&mut s), 1);
+        // Leaving remote mode closes the tier.
+        let _ = s.terminate_open_capture(1).await;
+        let err = s
+            .set_remote_setting(fprop::FUJI_ISO, 0x640)
+            .await
+            .unwrap_err();
+        assert!(matches!(err, SessionError::Blocked(_)));
     }
 
     #[tokio::test]

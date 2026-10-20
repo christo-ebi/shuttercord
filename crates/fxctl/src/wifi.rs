@@ -74,6 +74,24 @@ pub enum WifiCommand {
         #[arg(long)]
         interface: Option<String>,
     },
+    /// Check remote shooting end to end: for each trial change one setting (or the
+    /// focus point), take a photo, then read every photo's metadata back and compare
+    /// with what was requested. Settings are put back afterwards. Each trial adds a
+    /// photo to the card, so without --yes this only prints the plan.
+    RemoteTest {
+        /// Groups to run: iso, ev, wb, film, focus.
+        #[arg(long, value_delimiter = ',', default_values_t = ["iso", "ev", "wb", "film", "focus"].map(String::from))]
+        only: Vec<String>,
+        /// Take the photos (each trial adds one to the card).
+        #[arg(long)]
+        yes: bool,
+        /// Where the report and photo headers go.
+        #[arg(long, default_value = "captures/wifi/remote-test")]
+        out: PathBuf,
+        /// Wi-Fi interface (default: the first Wi-Fi device).
+        #[arg(long)]
+        interface: Option<String>,
+    },
     /// Start live view over Wi-Fi, receive frames, save a few JPEGs and report the rate.
     Live {
         /// How many frames to receive.
@@ -95,6 +113,12 @@ pub async fn run(cmd: &WifiCommand) -> Result<()> {
             out,
             interface,
         } => live(*frames, out, interface.as_deref()).await,
+        WifiCommand::RemoteTest {
+            only,
+            yes,
+            out,
+            interface,
+        } => crate::remote_test::run(only, *yes, out, interface.as_deref()).await,
         WifiCommand::RemoteProbe {
             watch,
             scan,

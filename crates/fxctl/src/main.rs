@@ -11,6 +11,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+mod remote_test;
 mod wifi;
 
 use anyhow::{Context, Result, bail};
@@ -78,6 +79,8 @@ enum Command {
     ProplistTest,
     /// Show ObjectInfo for object handles (read-only).
     Objinfo { handles: Vec<u32> },
+    /// Print a JPEG's EXIF: ISO, exposure bias and Fujifilm maker-note tags (no camera).
+    Exif { files: Vec<PathBuf> },
     /// Read raw property values by code, e.g. `getprop 0xD212 0xDF00` (read-only).
     /// 0xD212 (Fuji event list) is decoded as (property, value) pairs.
     Getprop { codes: Vec<String> },
@@ -281,6 +284,24 @@ async fn main() -> Result<()> {
             s.prepare_files().await?;
             proplist_test(&mut s).await;
             s.close().await.ok();
+            Ok(())
+        }
+        Command::Exif { files } => {
+            for f in files {
+                let data = std::fs::read(f)?;
+                match fx_proto::exif::from_jpeg(&data) {
+                    None => println!("{}: no EXIF", f.display()),
+                    Some(e) => {
+                        println!("{}:", f.display());
+                        for (t, v) in &e.tags {
+                            println!("  {t:04X}  {v}");
+                        }
+                        for (t, v) in &e.fuji {
+                            println!("  fuji {t:04X}  {v}");
+                        }
+                    }
+                }
+            }
             Ok(())
         }
         Command::Objinfo { handles } => {

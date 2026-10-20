@@ -311,6 +311,67 @@ row (0–7) of a grid over the visible picture (the 16:9 area inside the letterb
 this app by tapping the four corners (2026-10-20). Whether `0x902E` with another
 parameter steps upwards is unconfirmed.
 
+## Remote settings checked against the photos (2026-10-20)
+
+`fxctl wifi remote-test` changes one setting (or the focus point) per photo, then
+reads each photo's EXIF and Fujifilm maker notes back (first 256 KB, in gallery
+mode). Two runs, 86 trials; reports in `captures/wifi/remote-test*/` (not committed:
+the maker notes hold serial numbers).
+
+- **Busy after a change.** Right after a setting change or a photo, InitiateCapture
+  answers **DeviceBusy (`0x2019`)** for up to a few seconds. Retrying every 0.3 s
+  works (`fx-session` retries for up to 8 s).
+- **ISO (`D02A`)**: 200, 800 and 3200 match EXIF ISO; Auto up to 1600 gave ISO 1600.
+- **Exposure compensation (`5010`)**: a direct SetDevicePropValue is refused with
+  **IncompleteTransfer (`0x2007`)** and the photo keeps the old bias. The official
+  app uses `0x902E` instead (param 0 = −⅓ EV); the step up is not known yet.
+- **White balance (`5005`)** → maker note `0x1002`:
+
+| `5005` | `0x1002` | Name |
+| --- | --- | --- |
+| 2 | 0 | Auto |
+| 4 | `0x100` | Daylight |
+| 6 | `0x400` | Incandescent |
+| `0x8001` / `0x8002` / `0x8003` | `0x300` / `0x301` / `0x302` | Fluorescent 1 / 2 / 3 |
+| `0x8006` | `0x200` | Shade |
+| `0x800A` | `0x600` | Underwater |
+| `0x800B` | `0xFF0` | Colour temperature |
+| `0x800C` | `0xF00` | Custom |
+
+- **Film simulation (`D001`)** → maker notes `0x1401` (film mode) or, for
+  monochrome, `0x1003`. libgphoto2's numbering does **not** match the X-T200:
+
+| `D001` | Maker note | Name |
+| --- | --- | --- |
+| 1 | `0x1401` = 0 | PROVIA / Standard |
+| 2 | `0x1401` = `0x200` | Velvia / Vivid |
+| 3 | `0x1401` = `0x120` | ASTIA / Soft |
+| 4 | `0x1003` = `0x300` | Monochrome |
+| 5 | `0x1003` = `0x310` | Sepia |
+| 6 | `0x1401` = `0x501` | PRO Neg. Hi |
+| 7 | `0x1401` = `0x500` | PRO Neg. Std |
+| 8 | `0x1003` = `0x302` | Monochrome + Ye |
+| 9 | `0x1003` = `0x301` | Monochrome + R |
+| 10 | `0x1003` = `0x303` | Monochrome + G |
+| 11 | `0x1401` = `0x600` | Classic Chrome |
+
+  (Maker-note values read with the meanings in ExifTool's published Fujifilm tag
+  table; the names agree with how the live view looked.)
+- **Focus point (`D17C`)**, photo position from maker note `0x1023` (px on
+  6000 × 3376):
+  - Points are **1-based**: column 0 or row 0 is rejected and the camera resets to
+    the centre (7, 4); column 14 wrapped to 1; row 8 gave 0.
+  - Columns 4–10 on row 4 sit **404 px apart, centred** (column 7 at 2996 px);
+    rows 1–4 on column 7 sit **400 px apart** (row 1 at 485, row 4 at 1680), and
+    (1, 1) focused at 562, 485. So the 13 × 7 grid covers about 81 % × 83 % of the
+    picture, centred.
+  - Rows 5 and 6 focused one row lower than that spacing predicts (2468, 2869), and
+    columns 1–3 and 11–13 on row 4 and the corners (13, 1), (1, 7), (13, 7) produced
+    photos focused at the exact image centre (3003, 1688) although the camera kept
+    the point and reported focus. The scene there was a plain wall; a sweep over a
+    textured target should tell whether the camera falls back to the centre when
+    contrast detection finds nothing.
+
 ## Speed and resized images (2026-10-18)
 
 `fxctl --wifi bench 1` on a 7.05 MB JPEG; link: channel 6, signal −51 dBm, PHY
