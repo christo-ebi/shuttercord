@@ -33,7 +33,7 @@ pub use ble::{
     BleCentralFfi, BleConnection, BleDevice, BleLinkFfi, NotificationSink, normalize_uuid,
 };
 pub use camera::{Camera, CameraInfo, PhotoInfo, PhotoKind, open_simulated_camera};
-pub use companion::{Companion, GeoLocation, SavedCamera, SyncReport};
+pub use companion::{CompanionCore, GeoLocation, SavedCamera, SyncReport};
 pub use error::{CameraError, PlatformError};
 pub use import::{
     ImportCancel, ImportEvent, ImportFailure, ImportListener, ImportSinkFfi, ImportSummary,

@@ -1,8 +1,8 @@
 //! The app's entry point: saved cameras, pairing, clock/location sync, and
 //! connecting over Wi-Fi to the gallery or to remote shooting.
 //!
-//! Construct one [`Companion`] per process with the phone's seams
-//! ([`Companion::new`]) or the simulator ([`Companion::simulated`]).
+//! Construct one [`CompanionCore`] per process with the phone's seams
+//! ([`CompanionCore::new`]) or the simulator ([`CompanionCore::simulated`]).
 //!
 //! Cancelling a pairing, sync or connect coroutine aborts it: whatever was
 //! opened (GATT connection, camera network, session) is closed in the background.
@@ -69,7 +69,7 @@ enum Backend {
 }
 
 #[derive(uniffi::Object)]
-pub struct Companion {
+pub struct CompanionCore {
     backend: Backend,
     store: PathBuf,
     client_name: String,
@@ -110,7 +110,7 @@ fn saved(p: &fx_store::Pairing) -> SavedCamera {
     }
 }
 
-impl Companion {
+impl CompanionCore {
     fn build(backend: Backend, store_dir: String, client_name: String) -> Arc<Self> {
         let name: String = client_name.trim().chars().take(CLIENT_NAME_MAX).collect();
         Arc::new(Self {
@@ -179,7 +179,7 @@ impl Companion {
 }
 
 #[uniffi::export(async_runtime = "tokio")]
-impl Companion {
+impl CompanionCore {
     /// The real thing: Kotlin's Bluetooth and Wi-Fi, pairings saved in `store_dir`
     /// (e.g. `context.filesDir`), registering with cameras as `client_name`
     /// (e.g. the phone's model; at most 26 characters are used).
@@ -339,7 +339,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn simulated_pair_sync_connect_and_forget() {
         let dir = store_dir("sim");
-        let c = Companion::simulated(dir.clone());
+        let c = CompanionCore::simulated(dir.clone());
         assert!(c.saved_cameras().unwrap().is_empty());
         assert!(matches!(
             c.clone().connect_gallery(None, None).await,
@@ -399,7 +399,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_cancelled_connect_reports_cancelled() {
         let dir = store_dir("cancel");
-        let c = Companion::simulated(dir.clone());
+        let c = CompanionCore::simulated(dir.clone());
         c.clone().pair(5, None).await.unwrap();
         // Dropped straight away: the task is aborted, nothing is left running.
         let _ = tokio::time::timeout(Duration::ZERO, c.clone().connect_gallery(None, None)).await;
