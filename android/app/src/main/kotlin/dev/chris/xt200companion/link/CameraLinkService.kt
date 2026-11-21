@@ -42,14 +42,11 @@ class CameraLinkService : Service() {
         when (intent?.action) {
             ACTION_DISCONNECT -> cameras.disconnect()
             ACTION_STOP_IMPORT -> cameras.stopImport()
+            ACTION_STOP_SHARING -> cameras.setShareLocation(false)
         }
         val status = cameras.link.value
         // Must be called promptly after startForegroundService, even if we stop right away.
-        startForeground(
-            NOTIFICATION_ID,
-            notification(status ?: LinkStatus("Disconnecting", "")),
-            ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE,
-        )
+        goForeground(status ?: LinkStatus("Disconnecting", ""))
         if (!watching) {
             watching = true
             scope.launch {
@@ -57,6 +54,8 @@ class CameraLinkService : Service() {
                     if (s == null) {
                         stopForeground(STOP_FOREGROUND_REMOVE)
                         stopSelf()
+                    } else if (types(s) != foregroundTypes) {
+                        goForeground(s)
                     } else {
                         getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, notification(s))
                     }
@@ -64,6 +63,31 @@ class CameraLinkService : Service() {
             }
         }
         return START_NOT_STICKY
+    }
+
+    /** The foreground types [foregroundTypes] was last started with. */
+    private var foregroundTypes = -1
+
+    /** Location sharing adds the location type, so fixes keep coming with the screen off. */
+    private fun types(s: LinkStatus): Int {
+        var t = ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
+        if (s.withLocation && hasLocationPermission()) t = t or ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION
+        return t
+    }
+
+    private fun goForeground(s: LinkStatus) {
+        val wanted = types(s)
+        try {
+            startForeground(NOTIFICATION_ID, notification(s), wanted)
+            foregroundTypes = wanted
+        } catch (e: SecurityException) {
+            // The location type can only be added while the app is visible: carry on
+            // without it (sharing then pauses its fixes while the app is in the background).
+            Log.w(TAG, "foreground without location", e)
+            startForeground(NOTIFICATION_ID, notification(s), ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE)
+            // Try again with the next status change.
+            foregroundTypes = ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
+        }
     }
 
     override fun onDestroy() {
@@ -80,6 +104,8 @@ class CameraLinkService : Service() {
         )
         val action = if (s.importing) {
             NotificationCompat.Action(0, "Stop import", self(ACTION_STOP_IMPORT, 1))
+        } else if (s.sharingOnly) {
+            NotificationCompat.Action(0, "Stop sharing", self(ACTION_STOP_SHARING, 3))
         } else {
             NotificationCompat.Action(0, "Disconnect", self(ACTION_DISCONNECT, 2))
         }
@@ -111,6 +137,7 @@ class CameraLinkService : Service() {
         private const val NOTIFICATION_ID = 1
         private const val ACTION_DISCONNECT = "disconnect"
         private const val ACTION_STOP_IMPORT = "stop-import"
+        private const val ACTION_STOP_SHARING = "stop-sharing"
 
         /**
          * Start the service whenever the app holds a link. Call once, from the
@@ -121,7 +148,7 @@ class CameraLinkService : Service() {
             val nm = context.getSystemService(NotificationManager::class.java)
             nm.createNotificationChannel(
                 NotificationChannel(CHANNEL, "Camera connection", NotificationManager.IMPORTANCE_LOW).apply {
-                    description = "Shown while the app is connected to the camera or importing photos."
+                    description = "Shown while the app is connected to the camera, importing photos or sharing your location with it."
                     setShowBadge(false)
                 },
             )

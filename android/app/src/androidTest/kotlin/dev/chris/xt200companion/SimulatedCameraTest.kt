@@ -12,7 +12,9 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.center
 import androidx.compose.ui.test.doubleClick
 import androidx.compose.ui.test.longClick
+import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.pinch
 import androidx.compose.ui.test.swipeLeft
@@ -32,7 +34,11 @@ import org.junit.runner.RunWith
 @RunWith(AndroidJUnit4::class)
 class SimulatedCameraTest {
     @get:Rule(order = 0)
-    val notifications: GrantPermissionRule = GrantPermissionRule.grant(android.Manifest.permission.POST_NOTIFICATIONS)
+    val notifications: GrantPermissionRule = GrantPermissionRule.grant(
+        android.Manifest.permission.POST_NOTIFICATIONS,
+        android.Manifest.permission.ACCESS_FINE_LOCATION,
+        android.Manifest.permission.ACCESS_COARSE_LOCATION,
+    )
 
     @get:Rule(order = 1)
     val rule = createAndroidComposeRule<MainActivity>()
@@ -43,6 +49,7 @@ class SimulatedCameraTest {
         rule.runOnUiThread {
             val cameras = (rule.activity.application as XtApplication).cameras
             cameras.useSimulator(true)
+            cameras.setShareLocation(false)
             cameras.forget()
         }
         rule.waitUntilExactlyOneExists(hasText("Explore with a simulated camera"), timeoutMillis = 10_000)
@@ -135,6 +142,27 @@ class SimulatedCameraTest {
         rule.onNodeWithText("Sync now").performClick()
         rule.waitUntilExactlyOneExists(hasText("Camera clock set from this phone"), timeoutMillis = 30_000)
         rule.waitUntilExactlyOneExists(hasText("Set just now"), timeoutMillis = 2_000)
+    }
+
+    /**
+     * Share the phone's location (the emulator's GPS fix): the simulated camera asks
+     * for it, sharing pauses for a Wi-Fi connection and comes back after it.
+     */
+    @Test
+    fun shareLocation() {
+        pairSimulated()
+        rule.onNodeWithTag("share-location").performScrollTo().performClick()
+        rule.waitUntilExactlyOneExists(hasText("Sharing · sent just now"), timeoutMillis = 30_000)
+
+        rule.onNodeWithText("Gallery").performScrollTo().performClick()
+        rule.waitUntilExactlyOneExists(hasContentDescription("Photo 1"), timeoutMillis = 15_000)
+        rule.onNodeWithContentDescription("Back").performClick()
+        rule.onNodeWithTag("location-status").performScrollTo().assertTextEquals("Paused while the camera is busy")
+        rule.onNodeWithText("Disconnect").performScrollTo().performClick()
+        rule.waitUntilExactlyOneExists(hasText("Sharing · sent just now"), timeoutMillis = 30_000)
+
+        rule.onNodeWithTag("share-location").performScrollTo().performClick()
+        rule.waitUntilExactlyOneExists(hasText("Tag new photos with where you took them"), timeoutMillis = 5_000)
     }
 
     /** Import into MediaStore; a second import finds nothing new. */

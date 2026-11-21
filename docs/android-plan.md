@@ -179,6 +179,17 @@ dark theme, large-screen / foldable layouts.
   repository's `link` flow; all state lives in `CameraRepository`.
 - Simulated and real pairings live in separate stores (`files/simulator`,
   `files/phone`).
+- Location sharing (`fx_flow::geotag`, `CompanionCore.shareLocation`, a
+  `LocationFeed` that Kotlin fills from `LocationManager`): a long-lived BLE link
+  that answers `FujiGeotagRequest`/`FujiTimeRequest`, keeps alive every 5 s, sends
+  newer fixes (≥ 10 s apart) and refreshes every 60 s once the camera has asked,
+  and sends one fix unprompted after 10 s. The unprompted send and the resends go
+  beyond the captures: verify on the camera (EXIF GPS of a new photo). The
+  repository pauses the link for Wi-Fi connects, clock syncs and pairing (the
+  camera takes one Bluetooth client) and reconnects with a 5–60 s backoff. While
+  on, the service adds the `location` type, which only works if sharing was
+  started while the app was visible. Altitude is above sea level
+  (`AltitudeConverter` when the fix has only the GPS height).
 
 ## Running it from the command line
 
@@ -205,5 +216,7 @@ To check in the first session with the real camera:
 - Does a CompanionDeviceManager association, or an earlier approval, skip the
   system Wi-Fi approval dialog on later connects? Verify on the phone.
 - Does the BLE Wi-Fi handover avoid the camera's OK prompt? (plan §11)
-- Background auto-geotag: CDM presence lets the service start when the camera is
-  near; check battery cost.
+- Location sharing: does the X-T200 accept the geotag (EXIF GPS on new photos), is
+  the unprompted send needed or harmful, and what does the link cost in battery?
+  CDM presence could start sharing when the camera is near instead of holding a
+  link while it is off.

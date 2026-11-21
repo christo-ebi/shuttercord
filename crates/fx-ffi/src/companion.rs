@@ -66,6 +66,89 @@ pub struct GeoLocation {
     pub longitude: f64,
     /// Metres above sea level.
     pub altitude: i32,
+    /// When it was measured, Unix seconds (UTC); 0 = now.
+    pub time: i64,
+}
+
+impl From<GeoLocation> for fx_flow::geotag::Fix {
+    fn from(l: GeoLocation) -> Self {
+        Self {
+            latitude: l.latitude,
+            longitude: l.longitude,
+            altitude: l.altitude,
+            time: l.time,
+        }
+    }
+}
+
+/// The phone's latest location, for [`CompanionCore::share_location`]. Kotlin
+/// sets it from its location updates; the sharing link sends it on.
+#[derive(uniffi::Object)]
+pub struct LocationFeed {
+    tx: tokio::sync::watch::Sender<Option<fx_flow::geotag::Fix>>,
+}
+
+#[uniffi::export]
+impl LocationFeed {
+    #[uniffi::constructor]
+    pub fn new() -> Arc<Self> {
+        Arc::new(Self {
+            tx: tokio::sync::watch::channel(None).0,
+        })
+    }
+
+    /// A new location. Ignored if it is outside ±90/±180.
+    pub fn set(&self, location: GeoLocation) {
+        if (-90.0..=90.0).contains(&location.latitude)
+            && (-180.0..=180.0).contains(&location.longitude)
+        {
+            self.tx.send_replace(Some(location.into()));
+        }
+    }
+
+    /// No usable location any more (e.g. the permission was taken away).
+    pub fn clear(&self) {
+        self.tx.send_replace(None);
+    }
+}
+
+/// What the location-sharing link did, for the UI.
+#[derive(Debug, Clone, PartialEq, uniffi::Enum)]
+pub enum ShareEvent {
+    /// Connected over Bluetooth; waiting for the camera's requests.
+    Connected,
+    /// The camera asked for a location.
+    Asked,
+    /// The camera asked for the time and got it.
+    TimeSet,
+    /// A location went to the camera; `asked`: in answer to its request.
+    Sent { location: GeoLocation, asked: bool },
+}
+
+/// Receives [`ShareEvent`]s (Kotlin). Called from Rust worker threads.
+#[uniffi::export(with_foreign)]
+pub trait ShareListener: Send + Sync {
+    fn on_event(&self, event: ShareEvent);
+}
+
+impl From<fx_flow::geotag::ShareEvent> for ShareEvent {
+    fn from(e: fx_flow::geotag::ShareEvent) -> Self {
+        use fx_flow::geotag::ShareEvent as E;
+        match e {
+            E::Connected => Self::Connected,
+            E::Asked => Self::Asked,
+            E::TimeSet => Self::TimeSet,
+            E::Sent { fix, asked } => Self::Sent {
+                location: GeoLocation {
+                    latitude: fix.latitude,
+                    longitude: fix.longitude,
+                    altitude: fix.altitude,
+                    time: fix.time,
+                },
+                asked,
+            },
+        }
+    }
 }
 
 enum Backend {
@@ -334,6 +417,56 @@ impl CompanionCore {
         .await
     }
 
+    /// Stay connected over Bluetooth and share `feed`'s location with the camera
+    /// so it can geotag photos. Runs until the link drops (an error: call again to
+    /// reconnect) or the coroutine is cancelled. Disconnect it before Wi-Fi
+    /// connects or clock syncs: the camera takes one Bluetooth client at a time.
+    pub async fn share_location(
+        self: Arc<Self>,
+        address: Option<String>,
+        feed: Arc<LocationFeed>,
+        listener: Option<Arc<dyn ShareListener>>,
+        progress: Option<Arc<dyn ProgressListener>>,
+    ) -> Result<(), CameraError> {
+        let progress = ProgressSink::new(progress);
+        abortable(async move {
+            let pairing = self.pairing(address.as_deref())?;
+            let mut fixes = feed.tx.subscribe();
+            let mut on_event = move |e: fx_flow::geotag::ShareEvent| {
+                if let Some(l) = &listener {
+                    l.on_event(e.into());
+                }
+            };
+            let mut say = progress.say_fn();
+            let result = match &self.backend {
+                Backend::Phone { central, .. } => {
+                    fx_flow::geotag::share_location(
+                        &FfiCentral(central.clone()),
+                        &pairing,
+                        &mut fixes,
+                        &mut on_event,
+                        &mut say,
+                    )
+                    .await
+                }
+                Backend::Sim { ble } => {
+                    let mut ble = ble.clone();
+                    ble.asks_geotag = true;
+                    fx_flow::geotag::share_location(
+                        &ble,
+                        &pairing,
+                        &mut fixes,
+                        &mut on_event,
+                        &mut say,
+                    )
+                    .await
+                }
+            };
+            Ok(result?)
+        })
+        .await
+    }
+
     /// Connect over Wi-Fi to the camera's gallery (browse and import).
     pub async fn connect_gallery(
         self: Arc<Self>,
@@ -404,6 +537,7 @@ mod tests {
                     latitude: 12.97,
                     longitude: 77.59,
                     altitude: 900,
+                    time: 0,
                 }),
                 None,
             )
@@ -436,6 +570,48 @@ mod tests {
 
         assert!(c.forget(cam.address).unwrap());
         assert!(c.saved_cameras().unwrap().is_empty());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[derive(Default)]
+    struct Shared(std::sync::Mutex<Vec<ShareEvent>>);
+    impl ShareListener for Shared {
+        fn on_event(&self, event: ShareEvent) {
+            self.0.lock().unwrap().push(event);
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn simulated_location_sharing_runs_until_cancelled() {
+        let dir = store_dir("share");
+        let c = CompanionCore::simulated(dir.clone());
+        c.clone().pair(5, None).await.unwrap();
+        let feed = LocationFeed::new();
+        let here = GeoLocation {
+            latitude: 12.97,
+            longitude: 77.59,
+            altitude: 900,
+            time: 1_790_000_000,
+        };
+        feed.set(here);
+        feed.set(GeoLocation {
+            latitude: 95.0,
+            ..here
+        });
+        let events = Arc::new(Shared::default());
+        let run = c
+            .clone()
+            .share_location(None, feed.clone(), Some(events.clone()), None);
+        assert!(tokio::time::timeout(Duration::from_secs(20), run).await.is_err());
+        let got = events.0.lock().unwrap().clone();
+        assert_eq!(got[0], ShareEvent::Connected);
+        assert!(got.contains(&ShareEvent::Sent {
+            location: here,
+            asked: true
+        }));
+        // The link is free again for a Wi-Fi connect.
+        let g = c.clone().connect_gallery(None, None).await.unwrap();
+        g.end_session().await;
         std::fs::remove_dir_all(dir).unwrap();
     }
 

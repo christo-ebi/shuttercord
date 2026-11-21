@@ -1,7 +1,10 @@
 package dev.chris.xt200companion.ui
 
 import android.Manifest
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.provider.Settings
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.Composable
@@ -22,7 +25,10 @@ import dev.chris.xt200companion.data.CameraRepository
 import dev.chris.xt200companion.data.ConnectionState
 import dev.chris.xt200companion.data.ImportState
 import dev.chris.xt200companion.link.BLUETOOTH_PERMISSIONS
+import dev.chris.xt200companion.link.LOCATION_PERMISSIONS
 import dev.chris.xt200companion.link.hasBluetoothPermissions
+import dev.chris.xt200companion.link.hasLocationPermission
+import dev.chris.xt200companion.ui.home.LocationState
 import dev.chris.xt200companion.ui.gallery.GalleryScreen
 import dev.chris.xt200companion.ui.home.ClockState
 import dev.chris.xt200companion.ui.home.HomeActions
@@ -54,6 +60,9 @@ fun XtApp(cameras: CameraRepository) {
     val clockSetAt by cameras.clockSetAt.collectAsStateWithLifecycle()
     val syncingClock by cameras.syncingClock.collectAsStateWithLifecycle()
     val clockOnConnect by cameras.clockOnConnect.collectAsStateWithLifecycle()
+    val shareOn by cameras.shareLocationOn.collectAsStateWithLifecycle()
+    val share by cameras.locationShare.collectAsStateWithLifecycle()
+    val locationSentAt by cameras.locationSentAt.collectAsStateWithLifecycle()
 
     // Permissions are asked right before the first action that needs them, in one
     // dialog: "Nearby devices" (the real camera needs it; the simulator doesn't) and
@@ -81,6 +90,23 @@ fun XtApp(cameras: CameraRepository) {
         askedNotifications = true
         afterPermissions = action
         permissions.launch((nearby + notify).toTypedArray())
+    }
+
+    // Location sharing asks for location (and notifications, for the ongoing notice).
+    val locationPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+        cameras.refreshPermissions()
+        if (!context.hasLocationPermission()) cameras.say("Allow location access so the camera can tag your photos.")
+    }
+    fun allowLocation() {
+        askedNotifications = true
+        val notify = listOf(Manifest.permission.POST_NOTIFICATIONS).filterNot(::granted)
+        val nearby = if (cameras.simulated.value) emptyList() else BLUETOOTH_PERMISSIONS.filterNot(::granted)
+        locationPermission.launch((LOCATION_PERMISSIONS.toList() + nearby + notify).toTypedArray())
+    }
+    // Permissions and the location setting can change in Settings while we're away.
+    LifecycleResumeEffect(Unit) {
+        cameras.refreshPermissions()
+        onPauseOrDispose {}
     }
 
     /** What to open once the connection started from Home is up: "gallery" or "import". */
@@ -138,6 +164,7 @@ fun XtApp(cameras: CameraRepository) {
                     simulated = simulated,
                     importing = importing,
                     clock = ClockState(clockSetAt, syncingClock, clockOnConnect),
+                    location = LocationState(shareOn, share, locationSentAt),
                     messages = cameras.messages,
                     actions = HomeActions(
                         onPair = {
@@ -172,6 +199,14 @@ fun XtApp(cameras: CameraRepository) {
                         onDisconnect = { cameras.disconnect() },
                         onSyncClock = { withPermissions { cameras.syncClock() } },
                         onClockOnConnect = { cameras.setClockOnConnect(it) },
+                        onShareLocation = { on ->
+                            cameras.setShareLocation(on)
+                            if (on && !context.hasLocationPermission()) allowLocation()
+                        },
+                        onAllowLocation = { allowLocation() },
+                        onLocationSettings = {
+                            context.startActivity(Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS))
+                        },
                         onForget = { cameras.forget() },
                         onLeaveSimulator = { cameras.useSimulator(false) },
                     ),

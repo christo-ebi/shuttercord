@@ -8,6 +8,7 @@
 //! can show it.
 
 pub mod clock;
+pub mod geotag;
 
 use std::{
     future::Future,

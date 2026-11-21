@@ -15,9 +15,14 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.semantics.Role
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Bluetooth
+import androidx.compose.material.icons.rounded.LocationOff
+import androidx.compose.material.icons.rounded.LocationOn
 import androidx.compose.material.icons.rounded.CameraAlt
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.LinkOff
@@ -70,6 +75,7 @@ import androidx.compose.ui.unit.dp
 import dev.chris.xt200companion.core.SavedCamera
 import dev.chris.xt200companion.data.ConnectionState
 import dev.chris.xt200companion.data.ImportState
+import dev.chris.xt200companion.data.LocationShare
 import dev.chris.xt200companion.data.modelName
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
@@ -84,6 +90,9 @@ class HomeActions(
     val onDisconnect: () -> Unit,
     val onSyncClock: () -> Unit,
     val onClockOnConnect: (Boolean) -> Unit,
+    val onShareLocation: (Boolean) -> Unit,
+    val onAllowLocation: () -> Unit,
+    val onLocationSettings: () -> Unit,
     val onForget: () -> Unit,
     val onLeaveSimulator: () -> Unit,
 )
@@ -95,6 +104,7 @@ fun HomeScreen(
     simulated: Boolean,
     importing: ImportState,
     clock: ClockState,
+    location: LocationState,
     messages: Flow<String>,
     actions: HomeActions,
 ) {
@@ -133,7 +143,7 @@ fun HomeScreen(
             CameraCard(saved, state)
             AnimatedContent(targetState = saved != null, label = "actions") { paired ->
                 if (paired) {
-                    CameraActions(state, importing, clock, actions)
+                    CameraActions(state, importing, clock, location, actions)
                 } else {
                     SetupActions(actions)
                 }
@@ -309,7 +319,13 @@ private fun BigButton(label: String, icon: ImageVector, enabled: Boolean, tonal:
 }
 
 @Composable
-private fun CameraActions(state: ConnectionState, importing: ImportState, clock: ClockState, actions: HomeActions) {
+private fun CameraActions(
+    state: ConnectionState,
+    importing: ImportState,
+    clock: ClockState,
+    location: LocationState,
+    actions: HomeActions,
+) {
     val idle = state !is ConnectionState.Connecting
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -322,6 +338,7 @@ private fun CameraActions(state: ConnectionState, importing: ImportState, clock:
         }
         ActionTile(importLabel, Icons.Rounded.Download, enabled = idle || importing is ImportState.Running, onClick = actions.onImport, Modifier.fillMaxWidth())
         ClockCard(clock, connected = state is ConnectionState.Connected, busy = !idle, actions)
+        LocationCard(location, actions)
         AnimatedContent(targetState = state is ConnectionState.Idle || state is ConnectionState.Failed, label = "link") { off ->
             if (!off) {
                 OutlinedButton(onClick = actions.onDisconnect, modifier = Modifier.fillMaxWidth()) {
@@ -410,16 +427,101 @@ private fun ClockCard(clock: ClockState, connected: Boolean, busy: Boolean, acti
                     FilledTonalButton(onClick = actions.onSyncClock, enabled = !connected && !busy) { Text("Sync now") }
                 }
             }
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    "Set it every time the app connects",
-                    style = MaterialTheme.typography.bodyMedium,
-                    modifier = Modifier.weight(1f),
+            SwitchRow("Set it every time the app connects", clock.onConnect, actions.onClockOnConnect, "clock-on-connect")
+        }
+    }
+}
+
+/** A label and a switch; the whole row toggles. */
+@Composable
+private fun SwitchRow(label: String, checked: Boolean, onChange: (Boolean) -> Unit, tag: String) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(MaterialTheme.shapes.small)
+            .toggleable(value = checked, role = Role.Switch, onValueChange = onChange)
+            .testTag(tag),
+    ) {
+        Text(label, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+        Switch(checked = checked, onCheckedChange = null)
+    }
+}
+
+/** Location sharing as Home shows it. */
+data class LocationState(
+    val on: Boolean,
+    val share: LocationShare,
+    /** When a location last went to the camera (epoch ms). */
+    val sentAt: Long?,
+)
+
+/** "5 minutes ago", or "just now" within the first minute (`now` ticks once a minute). */
+private fun ago(at: Long, now: Long): String {
+    val n = maxOf(now, at)
+    return if (n - at < 60_000) "just now" else DateUtils.getRelativeTimeSpanString(at, n, DateUtils.MINUTE_IN_MILLIS).toString()
+}
+
+@Composable
+private fun LocationCard(location: LocationState, actions: HomeActions) {
+    val now by produceState(System.currentTimeMillis()) {
+        while (true) {
+            delay(60_000)
+            value = System.currentTimeMillis()
+        }
+    }
+    val share = location.share
+    val status = when (share) {
+        LocationShare.Off -> "Tag new photos with where you took them"
+        LocationShare.NeedsPermission -> "Allow location access to share it"
+        LocationShare.PhoneLocationOff -> "Location is off on this phone"
+        LocationShare.Paused -> "Paused while the camera is busy"
+        LocationShare.Connecting -> "Connecting to the camera…"
+        is LocationShare.Retrying -> "Camera off or out of reach · trying again"
+        is LocationShare.Sharing -> when {
+            location.sentAt != null -> "Sharing · sent " + ago(location.sentAt, now)
+            !share.haveFix -> "Waiting for this phone's location…"
+            else -> "Connected · waiting for the camera to ask"
+        }
+    }
+    Card(
+        shape = MaterialTheme.shapes.large,
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+        modifier = Modifier.fillMaxWidth().animateContentSize(),
+    ) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                Icon(
+                    if (share is LocationShare.Sharing) Icons.Rounded.LocationOn else Icons.Rounded.LocationOff,
+                    contentDescription = null,
+                    tint = if (share is LocationShare.Sharing) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                Switch(
-                    checked = clock.onConnect,
-                    onCheckedChange = actions.onClockOnConnect,
-                    modifier = Modifier.testTag("clock-on-connect"),
+                Column(Modifier.weight(1f)) {
+                    Text("Location for photos", style = MaterialTheme.typography.titleMedium)
+                    Text(
+                        status,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.testTag("location-status"),
+                    )
+                }
+                when (share) {
+                    LocationShare.Connecting -> LoadingIndicator(Modifier.size(40.dp))
+                    LocationShare.NeedsPermission ->
+                        FilledTonalButton(onClick = actions.onAllowLocation) { Text("Allow") }
+                    LocationShare.PhoneLocationOff ->
+                        FilledTonalButton(onClick = actions.onLocationSettings) { Text("Turn on") }
+                    else -> {}
+                }
+            }
+            SwitchRow("Share this phone's location with the camera", location.on, actions.onShareLocation, "share-location")
+            if (location.on) {
+                Text(
+                    "Stays connected over Bluetooth while the app runs, and pauses while you use Wi-Fi. " +
+                        "If photos don't get a location, check the camera's Bluetooth settings: " +
+                        "SMARTPHONE SYNC. SETTING should include LOCATION.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
         }

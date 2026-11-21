@@ -1,27 +1,44 @@
 package dev.chris.xt200companion.data
 
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.location.LocationManager
+import android.text.format.DateFormat
 import android.graphics.BitmapFactory
 import android.os.Build
 import android.util.LruCache
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.core.content.ContextCompat
 import androidx.core.content.edit
 import dev.chris.xt200companion.core.Camera
 import dev.chris.xt200companion.core.CameraException
 import dev.chris.xt200companion.core.CameraInfo
 import dev.chris.xt200companion.core.CompanionCore
 import dev.chris.xt200companion.core.ImportCancel
+import dev.chris.xt200companion.core.LocationFeed
+import dev.chris.xt200companion.core.ShareEvent
+import dev.chris.xt200companion.core.ShareListener
 import dev.chris.xt200companion.core.PhotoInfo
 import dev.chris.xt200companion.core.SavedCamera
 import dev.chris.xt200companion.link.AndroidBleCentral
 import dev.chris.xt200companion.link.AndroidWifiJoiner
+import dev.chris.xt200companion.link.PhoneLocation
+import dev.chris.xt200companion.link.hasLocationPermission
+import dev.chris.xt200companion.link.toGeo
 import java.io.File
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.yield
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -73,6 +90,10 @@ data class LinkStatus(
     /** 0..1 while importing. */
     val progress: Float? = null,
     val importing: Boolean = false,
+    /** Only location sharing holds the link: offer "Stop sharing". */
+    val sharingOnly: Boolean = false,
+    /** Location sharing is on: the service must be allowed to read the location in the background. */
+    val withLocation: Boolean = false,
 )
 
 sealed interface PairingState {
@@ -206,6 +227,7 @@ class CameraRepository(
         val pending = savedJob
         pairJob = scope.launch {
             pending?.join() // a forget still writing the store
+            bluetoothFree()
             val progress = StepListener(onStep = { _pairing.value = PairingState.Searching(it) })
             _pairing.value = try {
                 val cam = c.pair(SCAN_SECONDS, progress)
@@ -249,6 +271,7 @@ class CameraRepository(
         _syncingClock.value = true
         scope.launch {
             val text = try {
+                bluetoothFree()
                 c.sync(cam.address, null, null)
                 clockWasSet()
                 "Camera clock set from this phone"
@@ -279,6 +302,7 @@ class CameraRepository(
                 },
             )
             try {
+                bluetoothFree()
                 attach(c.connectGallery(cam.address, progress))
                 if (_clockOnConnect.value) clockWasSet()
             } catch (e: CameraException) {
@@ -367,18 +391,36 @@ class CameraRepository(
 
     /** Non-null while the app is connected or connecting: the process must stay alive. */
     val link: StateFlow<LinkStatus?> by lazy {
-        combine(_state, _import, remoteActive, _saved) { state, import, remote, saved ->
+        val sharing = combine(_share, _locationSentAt, ::Pair)
+        combine(_state, _import, remoteActive, _saved, sharing) { state, import, remote, saved, (share, sentAt) ->
             val name = saved?.model?.let(::modelName) ?: "camera"
+            val location = share.active
             when {
                 import is ImportState.Running -> LinkStatus(
                     title = "Importing from $name",
                     text = if (import.stopping) "Stopping…" else "${import.done.coerceAtMost(import.count)} of ${import.count}",
                     progress = import.progress,
                     importing = true,
+                    withLocation = location,
                 )
-                remote -> LinkStatus("Remote shooting", "Live view from $name")
-                state is ConnectionState.Connected -> LinkStatus("Connected to $name", "${state.photoCount} photos on the card")
-                state is ConnectionState.Connecting -> LinkStatus("Connecting to $name", state.step)
+                remote -> LinkStatus("Remote shooting", "Live view from $name", withLocation = location)
+                state is ConnectionState.Connected ->
+                    LinkStatus("Connected to $name", "${state.photoCount} photos on the card", withLocation = location)
+                state is ConnectionState.Connecting -> LinkStatus("Connecting to $name", state.step, withLocation = location)
+                location -> LinkStatus(
+                    title = "Sharing location with $name",
+                    text = when (share) {
+                        is LocationShare.Sharing -> when {
+                            sentAt != null -> "Location sent at " + DateFormat.getTimeFormat(context).format(sentAt)
+                            !share.haveFix -> "Waiting for the phone's location"
+                            else -> "Connected; the camera hasn't asked yet"
+                        }
+                        is LocationShare.Retrying -> "Camera off or out of reach; trying again"
+                        else -> "Connecting over Bluetooth…"
+                    },
+                    sharingOnly = true,
+                    withLocation = true,
+                )
                 else -> null
             }
         }.stateIn(scope, SharingStarted.Eagerly, null)
@@ -401,6 +443,7 @@ class CameraRepository(
             replace(null)
             _state.value = ConnectionState.Idle
             if (c == null || address == null) throw CameraException.NotPaired("Pair with the camera first.")
+            bluetoothFree()
             c.connectRemote(address, progress).also { if (_clockOnConnect.value) clockWasSet() }
         }.also {
             live = it
@@ -425,6 +468,154 @@ class CameraRepository(
         live?.stop()
         live = null
         remoteActive.value = false
+    }
+
+    // Location sharing
+
+    private val phoneLocation = PhoneLocation(context)
+    private val feed = LocationFeed()
+
+    private val _shareOn = MutableStateFlow(prefs.getBoolean(KEY_SHARE_LOCATION, false))
+
+    /** The user wants the phone's location shared with the camera. */
+    val shareLocationOn: StateFlow<Boolean> = _shareOn.asStateFlow()
+
+    private val _share = MutableStateFlow<LocationShare>(LocationShare.Off)
+    val locationShare: StateFlow<LocationShare> = _share.asStateFlow()
+
+    private val _locationSentAt = MutableStateFlow<Long?>(null)
+
+    /** When a location last went to the camera (epoch ms), this run of the app. */
+    val locationSentAt: StateFlow<Long?> = _locationSentAt.asStateFlow()
+
+    private val haveFix = MutableStateFlow(false)
+    private val locationGranted = MutableStateFlow(context.hasLocationPermission())
+    private val locationEnabled = MutableStateFlow(phoneLocation.enabled)
+
+    /** The sharing link holds the camera's Bluetooth. */
+    private val sharingLink = MutableStateFlow(false)
+
+    fun setShareLocation(on: Boolean) {
+        _shareOn.value = on
+        prefs.edit { putBoolean(KEY_SHARE_LOCATION, on) }
+        refreshPermissions()
+    }
+
+    /** Re-read the location permission and setting (after a permission dialog, or on resume). */
+    fun refreshPermissions() {
+        locationGranted.value = context.hasLocationPermission()
+        locationEnabled.value = phoneLocation.enabled
+    }
+
+    /** What sharing should do now. */
+    private sealed interface SharePlan {
+        data class Show(val state: LocationShare) : SharePlan
+        data class Run(val core: CompanionCore, val address: String) : SharePlan
+    }
+
+    init {
+        ContextCompat.registerReceiver(
+            context,
+            object : BroadcastReceiver() {
+                override fun onReceive(c: Context, i: Intent) {
+                    locationEnabled.value = phoneLocation.enabled
+                }
+            },
+            IntentFilter(LocationManager.MODE_CHANGED_ACTION),
+            ContextCompat.RECEIVER_NOT_EXPORTED,
+        )
+        val allowed = combine(_shareOn, locationGranted, locationEnabled) { on, granted, enabled ->
+            when {
+                !on -> LocationShare.Off
+                !granted -> LocationShare.NeedsPermission
+                !enabled -> LocationShare.PhoneLocationOff
+                else -> null
+            }
+        }
+        // The phone's location, while sharing is on (also while paused, so a fix is ready).
+        scope.launch {
+            allowed.distinctUntilChanged().collectLatest { blocked ->
+                haveFix.value = false
+                feed.clear()
+                if (blocked != null) return@collectLatest
+                phoneLocation.updates().collect {
+                    feed.set(it.toGeo())
+                    haveFix.value = true
+                    _share.update { s -> if (s is LocationShare.Sharing) s.copy(haveFix = true) else s }
+                }
+            }
+        }
+        val busy = combine(_state, remoteActive, _syncingClock, _pairing) { state, remote, clock, pairing ->
+            state is ConnectionState.Connecting || state is ConnectionState.Connected || remote || clock ||
+                pairing is PairingState.Searching
+        }
+        scope.launch {
+            combine(allowed, busy, _saved, _simulated) { blocked, busy, saved, _ ->
+                val c = core
+                when {
+                    blocked != null -> SharePlan.Show(blocked)
+                    saved == null || c == null -> SharePlan.Show(LocationShare.Off)
+                    busy -> SharePlan.Show(LocationShare.Paused)
+                    else -> SharePlan.Run(c, saved.address)
+                }
+            }.distinctUntilChanged().collectLatest { plan ->
+                when (plan) {
+                    is SharePlan.Show -> _share.value = plan.state
+                    is SharePlan.Run -> shareLocation(plan.core, plan.address)
+                }
+            }
+        }
+    }
+
+    /** Keep the sharing link up, reconnecting with a growing pause, until cancelled. */
+    private suspend fun shareLocation(c: CompanionCore, address: String) {
+        var pause = SHARE_RETRY_MIN_MS
+        while (true) {
+            _share.value = LocationShare.Connecting
+            val events = ShareEvents()
+            try {
+                sharingLink.value = true
+                c.shareLocation(address, feed, events, null)
+            } catch (e: CameraException) {
+                if (events.connected) pause = SHARE_RETRY_MIN_MS
+                _share.value = LocationShare.Retrying(e.sentence)
+            } finally {
+                events.open = false
+                sharingLink.value = false
+            }
+            delay(pause)
+            pause = (pause * 2).coerceAtMost(SHARE_RETRY_MAX_MS)
+        }
+    }
+
+    /** The camera takes one Bluetooth client: wait until the sharing link has let go. */
+    private suspend fun bluetoothFree() {
+        yield() // let the sharing loop see that the camera is now busy
+        if (!sharingLink.value) return
+        sharingLink.first { !it }
+        delay(BLUETOOTH_HANDOVER_MS) // its disconnect finishes in the background
+    }
+
+    /** Called from the core's threads; only writes state flows and prefs. */
+    private inner class ShareEvents : ShareListener {
+        @Volatile var open = true
+        @Volatile var connected = false
+
+        override fun onEvent(event: ShareEvent) {
+            if (!open) return
+            when (event) {
+                ShareEvent.Connected -> {
+                    connected = true
+                    _share.value = LocationShare.Sharing(asked = false, haveFix = haveFix.value)
+                }
+                ShareEvent.Asked -> _share.update { if (it is LocationShare.Sharing) it.copy(asked = true) else it }
+                ShareEvent.TimeSet -> clockWasSet()
+                is ShareEvent.Sent -> {
+                    _locationSentAt.value = System.currentTimeMillis()
+                    if (event.asked) _share.update { if (it is LocationShare.Sharing) it.copy(asked = true) else it }
+                }
+            }
+        }
     }
 
     // Photos
@@ -473,6 +664,10 @@ class CameraRepository(
         const val KEY_SIMULATED = "simulated"
         const val KEY_CLOCK_ON_CONNECT = "clock_on_connect"
         const val KEY_CLOCK_SET_AT = "clock_set_at"
+        const val KEY_SHARE_LOCATION = "share_location"
+        const val SHARE_RETRY_MIN_MS = 5_000L
+        const val SHARE_RETRY_MAX_MS = 60_000L
+        const val BLUETOOTH_HANDOVER_MS = 800L
         val SCAN_SECONDS = 20u
     }
 }
