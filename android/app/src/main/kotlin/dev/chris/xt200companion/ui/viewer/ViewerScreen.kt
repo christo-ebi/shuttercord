@@ -26,7 +26,7 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import dev.chris.xt200companion.data.CameraRepository
 import dev.chris.xt200companion.data.ConnectionState
-import uniffi.fx_ffi.PhotoInfo
+import dev.chris.xt200companion.core.PhotoInfo
 
 @Composable
 fun ViewerScreen(

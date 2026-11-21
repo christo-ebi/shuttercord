@@ -12,11 +12,11 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import uniffi.fx_ffi.Camera
-import uniffi.fx_ffi.CameraException
-import uniffi.fx_ffi.CameraInfo
-import uniffi.fx_ffi.PhotoInfo
-import uniffi.fx_ffi.openSimulatedCamera
+import dev.chris.xt200companion.core.Camera
+import dev.chris.xt200companion.core.CameraException
+import dev.chris.xt200companion.core.CameraInfo
+import dev.chris.xt200companion.core.PhotoInfo
+import dev.chris.xt200companion.core.openSimulatedCamera
 
 /** The UI-ready sentence every camera error carries. */
 val CameraException.sentence: String
@@ -25,6 +25,10 @@ val CameraException.sentence: String
         is CameraException.Refused -> reason
         is CameraException.Blocked -> reason
         is CameraException.Failed -> reason
+        is CameraException.NotPaired -> reason
+        is CameraException.Bluetooth -> reason
+        is CameraException.Wifi -> reason
+        is CameraException.Cancelled -> reason
     }
 
 /** Where the app stands with the camera. The UI renders this and nothing else. */
