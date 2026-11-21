@@ -2,6 +2,7 @@ package dev.chris.xt200companion.data
 
 import android.content.Context
 import android.graphics.BitmapFactory
+import android.os.Build
 import android.util.LruCache
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
@@ -13,6 +14,8 @@ import dev.chris.xt200companion.core.CompanionCore
 import dev.chris.xt200companion.core.ImportCancel
 import dev.chris.xt200companion.core.PhotoInfo
 import dev.chris.xt200companion.core.SavedCamera
+import dev.chris.xt200companion.link.AndroidBleCentral
+import dev.chris.xt200companion.link.AndroidWifiJoiner
 import java.io.File
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -33,18 +36,25 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import dev.chris.xt200companion.core.ConnectionState as CoreState
 
-/** The UI-ready sentence every camera error carries. */
+/** The UI-ready sentence every camera error carries (capitalised, with a full stop). */
 val CameraException.sentence: String
-    get() = when (this) {
-        is CameraException.Disconnected -> reason
-        is CameraException.Refused -> reason
-        is CameraException.Blocked -> reason
-        is CameraException.Failed -> reason
-        is CameraException.NotPaired -> reason
-        is CameraException.Bluetooth -> reason
-        is CameraException.Wifi -> reason
-        is CameraException.Cancelled -> reason
-    }
+    get() = asSentence(reason())
+
+private fun asSentence(text: String): String {
+    val t = text.trim().replaceFirstChar { it.uppercase() }
+    return if (t.isEmpty() || t.last() in ".!?…") t else "$t."
+}
+
+private fun CameraException.reason(): String = when (this) {
+    is CameraException.Disconnected -> reason
+    is CameraException.Refused -> reason
+    is CameraException.Blocked -> reason
+    is CameraException.Failed -> reason
+    is CameraException.NotPaired -> reason
+    is CameraException.Bluetooth -> reason
+    is CameraException.Wifi -> reason
+    is CameraException.Cancelled -> reason
+}
 
 /** The Wi-Fi link to the camera's gallery. The UI renders this and nothing else. */
 sealed interface ConnectionState {
@@ -88,14 +98,18 @@ class CameraRepository(
 
     private val simCore by lazy { CompanionCore.simulated(storeDir("simulator")) }
 
-    /** Null until the Bluetooth and Wi-Fi seams are in. */
-    private val phoneCore: CompanionCore? = null
+    /** The real camera over the phone's Bluetooth and Wi-Fi; registers as the phone's model. */
+    private val phoneCore: CompanionCore by lazy {
+        CompanionCore(AndroidBleCentral(context), AndroidWifiJoiner(context), storeDir("phone"), Build.MODEL)
+    }
 
     private val _simulated = MutableStateFlow(prefs.getBoolean(KEY_SIMULATED, false))
     val simulated: StateFlow<Boolean> = _simulated.asStateFlow()
 
-    /** Pairing with a real camera works on this build. */
-    val canPairForReal: Boolean get() = phoneCore != null
+    /** Show a one-off message. */
+    fun say(text: String) {
+        _messages.tryEmit(text)
+    }
 
     private val core: CompanionCore? get() = if (_simulated.value) simCore else phoneCore
 

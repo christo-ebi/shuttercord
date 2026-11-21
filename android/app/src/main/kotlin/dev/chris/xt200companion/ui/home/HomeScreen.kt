@@ -85,7 +85,6 @@ fun HomeScreen(
     saved: SavedCamera?,
     state: ConnectionState,
     simulated: Boolean,
-    canPairForReal: Boolean,
     importing: ImportState,
     messages: Flow<String>,
     actions: HomeActions,
@@ -129,7 +128,7 @@ fun HomeScreen(
                 if (paired) {
                     CameraActions(state, importing, actions)
                 } else {
-                    SetupActions(canPairForReal, actions)
+                    SetupActions(actions)
                 }
             }
         }
@@ -276,9 +275,9 @@ private fun CameraCard(saved: SavedCamera?, state: ConnectionState) {
 }
 
 @Composable
-private fun SetupActions(canPairForReal: Boolean, actions: HomeActions) {
+private fun SetupActions(actions: HomeActions) {
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        BigButton("Pair a camera", Icons.Rounded.Bluetooth, enabled = canPairForReal, tonal = false, onClick = actions.onPair)
+        BigButton("Pair a camera", Icons.Rounded.Bluetooth, enabled = true, tonal = false, onClick = actions.onPair)
         BigButton(
             "Explore with a simulated camera",
             Icons.Rounded.Science,
@@ -287,11 +286,7 @@ private fun SetupActions(canPairForReal: Boolean, actions: HomeActions) {
             onClick = actions.onExploreSimulated,
         )
         Text(
-            if (canPairForReal) {
-                "The simulated camera behaves like an X-T200, so you can try everything without one."
-            } else {
-                "Pairing arrives with Bluetooth support. The simulated camera behaves like an X-T200 over Wi-Fi."
-            },
+            "No camera at hand? The simulated one behaves like an X-T200, so you can try everything.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(horizontal = 4.dp),

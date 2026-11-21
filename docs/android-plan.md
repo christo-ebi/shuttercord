@@ -1,14 +1,13 @@
 # Android app plan
 
-Status (2026-11-21): A0–A1 done; A2 done; A3–A5 Rust side done, app side in
-progress. The app runs on the Android 16 emulator against the simulators:
-Home, Gallery, Viewer and Remote (live view, tap to focus, shutter, ISO / WB /
-film simulation), with instrumented UI tests for both paths. `fx-ffi` exposes
-`CompanionCore` (pair, sync, connect gallery/remote) over Kotlin-implemented
-seams (`BleCentralFfi`, `BleLinkFfi`, `WifiJoinerFfi`, `JoinedNetworkFfi`,
-`ImportSinkFfi`). Next: the Kotlin seam implementations (BluetoothGatt queue,
-WifiNetworkSpecifier, MediaStore), Pairing and Import screens, then the first
-session on the real camera.
+Status (2026-11-21): A0–A5 done in code; untested on real hardware. The app
+pairs, syncs the clock, connects over Wi-Fi to the gallery or remote, imports
+into MediaStore, and keeps the link alive with a foreground service. It runs on
+the phone's Bluetooth (`AndroidBle.kt`, a one-at-a-time GATT queue) and Wi-Fi
+(`AndroidWifi.kt`, `WifiNetworkSpecifier` + `Network.bindSocket`), or on the
+simulated camera. Instrumented UI tests cover pair → gallery → viewer, pair →
+remote → back to the gallery, and import twice (the second skips everything).
+Next: the first session on the real X-T200 and phone (A6), then hardening.
 
 The goal is a **rock-solid, stable Android app that replaces FUJIFILM Camera
 Remote** for the X-T200, with a UI that is fluid, smooth, clean, organised and
@@ -168,6 +167,18 @@ dark theme, large-screen / foldable layouts.
   cancelled call abandons its result, but the transaction always completes.
 - Each simulated connect starts a fresh card; shots taken in the simulated remote
   only carry over through `LiveRemote.openGallery()`.
+- Leaving Remote switches the same connection to the gallery
+  (`LiveRemote.openGallery()`) rather than closing it, to spare a second OK on
+  the camera.
+- Imports are deduplicated by asking MediaStore for the same folder, name and
+  size. MediaStore only shows an app its own files (without `READ_MEDIA_*`), and
+  uninstalling orphans them, so after a reinstall the first import copies
+  everything again (as `DSCF0001 (1).JPG`). Fine for now; a fix would be an
+  explicit "already imported" index, or the media read permission.
+- `CameraLinkService` (foreground, `connectedDevice`) only mirrors the
+  repository's `link` flow; all state lives in `CameraRepository`.
+- Simulated and real pairings live in separate stores (`files/simulator`,
+  `files/phone`).
 
 ## Running it from the command line
 
@@ -181,6 +192,15 @@ adb exec-out screencap -p > shot.png
 ```
 
 ## Open questions
+
+To check in the first session with the real camera:
+
+- GATT on the phone: MTU 185, notification order, and whether the camera
+  needs Write Requests or Write Commands where `fx-flow` chooses.
+- Whether the camera's access point is open, as `AndroidWifi.kt` assumes
+  (`WifiNetworkSpecifier` with no passphrase).
+- How long the system Wi-Fi approval dialog and the camera's OK prompt take,
+  against the 60 s join timeout.
 
 - Does a CompanionDeviceManager association, or an earlier approval, skip the
   system Wi-Fi approval dialog on later connects? Verify on the phone.

@@ -10,6 +10,7 @@ import androidx.core.content.ContextCompat
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -20,6 +21,8 @@ import androidx.navigation3.ui.NavDisplay
 import dev.chris.xt200companion.data.CameraRepository
 import dev.chris.xt200companion.data.ConnectionState
 import dev.chris.xt200companion.data.ImportState
+import dev.chris.xt200companion.link.BLUETOOTH_PERMISSIONS
+import dev.chris.xt200companion.link.hasBluetoothPermissions
 import dev.chris.xt200companion.ui.gallery.GalleryScreen
 import dev.chris.xt200companion.ui.home.HomeActions
 import dev.chris.xt200companion.ui.home.HomeScreen
@@ -48,17 +51,32 @@ fun XtApp(cameras: CameraRepository) {
     val pairing by cameras.pairing.collectAsStateWithLifecycle()
     val importing by cameras.import.collectAsStateWithLifecycle()
 
-    // The ongoing "connected / importing" notification needs this; ask the first
-    // time the user connects. Without it everything still works, just silently.
+    // Permissions are asked right before the first action that needs them, in one
+    // dialog: "Nearby devices" (the real camera needs it; the simulator doesn't) and
+    // notifications (the ongoing connection notice; optional, asked once).
     val context = LocalContext.current
-    val notifications = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {}
+    fun granted(p: String) = ContextCompat.checkSelfPermission(context, p) == PackageManager.PERMISSION_GRANTED
+    var afterPermissions by remember { mutableStateOf<(() -> Unit)?>(null) }
     var askedNotifications by rememberSaveable { mutableStateOf(false) }
-    fun askForNotifications() {
-        if (askedNotifications) return
+    val permissions = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+        val action = afterPermissions
+        afterPermissions = null
+        if (cameras.simulated.value || context.hasBluetoothPermissions()) {
+            action?.invoke()
+        } else {
+            cameras.say("Allow Nearby devices so the app can find and talk to your camera.")
+        }
+    }
+    fun withPermissions(action: () -> Unit) {
+        val nearby = if (cameras.simulated.value) emptyList() else BLUETOOTH_PERMISSIONS.filterNot(::granted)
+        val notify = listOf(Manifest.permission.POST_NOTIFICATIONS).filterNot { askedNotifications || granted(it) }
+        if (nearby.isEmpty() && notify.isEmpty()) {
+            action()
+            return
+        }
         askedNotifications = true
-        val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) ==
-            PackageManager.PERMISSION_GRANTED
-        if (!granted) notifications.launch(Manifest.permission.POST_NOTIFICATIONS)
+        afterPermissions = action
+        permissions.launch((nearby + notify).toTypedArray())
     }
 
     /** What to open once the connection started from Home is up: "gallery" or "import". */
@@ -111,42 +129,40 @@ fun XtApp(cameras: CameraRepository) {
                     saved = saved,
                     state = state,
                     simulated = simulated,
-                    canPairForReal = cameras.canPairForReal,
                     importing = importing,
                     messages = cameras.messages,
                     actions = HomeActions(
                         onPair = {
                             cameras.useSimulator(false)
-                            backStack.add(Pairing)
+                            withPermissions { backStack.add(Pairing) }
                         },
                         onExploreSimulated = {
                             cameras.useSimulator(true)
                             if (cameras.saved.value == null) backStack.add(Pairing)
                         },
                         onGallery = {
-                            askForNotifications()
                             if (state is ConnectionState.Connected) {
                                 backStack.add(Gallery)
                             } else {
-                                afterConnect = "gallery"
-                                cameras.connect()
+                                withPermissions {
+                                    afterConnect = "gallery"
+                                    cameras.connect()
+                                }
                             }
                         },
-                        onRemote = {
-                            askForNotifications()
-                            backStack.add(Remote)
-                        },
+                        onRemote = { withPermissions { backStack.add(Remote) } },
                         onImport = {
-                            askForNotifications()
                             if (state is ConnectionState.Connected || importing is ImportState.Running) {
                                 startImport()
                             } else {
-                                afterConnect = "import"
-                                cameras.connect()
+                                withPermissions {
+                                    afterConnect = "import"
+                                    cameras.connect()
+                                }
                             }
                         },
                         onDisconnect = { cameras.disconnect() },
-                        onSyncClock = { cameras.syncClock() },
+                        onSyncClock = { withPermissions { cameras.syncClock() } },
                         onForget = { cameras.forget() },
                         onLeaveSimulator = { cameras.useSimulator(false) },
                     ),

@@ -12,6 +12,7 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToIndex
 import android.provider.MediaStore
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.rule.GrantPermissionRule
 import org.junit.Assert.assertEquals
 import org.junit.Before
@@ -71,7 +72,13 @@ class SimulatedCameraTest {
     fun importTwice() {
         val resolver = rule.activity.contentResolver
         val pictures = MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
-        resolver.delete(pictures, "${MediaStore.MediaColumns.RELATIVE_PATH} LIKE ?", arrayOf("Pictures/X-T200/%"))
+        // As the shell: earlier runs' files belong to a since-uninstalled copy of the app,
+        // which this install may neither see nor delete.
+        InstrumentationRegistry.getInstrumentation().uiAutomation.executeShellCommand(
+            // No spaces: the command is split on whitespace, without a shell to honour quotes.
+            "content delete --uri $pictures --where substr(relative_path,1,16)='Pictures/X-T200/'",
+        ).close()
+        Thread.sleep(1_000)
 
         pairSimulated()
         rule.onNodeWithText("Import new photos").performClick()
