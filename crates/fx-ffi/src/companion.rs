@@ -24,7 +24,7 @@ use crate::{
 /// The token the simulated camera advertises in pairing registration.
 const SIM_TOKEN: [u8; 4] = [0x5A, 0x17, 0x20, 0x00];
 /// Photos on the simulated card.
-const SIM_PHOTOS: u32 = 24;
+const SIM_PHOTOS: u32 = 48;
 
 /// A camera this phone is paired with.
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]

@@ -4,6 +4,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import dev.chris.xt200companion.core.Camera
 import dev.chris.xt200companion.core.CameraException
 import dev.chris.xt200companion.core.LiveRemote
 import dev.chris.xt200companion.core.RemoteEvent
@@ -12,6 +13,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -34,7 +36,10 @@ sealed interface LiveStatus {
  * One remote-shooting session: pulls live view frames from the core (which runs the
  * camera's commands and state poll between frames) and publishes them.
  */
-class LiveSession(private val scope: CoroutineScope, private val open: suspend () -> LiveRemote) {
+class LiveSession(
+    private val scope: CoroutineScope,
+    private val open: suspend (StepListener) -> LiveRemote,
+) {
     private val _status = MutableStateFlow<LiveStatus>(LiveStatus.Starting("Starting live view…"))
     val status: StateFlow<LiveStatus> = _status.asStateFlow()
 
@@ -47,8 +52,11 @@ class LiveSession(private val scope: CoroutineScope, private val open: suspend (
     private val _events = MutableSharedFlow<RemoteEvent>(extraBufferCapacity = 16, onBufferOverflow = BufferOverflow.DROP_OLDEST)
     val events: SharedFlow<RemoteEvent> = _events.asSharedFlow()
 
-    private var remote: LiveRemote? = null
+    @Volatile private var remote: LiveRemote? = null
     private var job: Job? = null
+
+    /** Set while leaving for the gallery: the frame loop must not close the session. */
+    @Volatile private var handingOff = false
 
     /** Frames are decoded into a small ring of reused bitmaps: no garbage at 30 fps. */
     private val pool = arrayOfNulls<Bitmap>(3)
@@ -57,11 +65,16 @@ class LiveSession(private val scope: CoroutineScope, private val open: suspend (
     fun start() {
         if (job != null) return
         job = scope.launch {
+            val progress = StepListener(onStep = { step ->
+                if (_status.value is LiveStatus.Starting) _status.value = LiveStatus.Starting(step)
+            })
             val r = try {
-                open()
+                open(progress)
             } catch (e: CameraException) {
                 _status.value = LiveStatus.Ended(e.sentence)
                 return@launch
+            } finally {
+                progress.close()
             }
             remote = r
             _state.value = r.state()
@@ -76,7 +89,7 @@ class LiveSession(private val scope: CoroutineScope, private val open: suspend (
             } catch (e: CameraException) {
                 _status.value = LiveStatus.Ended(e.sentence)
             } finally {
-                withContext(NonCancellable) { runCatching { r.stop() } }
+                if (!handingOff) withContext(NonCancellable) { runCatching { r.stop() } }
             }
         }
     }
@@ -90,6 +103,30 @@ class LiveSession(private val scope: CoroutineScope, private val open: suspend (
         job?.cancel()
         job = null
         if (_status.value !is LiveStatus.Ended) _status.value = LiveStatus.Ended(null)
+    }
+
+    /**
+     * Leave remote mode but keep the connection, switched to the gallery. Null if
+     * the session never went live or has already ended (then it is closed).
+     */
+    suspend fun handOffToGallery(): Camera? {
+        if (_status.value !is LiveStatus.Live) {
+            stop()
+            return null
+        }
+        handingOff = true
+        job?.cancelAndJoin()
+        job = null
+        val r = remote ?: return null
+        _status.value = LiveStatus.Ended(null)
+        return withContext(NonCancellable) {
+            try {
+                r.openGallery()
+            } catch (e: CameraException) {
+                runCatching { r.stop() }
+                null
+            }
+        }
     }
 
     private suspend fun decode(jpeg: ByteArray): ImageBitmap? = withContext(Dispatchers.Default) {

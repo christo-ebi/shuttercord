@@ -45,7 +45,6 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.toShape
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -82,7 +81,6 @@ private const val PICTURE_ASPECT = 3f / 2f
 @Composable
 fun RemoteScreen(cameras: CameraRepository, onBack: () -> Unit) {
     val session = remember { cameras.startRemote() }
-    DisposableEffect(Unit) { onDispose { cameras.stopRemote() } }
 
     val status by session.status.collectAsStateWithLifecycle()
     val frame by session.frame.collectAsStateWithLifecycle()

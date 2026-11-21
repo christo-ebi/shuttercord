@@ -1,6 +1,7 @@
 package dev.chris.xt200companion.ui.home
 
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -19,49 +20,94 @@ import androidx.compose.material.icons.rounded.Bluetooth
 import androidx.compose.material.icons.rounded.CameraAlt
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.LinkOff
+import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.Science
 import androidx.compose.material.icons.rounded.Videocam
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ContainedLoadingIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LargeFlexibleTopAppBar
 import androidx.compose.material3.MaterialShapes
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.toShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import dev.chris.xt200companion.core.SavedCamera
 import dev.chris.xt200companion.data.ConnectionState
+import kotlinx.coroutines.flow.Flow
+
+/** Everything Home can ask for. */
+class HomeActions(
+    val onPair: () -> Unit,
+    val onExploreSimulated: () -> Unit,
+    val onGallery: () -> Unit,
+    val onRemote: () -> Unit,
+    val onDisconnect: () -> Unit,
+    val onSyncClock: () -> Unit,
+    val onForget: () -> Unit,
+    val onLeaveSimulator: () -> Unit,
+)
 
 @Composable
 fun HomeScreen(
+    saved: SavedCamera?,
     state: ConnectionState,
-    onSimulated: () -> Unit,
-    onDisconnect: () -> Unit,
-    onGallery: () -> Unit,
-    onRemote: () -> Unit,
+    simulated: Boolean,
+    canPairForReal: Boolean,
+    messages: Flow<String>,
+    actions: HomeActions,
 ) {
     val scroll = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
+    val snackbar = remember { SnackbarHostState() }
+    var confirmForget by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(messages) { messages.collect { snackbar.showSnackbar(it) } }
+
     Scaffold(
         modifier = Modifier.nestedScroll(scroll.nestedScrollConnection),
+        snackbarHost = { SnackbarHost(snackbar) },
         topBar = {
             LargeFlexibleTopAppBar(
-                title = { Text("X-T200") },
-                subtitle = { Text(subtitle(state)) },
+                title = { Text(saved?.let { displayModel(it.model) } ?: "Companion") },
+                subtitle = { Text(subtitle(saved, state, simulated)) },
+                actions = {
+                    HomeMenu(
+                        paired = saved != null,
+                        connected = state is ConnectionState.Connected,
+                        simulated = simulated,
+                        onSyncClock = actions.onSyncClock,
+                        onForget = { confirmForget = true },
+                        onLeaveSimulator = actions.onLeaveSimulator,
+                    )
+                },
                 scrollBehavior = scroll,
             )
         },
@@ -74,34 +120,101 @@ fun HomeScreen(
                 .padding(horizontal = 16.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
-            CameraCard(state)
-            AnimatedContent(
-                targetState = state is ConnectionState.Connected,
-                label = "actions",
-            ) { connected ->
-                if (connected) {
-                    ConnectedActions(onGallery = onGallery, onRemote = onRemote, onDisconnect = onDisconnect)
+            CameraCard(saved, state)
+            AnimatedContent(targetState = saved != null, label = "actions") { paired ->
+                if (paired) {
+                    CameraActions(state, actions)
                 } else {
-                    SetupActions(busy = state is ConnectionState.Connecting, onSimulated = onSimulated)
+                    SetupActions(canPairForReal, actions)
                 }
+            }
+        }
+    }
+
+    if (confirmForget) {
+        AlertDialog(
+            onDismissRequest = { confirmForget = false },
+            title = { Text("Forget this camera?") },
+            text = {
+                Text(
+                    "This phone stops connecting to it. To use it again, pair it again from the camera's " +
+                        "PAIRING REGISTRATION screen.",
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmForget = false
+                    actions.onForget()
+                }) { Text("Forget") }
+            },
+            dismissButton = { TextButton(onClick = { confirmForget = false }) { Text("Cancel") } },
+        )
+    }
+}
+
+private fun subtitle(saved: SavedCamera?, state: ConnectionState, simulated: Boolean): String {
+    val text = when {
+        saved == null -> "No camera paired"
+        state is ConnectionState.Connecting -> "Connecting…"
+        state is ConnectionState.Connected -> "Connected over Wi-Fi"
+        state is ConnectionState.Failed -> "Connection lost"
+        else -> "Paired"
+    }
+    return if (simulated) "Simulated camera · $text" else text
+}
+
+@Composable
+private fun HomeMenu(
+    paired: Boolean,
+    connected: Boolean,
+    simulated: Boolean,
+    onSyncClock: () -> Unit,
+    onForget: () -> Unit,
+    onLeaveSimulator: () -> Unit,
+) {
+    if (!paired && !simulated) return
+    var open by remember { mutableStateOf(false) }
+    Box {
+        IconButton(onClick = { open = true }) {
+            Icon(Icons.Rounded.MoreVert, contentDescription = "More")
+        }
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            if (paired) {
+                DropdownMenuItem(
+                    text = { Text("Set camera clock") },
+                    enabled = !connected,
+                    onClick = {
+                        open = false
+                        onSyncClock()
+                    },
+                )
+                DropdownMenuItem(
+                    text = { Text("Forget this camera") },
+                    onClick = {
+                        open = false
+                        onForget()
+                    },
+                )
+            }
+            if (simulated) {
+                DropdownMenuItem(
+                    text = { Text("Leave the simulator") },
+                    onClick = {
+                        open = false
+                        onLeaveSimulator()
+                    },
+                )
             }
         }
     }
 }
 
-private fun subtitle(state: ConnectionState) = when (state) {
-    ConnectionState.Idle -> "Not connected"
-    is ConnectionState.Connecting -> "Connecting…"
-    is ConnectionState.Connected -> if (state.simulated) "Simulated camera" else "Connected"
-    is ConnectionState.Failed -> "Connection lost"
-}
-
 @Composable
-private fun CameraCard(state: ConnectionState) {
+private fun CameraCard(saved: SavedCamera?, state: ConnectionState) {
     Card(
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer),
         shape = MaterialTheme.shapes.extraLarge,
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier.fillMaxWidth().animateContentSize(),
     ) {
         Row(
             Modifier.padding(20.dp),
@@ -129,13 +242,16 @@ private fun CameraCard(state: ConnectionState) {
                 }
             }
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                val (title, body) = when (state) {
-                    ConnectionState.Idle ->
-                        "No camera connected" to "Pair your X-T200 once; after that the app connects by itself."
-                    is ConnectionState.Connecting -> "Connecting" to state.step
-                    is ConnectionState.Connected ->
-                        displayModel(state.info.model) to "${state.photoCount} photos · firmware ${state.info.firmware}"
-                    is ConnectionState.Failed -> "Connection lost" to state.message
+                val title = saved?.let { displayModel(it.model) } ?: "No camera paired"
+                val body = when {
+                    saved == null -> "Pair your X-T200 once; after that the app connects by itself."
+                    state is ConnectionState.Connecting && state.awaitingOk ->
+                        "Press OK on the camera to allow the connection"
+                    state is ConnectionState.Connecting -> state.step
+                    state is ConnectionState.Connected ->
+                        "${state.photoCount} photos · firmware ${state.info.firmware}"
+                    state is ConnectionState.Failed -> state.message
+                    else -> "Firmware ${saved.firmware} · ${saved.wifiSsid}"
                 }
                 Text(
                     title,
@@ -147,6 +263,7 @@ private fun CameraCard(state: ConnectionState) {
                 Text(
                     body,
                     style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = if (state is ConnectionState.Connecting && state.awaitingOk) FontWeight.Bold else null,
                     color = MaterialTheme.colorScheme.onPrimaryContainer,
                 )
             }
@@ -155,33 +272,22 @@ private fun CameraCard(state: ConnectionState) {
 }
 
 @Composable
-private fun SetupActions(busy: Boolean, onSimulated: () -> Unit) {
+private fun SetupActions(canPairForReal: Boolean, actions: HomeActions) {
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Button(
-            onClick = {},
-            enabled = false,
-            modifier = Modifier.fillMaxWidth().height(ButtonDefaults.MediumContainerHeight),
-            contentPadding = ButtonDefaults.contentPaddingFor(ButtonDefaults.MediumContainerHeight),
-        ) {
-            Icon(Icons.Rounded.Bluetooth, contentDescription = null)
-            Spacer(Modifier.size(ButtonDefaults.iconSpacingFor(ButtonDefaults.MediumContainerHeight)))
-            Text("Pair a camera", style = ButtonDefaults.textStyleFor(ButtonDefaults.MediumContainerHeight))
-        }
-        FilledTonalButton(
-            onClick = onSimulated,
-            enabled = !busy,
-            modifier = Modifier.fillMaxWidth().height(ButtonDefaults.MediumContainerHeight),
-            contentPadding = ButtonDefaults.contentPaddingFor(ButtonDefaults.MediumContainerHeight),
-        ) {
-            Icon(Icons.Rounded.Science, contentDescription = null)
-            Spacer(Modifier.size(ButtonDefaults.iconSpacingFor(ButtonDefaults.MediumContainerHeight)))
-            Text(
-                "Explore with a simulated camera",
-                style = ButtonDefaults.textStyleFor(ButtonDefaults.MediumContainerHeight),
-            )
-        }
+        BigButton("Pair a camera", Icons.Rounded.Bluetooth, enabled = canPairForReal, tonal = false, onClick = actions.onPair)
+        BigButton(
+            "Explore with a simulated camera",
+            Icons.Rounded.Science,
+            enabled = true,
+            tonal = true,
+            onClick = actions.onExploreSimulated,
+        )
         Text(
-            "Pairing arrives with Bluetooth support. The simulated camera behaves like an X-T200 over Wi-Fi.",
+            if (canPairForReal) {
+                "The simulated camera behaves like an X-T200, so you can try everything without one."
+            } else {
+                "Pairing arrives with Bluetooth support. The simulated camera behaves like an X-T200 over Wi-Fi."
+            },
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(horizontal = 4.dp),
@@ -190,17 +296,39 @@ private fun SetupActions(busy: Boolean, onSimulated: () -> Unit) {
 }
 
 @Composable
-private fun ConnectedActions(onGallery: () -> Unit, onRemote: () -> Unit, onDisconnect: () -> Unit) {
+private fun BigButton(label: String, icon: ImageVector, enabled: Boolean, tonal: Boolean, onClick: () -> Unit) {
+    val height = ButtonDefaults.MediumContainerHeight
+    val modifier = Modifier.fillMaxWidth().height(height)
+    val padding = ButtonDefaults.contentPaddingFor(height)
+    val content: @Composable () -> Unit = {
+        Icon(icon, contentDescription = null)
+        Spacer(Modifier.size(ButtonDefaults.iconSpacingFor(height)))
+        Text(label, style = ButtonDefaults.textStyleFor(height))
+    }
+    if (tonal) {
+        FilledTonalButton(onClick, modifier, enabled, contentPadding = padding) { content() }
+    } else {
+        Button(onClick, modifier, enabled, contentPadding = padding) { content() }
+    }
+}
+
+@Composable
+private fun CameraActions(state: ConnectionState, actions: HomeActions) {
+    val idle = state !is ConnectionState.Connecting
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            ActionTile("Gallery", Icons.Rounded.PhotoLibrary, enabled = true, onClick = onGallery, Modifier.weight(1f))
-            ActionTile("Remote", Icons.Rounded.Videocam, enabled = true, onClick = onRemote, Modifier.weight(1f))
+            ActionTile("Gallery", Icons.Rounded.PhotoLibrary, enabled = idle, onClick = actions.onGallery, Modifier.weight(1f))
+            ActionTile("Remote", Icons.Rounded.Videocam, enabled = idle, onClick = actions.onRemote, Modifier.weight(1f))
         }
         ActionTile("Import new photos", Icons.Rounded.Download, enabled = false, onClick = {}, Modifier.fillMaxWidth())
-        OutlinedButton(onClick = onDisconnect, modifier = Modifier.fillMaxWidth()) {
-            Icon(Icons.Rounded.LinkOff, contentDescription = null)
-            Spacer(Modifier.size(8.dp))
-            Text("Disconnect")
+        AnimatedContent(targetState = state is ConnectionState.Idle || state is ConnectionState.Failed, label = "link") { off ->
+            if (!off) {
+                OutlinedButton(onClick = actions.onDisconnect, modifier = Modifier.fillMaxWidth()) {
+                    Icon(Icons.Rounded.LinkOff, contentDescription = null)
+                    Spacer(Modifier.size(8.dp))
+                    Text(if (state is ConnectionState.Connecting) "Cancel" else "Disconnect")
+                }
+            }
         }
     }
 }

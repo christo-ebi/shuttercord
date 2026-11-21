@@ -22,18 +22,30 @@ import org.junit.runner.RunWith
 class SimulatedCameraTest {
     @get:Rule val rule = createAndroidComposeRule<MainActivity>()
 
-    /** The camera link lives as long as the process, which tests share: start disconnected. */
+    /** The camera link and pairings outlive an activity, and tests share them: start unpaired. */
     @Before
-    fun disconnect() {
-        rule.runOnUiThread { (rule.activity.application as XtApplication).cameras.disconnect() }
+    fun unpaired() {
+        rule.runOnUiThread {
+            val cameras = (rule.activity.application as XtApplication).cameras
+            cameras.useSimulator(true)
+            cameras.forget()
+        }
         rule.waitUntilExactlyOneExists(hasText("Explore with a simulated camera"), timeoutMillis = 10_000)
     }
 
-    @Test
-    fun connectBrowseAndView() {
+    /** Pair with the simulated camera through the pairing screen. */
+    private fun pairSimulated() {
         rule.onNodeWithText("Explore with a simulated camera").performClick()
-        rule.waitUntilExactlyOneExists(hasText("48 photos · firmware 1.16"), timeoutMillis = 10_000)
+        rule.waitUntilExactlyOneExists(hasText("Get the camera ready"), timeoutMillis = 5_000)
+        rule.onNodeWithText("Start").performClick()
+        rule.waitUntilExactlyOneExists(hasText("Paired with X-T200"), timeoutMillis = 20_000)
+        rule.onNodeWithText("Done").performClick()
+        rule.waitUntilExactlyOneExists(hasText("Gallery"), timeoutMillis = 5_000)
+    }
 
+    @Test
+    fun pairConnectBrowseAndView() {
+        pairSimulated()
         rule.onNodeWithText("Gallery").performClick()
         rule.waitUntilExactlyOneExists(hasContentDescription("Photo 1"), timeoutMillis = 10_000)
 
@@ -49,8 +61,7 @@ class SimulatedCameraTest {
 
     @Test
     fun remoteFocusShootAndSet() {
-        rule.onNodeWithText("Explore with a simulated camera").performClick()
-        rule.waitUntilExactlyOneExists(hasText("Remote"), timeoutMillis = 10_000)
+        pairSimulated()
         rule.onNodeWithText("Remote").performClick()
         rule.waitUntilExactlyOneExists(hasText("PROVIA", substring = true), timeoutMillis = 15_000)
 
@@ -65,5 +76,11 @@ class SimulatedCameraTest {
             hasTestTag("readout") and hasText("Velvia", substring = true),
             timeoutMillis = 5_000,
         )
+
+        // Leaving keeps the connection, switched to the gallery.
+        rule.onNodeWithContentDescription("Back").performClick()
+        rule.waitUntilExactlyOneExists(hasText("Disconnect"), timeoutMillis = 10_000)
+        rule.onNodeWithText("Gallery").performClick()
+        rule.waitUntilExactlyOneExists(hasContentDescription("Photo 1"), timeoutMillis = 10_000)
     }
 }

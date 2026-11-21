@@ -1,23 +1,33 @@
 package dev.chris.xt200companion.data
 
+import android.content.Context
 import android.graphics.BitmapFactory
 import android.util.LruCache
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
+import androidx.core.content.edit
 import dev.chris.xt200companion.core.Camera
 import dev.chris.xt200companion.core.CameraException
 import dev.chris.xt200companion.core.CameraInfo
+import dev.chris.xt200companion.core.CompanionCore
 import dev.chris.xt200companion.core.PhotoInfo
-import dev.chris.xt200companion.core.openSimulatedCamera
-import dev.chris.xt200companion.core.openSimulatedRemote
+import dev.chris.xt200companion.core.SavedCamera
+import java.io.File
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import dev.chris.xt200companion.core.ConnectionState as CoreState
 
 /** The UI-ready sentence every camera error carries. */
 val CameraException.sentence: String
@@ -32,47 +42,202 @@ val CameraException.sentence: String
         is CameraException.Cancelled -> reason
     }
 
-/** Where the app stands with the camera. The UI renders this and nothing else. */
+/** The Wi-Fi link to the camera's gallery. The UI renders this and nothing else. */
 sealed interface ConnectionState {
     data object Idle : ConnectionState
-    data class Connecting(val step: String) : ConnectionState
-    data class Connected(val info: CameraInfo, val photoCount: Int, val simulated: Boolean) : ConnectionState
+
+    /** [awaitingOk]: the camera may be asking the user to allow the connection. */
+    data class Connecting(val step: String, val awaitingOk: Boolean = false) : ConnectionState
+    data class Connected(val info: CameraInfo, val photoCount: Int) : ConnectionState
     data class Failed(val message: String) : ConnectionState
+}
+
+sealed interface PairingState {
+    /** Showing the instructions. */
+    data object Ready : PairingState
+    data class Searching(val step: String) : PairingState
+    data class Paired(val camera: SavedCamera) : PairingState
+    data class Failed(val message: String) : PairingState
 }
 
 /**
  * The single owner of the camera link. Lives as long as the process, not a screen,
  * so rotation, navigation or backgrounding never drop a connection mid-transfer.
+ *
+ * Talks to one [CompanionCore]: the phone's (Bluetooth and Wi-Fi) or the simulated
+ * camera's, which keeps its pairings apart from real ones.
  */
 class CameraRepository(
+    private val context: Context,
     private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate),
 ) {
+    private val prefs = context.getSharedPreferences("app", Context.MODE_PRIVATE)
+
+    private val simCore by lazy { CompanionCore.simulated(storeDir("simulator")) }
+
+    /** Null until the Bluetooth and Wi-Fi seams are in. */
+    private val phoneCore: CompanionCore? = null
+
+    private val _simulated = MutableStateFlow(prefs.getBoolean(KEY_SIMULATED, false))
+    val simulated: StateFlow<Boolean> = _simulated.asStateFlow()
+
+    /** Pairing with a real camera works on this build. */
+    val canPairForReal: Boolean get() = phoneCore != null
+
+    private val core: CompanionCore? get() = if (_simulated.value) simCore else phoneCore
+
+    private val _saved = MutableStateFlow<SavedCamera?>(null)
+
+    /** The paired camera, if any (the app keeps one). */
+    val saved: StateFlow<SavedCamera?> = _saved.asStateFlow()
+
     private val _state = MutableStateFlow<ConnectionState>(ConnectionState.Idle)
     val state: StateFlow<ConnectionState> = _state.asStateFlow()
 
+    private val _pairing = MutableStateFlow<PairingState>(PairingState.Ready)
+    val pairing: StateFlow<PairingState> = _pairing.asStateFlow()
+
+    private val _messages = MutableSharedFlow<String>(extraBufferCapacity = 4, onBufferOverflow = BufferOverflow.DROP_OLDEST)
+
+    /** One-off messages for a snackbar. */
+    val messages: SharedFlow<String> = _messages.asSharedFlow()
+
     private var camera: Camera? = null
+    private var connectJob: Job? = null
+    private var pairJob: Job? = null
+    private var live: LiveSession? = null
     private val thumbs = LruCache<Int, ImageBitmap>(600)
     private val infos = LruCache<Int, PhotoInfo>(4000)
 
-    fun openSimulated(photos: Int = 48) {
-        if (_state.value is ConnectionState.Connecting) return
-        scope.launch {
-            _state.value = ConnectionState.Connecting("Starting the simulated camera…")
-            _state.value = try {
-                val cam = openSimulatedCamera(photos.toUInt())
-                replace(cam)
-                ConnectionState.Connected(cam.info(), cam.photoCount().toInt(), simulated = true)
+    init {
+        refreshSaved()
+    }
+
+    private fun storeDir(name: String): String =
+        File(context.filesDir, name).apply { mkdirs() }.path
+
+    /** Loads or clears [saved]; one at a time, the newest wins. */
+    private var savedJob: Job? = null
+
+    private fun refreshSaved() {
+        val c = core
+        savedJob?.cancel()
+        savedJob = scope.launch {
+            _saved.value = c?.let { runCatching { withContext(Dispatchers.IO) { it.savedCameras() } }.getOrNull() }?.firstOrNull()
+        }
+    }
+
+    /** Switch between the simulated camera and the real one. Drops any connection. */
+    fun useSimulator(on: Boolean) {
+        if (_simulated.value == on) return
+        stopRemote()
+        disconnect()
+        pairJob?.cancel()
+        _pairing.value = PairingState.Ready
+        _simulated.value = on
+        prefs.edit { putBoolean(KEY_SIMULATED, on) }
+        refreshSaved()
+    }
+
+    // Pairing
+
+    fun pair() {
+        val c = core ?: return
+        if (pairJob?.isActive == true) return
+        _pairing.value = PairingState.Searching("Looking for the camera…")
+        val pending = savedJob
+        pairJob = scope.launch {
+            pending?.join() // a forget still writing the store
+            val progress = StepListener(onStep = { _pairing.value = PairingState.Searching(it) })
+            _pairing.value = try {
+                val cam = c.pair(SCAN_SECONDS, progress)
+                _saved.value = cam
+                PairingState.Paired(cam)
             } catch (e: CameraException) {
-                ConnectionState.Failed(e.sentence)
+                PairingState.Failed(e.sentence)
+            } finally {
+                progress.close()
+            }
+        }
+    }
+
+    /** Back to the instructions (stops a pairing in progress). */
+    fun resetPairing() {
+        pairJob?.cancel()
+        pairJob = null
+        _pairing.value = PairingState.Ready
+    }
+
+    /** Forget the paired camera (every saved pairing of the current mode) on this phone. */
+    fun forget() {
+        val c = core ?: return
+        stopRemote()
+        disconnect()
+        savedJob?.cancel()
+        _saved.value = null
+        _pairing.value = PairingState.Ready
+        savedJob = scope.launch {
+            withContext(Dispatchers.IO) {
+                runCatching { c.savedCameras().forEach { c.forget(it.address) } }
+            }
+        }
+    }
+
+    /** Set the camera's clock from the phone, over Bluetooth. */
+    fun syncClock() {
+        val c = core ?: return
+        val cam = _saved.value ?: return
+        scope.launch {
+            _messages.tryEmit("Setting the camera's clock…")
+            val text = try {
+                c.sync(cam.address, null, null)
+                "Camera clock set from this phone"
+            } catch (e: CameraException) {
+                e.sentence
+            }
+            _messages.tryEmit(text)
+        }
+    }
+
+    // The gallery connection
+
+    /** Connect to the paired camera's gallery over Wi-Fi. */
+    fun connect() {
+        val c = core ?: return
+        val cam = _saved.value ?: return
+        if (_state.value is ConnectionState.Connecting || _state.value is ConnectionState.Connected) return
+        _state.value = ConnectionState.Connecting("Connecting to the camera…")
+        connectJob = scope.launch {
+            val progress = StepListener(
+                onStep = { step -> _state.update { if (it is ConnectionState.Connecting) it.copy(step = step) else it } },
+                onState = { s ->
+                    _state.update {
+                        if (it is ConnectionState.Connecting) it.copy(awaitingOk = s == CoreState.AWAITING_CAMERA_OK) else it
+                    }
+                },
+            )
+            try {
+                attach(c.connectGallery(cam.address, progress))
+            } catch (e: CameraException) {
+                _state.value = ConnectionState.Failed(e.sentence)
+            } finally {
+                progress.close()
             }
         }
     }
 
     fun disconnect() {
+        connectJob?.cancel()
+        connectJob = null
         scope.launch {
             replace(null)
             _state.value = ConnectionState.Idle
         }
+    }
+
+    private suspend fun attach(cam: Camera) {
+        replace(cam)
+        _state.value = ConnectionState.Connected(cam.info(), cam.photoCount().toInt())
     }
 
     private suspend fun replace(next: Camera?) {
@@ -85,21 +250,46 @@ class CameraRepository(
         infos.evictAll()
     }
 
-    private var live: LiveSession? = null
+    // Remote shooting
 
-    /** Start (or rejoin) remote shooting. The session outlives the screen until [stopRemote]. */
+    /**
+     * Start (or rejoin) remote shooting. The camera runs one Wi-Fi function at a
+     * time, so a gallery connection is closed first. The session outlives the
+     * screen (rotation) until [leaveRemote].
+     */
     fun startRemote(): LiveSession {
         live?.let { if (it.status.value !is LiveStatus.Ended) return it }
-        return LiveSession(scope) { openSimulatedRemote() }.also {
+        val c = core
+        val address = _saved.value?.address
+        return LiveSession(scope) { progress ->
+            connectJob?.cancel()
+            replace(null)
+            _state.value = ConnectionState.Idle
+            if (c == null || address == null) throw CameraException.NotPaired("Pair with the camera first.")
+            c.connectRemote(address, progress)
+        }.also {
             live = it
             it.start()
         }
     }
 
+    /** Leave remote shooting, staying connected for the gallery (no second OK on the camera). */
+    fun leaveRemote() {
+        val session = live ?: return
+        live = null
+        scope.launch {
+            val cam = session.handOffToGallery() ?: return@launch
+            attach(cam)
+        }
+    }
+
+    /** Leave remote shooting and close the connection. */
     fun stopRemote() {
         live?.stop()
         live = null
     }
+
+    // Photos
 
     fun cachedThumbnail(handle: Int): ImageBitmap? = thumbs.get(handle)
 
@@ -139,5 +329,10 @@ class CameraRepository(
 
     private suspend fun decode(bytes: ByteArray): ImageBitmap? = withContext(Dispatchers.Default) {
         BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
+    }
+
+    private companion object {
+        const val KEY_SIMULATED = "simulated"
+        val SCAN_SECONDS = 20u
     }
 }
