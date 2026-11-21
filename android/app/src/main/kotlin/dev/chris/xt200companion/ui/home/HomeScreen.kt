@@ -134,7 +134,7 @@ private fun CameraCard(state: ConnectionState) {
                         "No camera connected" to "Pair your X-T200 once; after that the app connects by itself."
                     is ConnectionState.Connecting -> "Connecting" to state.step
                     is ConnectionState.Connected ->
-                        state.info.model to "${state.photoCount} photos · firmware ${state.info.firmware}"
+                        displayModel(state.info.model) to "${state.photoCount} photos · firmware ${state.info.firmware}"
                     is ConnectionState.Failed -> "Connection lost" to state.message
                 }
                 Text(
@@ -233,3 +233,9 @@ private fun ActionTile(
         }
     }
 }
+
+/** "FUJIFILM X-T200 (simulated)" → "X-T200": the maker is implied, and the subtitle already says simulated. */
+internal fun displayModel(model: String): String =
+    model.substringBefore('(').trim()
+        .removePrefix("FUJIFILM").trim()
+        .ifEmpty { model.trim() }

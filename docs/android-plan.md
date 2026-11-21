@@ -23,7 +23,7 @@ modern. This page turns plan §8 and phase 4b of
 | UI | Kotlin, Jetpack Compose, **Material 3 Expressive** (`MaterialExpressiveTheme`, expressive motion scheme, dynamic colour) |
 | Transport order | **Wi-Fi first** (pairing, clock/location sync, gallery, import, remote and live view). USB card reader later; USB webcam last and optional |
 | Location | `android/` at the repo root, one Gradle build |
-| App ID | A neutral ID with no Fujifilm trademark, e.g. `dev.<you>.xt200companion` (plan §11) |
+| App ID | `dev.chris.xt200companion` (confirmed); no Fujifilm trademark (plan §11). The UI names the camera by model only, e.g. "X-T200" |
 | Core | Every byte on the wire stays in the shared Rust core; Kotlin only opens handles and draws |
 
 Because the floor is Android 16 we can rely on: edge-to-edge and predictive back
