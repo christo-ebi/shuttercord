@@ -1,13 +1,15 @@
-//! Card import: copy camera files into `<dest>/<YYYY-MM-DD>/<filename>`.
+//! Card import: copy camera files to `<YYYY-MM-DD>/<filename>` in an [`ImportSink`].
 //!
 //! Files already present with the same size are skipped, so re-running an import
-//! only fetches what is new. Each file is written to `*.part` and renamed when complete.
+//! only fetches what is new. A file only gets its final name once complete: the
+//! filesystem sink ([`FsSink`]) writes `*.part` and renames it; Android's MediaStore
+//! sink publishes a pending entry.
 //! Files are read with GetPartialObject in [`CHUNK`] pieces so an import can be
 //! cancelled between chunks without leaving the session mid-transaction.
 
 use std::{
     fs::{self, File},
-    io::{BufWriter, Write},
+    io::{self, BufWriter, Write},
     path::{Path, PathBuf},
     sync::atomic::{AtomicBool, Ordering},
 };
@@ -70,9 +72,17 @@ pub struct ImportReport {
     pub cancelled: bool,
 }
 
+/// Where `entry` lands in a sink folder, kept on the filesystem: `opts.dest` joined
+/// with [`relative_for`].
 pub fn destination_for(entry: &CameraEntry, opts: &ImportOptions) -> PathBuf {
-    let mut dir = opts.dest.clone();
-    if opts.by_date {
+    opts.dest.join(relative_for(entry, opts.by_date))
+}
+
+/// `<YYYY-MM-DD>/<filename>` (or just the file name), with the camera's name made
+/// safe: it can never climb out of the destination.
+pub fn relative_for(entry: &CameraEntry, by_date: bool) -> PathBuf {
+    let mut dir = PathBuf::new();
+    if by_date {
         let day = parse_ptp_datetime(&entry.info.capture_date)
             .map(|(y, m, d, ..)| format!("{y:04}-{m:02}-{d:02}"))
             .unwrap_or_else(|| "undated".into());
@@ -99,12 +109,108 @@ pub fn destination_for(entry: &CameraEntry, opts: &ImportOptions) -> PathBuf {
     dir.join(name)
 }
 
-/// Copy `entries`. Setting `cancel` stops after the current chunk; the session stays
-/// usable.
+/// Where imported files go. Every method may block briefly (local storage).
+pub trait ImportSink: Send {
+    /// An open, not yet visible file.
+    type Part: Write + Send;
+    /// Whether `rel` is already there with `size` bytes (then it is skipped).
+    fn exists(&mut self, rel: &Path, size: u64) -> io::Result<bool>;
+    /// Start writing `rel`, expected to be `size` bytes.
+    fn begin(&mut self, rel: &Path, size: u64) -> io::Result<Self::Part>;
+    /// Make a complete file visible under its final name. Returns where it is: a
+    /// filesystem path, or on Android a `content://` URI.
+    fn commit(&mut self, part: Self::Part, rel: &Path) -> io::Result<PathBuf>;
+    /// Throw away an incomplete file. Best effort.
+    fn abort(&mut self, part: Self::Part, rel: &Path);
+}
+
+/// Files under a folder: `<root>/<rel>.part`, fsync, then rename.
+pub struct FsSink {
+    pub root: PathBuf,
+}
+
+/// An open `.part` file of an [`FsSink`].
+pub struct FsPart {
+    out: BufWriter<File>,
+    part: PathBuf,
+}
+
+impl Write for FsPart {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.out.write(buf)
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        self.out.flush()
+    }
+}
+
+fn part_path(target: &Path) -> PathBuf {
+    target.with_extension(format!(
+        "{}.part",
+        target.extension().and_then(|e| e.to_str()).unwrap_or("")
+    ))
+}
+
+impl ImportSink for FsSink {
+    type Part = FsPart;
+
+    fn exists(&mut self, rel: &Path, size: u64) -> io::Result<bool> {
+        Ok(fs::metadata(self.root.join(rel)).is_ok_and(|m| m.len() == size))
+    }
+
+    fn begin(&mut self, rel: &Path, _size: u64) -> io::Result<FsPart> {
+        let target = self.root.join(rel);
+        if let Some(dir) = target.parent() {
+            fs::create_dir_all(dir)?;
+        }
+        let part = part_path(&target);
+        let out = BufWriter::with_capacity(1 << 20, File::create(&part)?);
+        Ok(FsPart { out, part })
+    }
+
+    fn commit(&mut self, part: FsPart, rel: &Path) -> io::Result<PathBuf> {
+        let FsPart { out, part } = part;
+        let result = (|| {
+            out.into_inner().map_err(|e| e.into_error())?.sync_all()?;
+            let target = self.root.join(rel);
+            fs::rename(&part, &target)?;
+            Ok(target)
+        })();
+        if result.is_err() {
+            let _ = fs::remove_file(&part);
+        }
+        result
+    }
+
+    fn abort(&mut self, part: FsPart, _rel: &Path) {
+        let FsPart { out, part } = part;
+        drop(out);
+        let _ = fs::remove_file(&part);
+    }
+}
+
+/// Copy `entries` into `opts.dest` on the filesystem. Setting `cancel` stops after
+/// the current chunk; the session stays usable.
 pub async fn import<T: PtpTransport>(
     session: &mut PtpSession<T>,
     entries: &[CameraEntry],
     opts: &ImportOptions,
+    cancel: Option<&AtomicBool>,
+    progress: &mut (dyn FnMut(ImportProgress) + Send),
+) -> ImportReport {
+    let mut sink = FsSink {
+        root: opts.dest.clone(),
+    };
+    import_into(session, entries, &mut sink, opts.by_date, cancel, progress).await
+}
+
+/// Copy `entries` into `sink`, by day if `by_date`. Setting `cancel` stops after the
+/// current chunk; the session stays usable.
+pub async fn import_into<T: PtpTransport, S: ImportSink>(
+    session: &mut PtpSession<T>,
+    entries: &[CameraEntry],
+    sink: &mut S,
+    by_date: bool,
     cancel: Option<&AtomicBool>,
     progress: &mut (dyn FnMut(ImportProgress) + Send),
 ) -> ImportReport {
@@ -119,9 +225,9 @@ pub async fn import<T: PtpTransport>(
             });
             break;
         }
-        let target = destination_for(entry, opts);
+        let rel = relative_for(entry, by_date);
         let size = entry.info.compressed_size as u64;
-        if fs::metadata(&target).is_ok_and(|m| m.len() == size) {
+        if sink.exists(&rel, size).unwrap_or(false) {
             report.skipped += 1;
             progress(ImportProgress::Skipped {
                 index,
@@ -135,7 +241,7 @@ pub async fn import<T: PtpTransport>(
             path: entry.path.clone(),
             size,
         });
-        match fetch_one(session, entry, &target, index, cancel, progress).await {
+        match fetch_one(session, entry, sink, &rel, index, cancel, progress).await {
             Ok(None) => {
                 report.cancelled = true;
                 progress(ImportProgress::Cancelled {
@@ -144,7 +250,7 @@ pub async fn import<T: PtpTransport>(
                 });
                 break;
             }
-            Ok(Some(n)) => {
+            Ok(Some((n, target))) => {
                 report.bytes += n;
                 report.copied.push(target.clone());
                 progress(ImportProgress::Finished {
@@ -169,24 +275,18 @@ pub async fn import<T: PtpTransport>(
     report
 }
 
-/// `Ok(None)` when cancelled.
-async fn fetch_one<T: PtpTransport>(
+/// `Ok(None)` when cancelled; otherwise the byte count and where the file is.
+async fn fetch_one<T: PtpTransport, S: ImportSink>(
     session: &mut PtpSession<T>,
     entry: &CameraEntry,
-    target: &Path,
+    sink: &mut S,
+    rel: &Path,
     index: usize,
     cancel: Option<&AtomicBool>,
     progress: &mut (dyn FnMut(ImportProgress) + Send),
-) -> Result<Option<u64>, SessionError> {
-    if let Some(dir) = target.parent() {
-        fs::create_dir_all(dir)?;
-    }
-    let part = target.with_extension(format!(
-        "{}.part",
-        target.extension().and_then(|e| e.to_str()).unwrap_or("")
-    ));
-    let mut out = BufWriter::with_capacity(1 << 20, File::create(&part)?);
+) -> Result<Option<(u64, PathBuf)>, SessionError> {
     let total = entry.info.compressed_size as u64;
+    let mut out = sink.begin(rel, total)?;
     let mut write_err = None;
     let mut last_report = 0u64;
     let result = download_chunked(session, entry.handle, total, cancel, &mut |chunk, done| {
@@ -201,27 +301,25 @@ async fn fetch_one<T: PtpTransport>(
         }
     })
     .await;
-    let finish = result.and_then(|done| match (done, write_err) {
-        (_, Some(e)) => Err(e.into()),
-        (None, None) => Ok(None),
-        (Some(n), None) => {
-            out.flush()?;
-            out.into_inner().map_err(|e| e.into_error())?.sync_all()?;
-            Ok(Some(n))
-        }
-    });
-    match finish {
-        Ok(Some(n)) => {
-            fs::rename(&part, target)?;
-            Ok(Some(n))
-        }
-        Ok(None) => {
-            let _ = fs::remove_file(&part);
+    match (result, write_err) {
+        (Ok(Some(n)), None) => match out.flush() {
+            Ok(()) => Ok(Some((n, sink.commit(out, rel)?))),
+            Err(e) => {
+                sink.abort(out, rel);
+                Err(e.into())
+            }
+        },
+        (Ok(None), None) => {
+            sink.abort(out, rel);
             Ok(None)
         }
-        Err(e) => {
-            let _ = fs::remove_file(&part);
+        (Err(e), _) => {
+            sink.abort(out, rel);
             Err(e)
+        }
+        (Ok(_), Some(e)) => {
+            sink.abort(out, rel);
+            Err(e.into())
         }
     }
 }
@@ -302,6 +400,89 @@ mod tests {
         let log = &s.transport().log;
         assert!(!log.contains(&fx_proto::codes::operations::GET_OBJECT));
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A sink that keeps files in memory and can be told to fail writes.
+    #[derive(Default)]
+    struct MemSink {
+        files: std::collections::HashMap<PathBuf, Vec<u8>>,
+        aborted: Vec<PathBuf>,
+        fail_writes_to: Option<String>,
+    }
+
+    struct MemPart {
+        data: Vec<u8>,
+        fail: bool,
+    }
+
+    impl Write for MemPart {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            if self.fail {
+                return Err(io::Error::other("disk full"));
+            }
+            self.data.extend_from_slice(buf);
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl ImportSink for MemSink {
+        type Part = MemPart;
+        fn exists(&mut self, rel: &Path, size: u64) -> io::Result<bool> {
+            Ok(self.files.get(rel).is_some_and(|d| d.len() as u64 == size))
+        }
+        fn begin(&mut self, rel: &Path, _size: u64) -> io::Result<MemPart> {
+            let fail = self
+                .fail_writes_to
+                .as_deref()
+                .is_some_and(|n| rel.ends_with(n));
+            Ok(MemPart {
+                data: Vec::new(),
+                fail,
+            })
+        }
+        fn commit(&mut self, part: MemPart, rel: &Path) -> io::Result<PathBuf> {
+            self.files.insert(rel.to_path_buf(), part.data);
+            Ok(PathBuf::from("mem://").join(rel))
+        }
+        fn abort(&mut self, _part: MemPart, rel: &Path) {
+            self.aborted.push(rel.to_path_buf());
+        }
+    }
+
+    #[tokio::test]
+    async fn custom_sink_commits_skips_and_aborts() {
+        let mut s = PtpSession::new(SimCamera::new(3), Policy::default());
+        s.open().await.unwrap();
+        let files = s.list_files().await.unwrap();
+        let mut sink = MemSink {
+            fail_writes_to: Some("DSCF0002.JPG".into()),
+            ..Default::default()
+        };
+
+        let r = import_into(&mut s, &files, &mut sink, false, None, &mut |_| {}).await;
+        // A write error fails that file only; the camera link is fine, so the rest go on.
+        assert_eq!(r.copied.len(), 4);
+        assert_eq!(r.failed.len(), 1);
+        assert!(r.failed[0].1.contains("disk full"));
+        assert_eq!(sink.aborted, vec![PathBuf::from("DSCF0002.JPG")]);
+        assert!(!sink.files.contains_key(Path::new("DSCF0002.JPG")));
+        assert_eq!(
+            sink.files[Path::new("DSCF0001.JPG")],
+            s.transport()
+                .objects
+                .iter()
+                .find(|o| o.handle == 100)
+                .unwrap()
+                .data
+        );
+        assert!(r.copied.contains(&PathBuf::from("mem://DSCF0001.JPG")));
+
+        sink.fail_writes_to = None;
+        let r = import_into(&mut s, &files, &mut sink, false, None, &mut |_| {}).await;
+        assert_eq!((r.copied.len(), r.skipped), (1, 4));
     }
 
     #[tokio::test]
