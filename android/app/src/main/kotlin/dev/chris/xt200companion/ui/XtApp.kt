@@ -13,9 +13,11 @@ import androidx.navigation3.runtime.rememberNavBackStack
 import androidx.navigation3.ui.NavDisplay
 import dev.chris.xt200companion.data.CameraRepository
 import dev.chris.xt200companion.data.ConnectionState
+import dev.chris.xt200companion.data.ImportState
 import dev.chris.xt200companion.ui.gallery.GalleryScreen
 import dev.chris.xt200companion.ui.home.HomeActions
 import dev.chris.xt200companion.ui.home.HomeScreen
+import dev.chris.xt200companion.ui.importing.ImportScreen
 import dev.chris.xt200companion.ui.pairing.PairingScreen
 import dev.chris.xt200companion.ui.remote.RemoteScreen
 import dev.chris.xt200companion.ui.viewer.ViewerScreen
@@ -26,6 +28,7 @@ import kotlinx.serialization.Serializable
 @Serializable data object Gallery : NavKey
 @Serializable data class Viewer(val handle: Int) : NavKey
 @Serializable data object Remote : NavKey
+@Serializable data object Import : NavKey
 
 /** Screens that show the gallery connection and close when it goes away. */
 private fun NavKey.needsGallery() = this is Gallery || this is Viewer
@@ -37,19 +40,34 @@ fun XtApp(cameras: CameraRepository) {
     val saved by cameras.saved.collectAsStateWithLifecycle()
     val simulated by cameras.simulated.collectAsStateWithLifecycle()
     val pairing by cameras.pairing.collectAsStateWithLifecycle()
+    val importing by cameras.import.collectAsStateWithLifecycle()
 
-    /** Open the gallery once the connection started from Home is up. */
-    var galleryWhenConnected by rememberSaveable { mutableStateOf(false) }
+    /** What to open once the connection started from Home is up: "gallery" or "import". */
+    var afterConnect by rememberSaveable { mutableStateOf<String?>(null) }
+
+    fun startImport() {
+        if (importing !is ImportState.Running) {
+            cameras.clearImport()
+            cameras.startImport()
+        }
+        if (backStack.last() != Import) backStack.add(Import)
+    }
 
     LaunchedEffect(state) {
         when (state) {
-            is ConnectionState.Connected -> if (galleryWhenConnected) {
-                galleryWhenConnected = false
-                if (backStack.last() == Home) backStack.add(Gallery)
+            is ConnectionState.Connected -> {
+                val next = afterConnect
+                afterConnect = null
+                if (backStack.last() == Home) {
+                    when (next) {
+                        "gallery" -> backStack.add(Gallery)
+                        "import" -> startImport()
+                    }
+                }
             }
             is ConnectionState.Connecting -> {}
             else -> {
-                galleryWhenConnected = false
+                afterConnect = null
                 backStack.removeAll { it.needsGallery() }
             }
         }
@@ -60,6 +78,7 @@ fun XtApp(cameras: CameraRepository) {
         when (backStack.removeAt(backStack.lastIndex)) {
             Remote -> cameras.leaveRemote()
             Pairing -> cameras.resetPairing()
+            Import -> cameras.clearImport()
             else -> {}
         }
     }
@@ -74,6 +93,7 @@ fun XtApp(cameras: CameraRepository) {
                     state = state,
                     simulated = simulated,
                     canPairForReal = cameras.canPairForReal,
+                    importing = importing,
                     messages = cameras.messages,
                     actions = HomeActions(
                         onPair = {
@@ -88,11 +108,19 @@ fun XtApp(cameras: CameraRepository) {
                             if (state is ConnectionState.Connected) {
                                 backStack.add(Gallery)
                             } else {
-                                galleryWhenConnected = true
+                                afterConnect = "gallery"
                                 cameras.connect()
                             }
                         },
                         onRemote = { backStack.add(Remote) },
+                        onImport = {
+                            if (state is ConnectionState.Connected || importing is ImportState.Running) {
+                                startImport()
+                            } else {
+                                afterConnect = "import"
+                                cameras.connect()
+                            }
+                        },
                         onDisconnect = { cameras.disconnect() },
                         onSyncClock = { cameras.syncClock() },
                         onForget = { cameras.forget() },
@@ -112,6 +140,9 @@ fun XtApp(cameras: CameraRepository) {
             }
             entry<Gallery> {
                 GalleryScreen(cameras = cameras, state = state, onBack = { pop() }, onOpen = { backStack.add(Viewer(it)) })
+            }
+            entry<Import> {
+                ImportScreen(state = importing, onStop = { cameras.stopImport() }, onDone = { pop() }, onBack = { pop() })
             }
             entry<Remote> {
                 RemoteScreen(cameras = cameras, onBack = { pop() })

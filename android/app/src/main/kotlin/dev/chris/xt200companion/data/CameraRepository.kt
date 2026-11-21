@@ -10,6 +10,7 @@ import dev.chris.xt200companion.core.Camera
 import dev.chris.xt200companion.core.CameraException
 import dev.chris.xt200companion.core.CameraInfo
 import dev.chris.xt200companion.core.CompanionCore
+import dev.chris.xt200companion.core.ImportCancel
 import dev.chris.xt200companion.core.PhotoInfo
 import dev.chris.xt200companion.core.SavedCamera
 import java.io.File
@@ -227,6 +228,7 @@ class CameraRepository(
     }
 
     fun disconnect() {
+        importCancel?.cancel()
         connectJob?.cancel()
         connectJob = null
         scope.launch {
@@ -250,6 +252,53 @@ class CameraRepository(
         infos.evictAll()
     }
 
+    // Import
+
+    private val _import = MutableStateFlow<ImportState>(ImportState.Idle)
+    val import: StateFlow<ImportState> = _import.asStateFlow()
+    private var importCancel: ImportCancel? = null
+
+    /**
+     * Copy every photo the phone doesn't have yet into its gallery. Runs in the
+     * repository, not the screen, so leaving the screen doesn't stop it.
+     */
+    fun startImport() {
+        val cam = camera ?: return
+        if (_import.value is ImportState.Running) return
+        val count = (_state.value as? ConnectionState.Connected)?.photoCount ?: 0
+        val cancel = ImportCancel().also { importCancel = it }
+        _import.value = ImportState.Running(done = 0, count = count)
+        scope.launch {
+            val sink = MediaStoreSink(context)
+            withContext(Dispatchers.IO) { sink.sweep() }
+            val tracker = ImportTracker(_import)
+            _import.value = try {
+                ImportState.Done(cam.import(null, true, sink, tracker, cancel))
+            } catch (e: CameraException) {
+                val copied = (_import.value as? ImportState.Running)?.copied ?: 0
+                if (e is CameraException.Disconnected) {
+                    replace(null)
+                    _state.value = ConnectionState.Failed(e.sentence)
+                }
+                ImportState.Failed(e.sentence, copied)
+            } finally {
+                tracker.close()
+                importCancel = null
+            }
+        }
+    }
+
+    /** Stop after the current chunk; what is copied so far stays. */
+    fun stopImport() {
+        importCancel?.cancel()
+        _import.update { if (it is ImportState.Running) it.copy(stopping = true) else it }
+    }
+
+    /** Forget the last import's result (after the user has seen it). */
+    fun clearImport() {
+        if (_import.value !is ImportState.Running) _import.value = ImportState.Idle
+    }
+
     // Remote shooting
 
     /**
@@ -262,6 +311,7 @@ class CameraRepository(
         val c = core
         val address = _saved.value?.address
         return LiveSession(scope) { progress ->
+            importCancel?.cancel()
             connectJob?.cancel()
             replace(null)
             _state.value = ConnectionState.Idle

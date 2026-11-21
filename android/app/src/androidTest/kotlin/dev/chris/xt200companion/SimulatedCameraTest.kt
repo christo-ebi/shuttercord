@@ -10,7 +10,9 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToIndex
+import android.provider.MediaStore
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import org.junit.Assert.assertEquals
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
@@ -57,6 +59,28 @@ class SimulatedCameraTest {
 
         rule.onNodeWithTag("thumb-1").performClick()
         rule.waitUntilExactlyOneExists(hasText("DSCF0048.JPG"), timeoutMillis = 10_000)
+    }
+
+    /** Import into MediaStore; a second import finds nothing new. */
+    @Test
+    fun importTwice() {
+        val resolver = rule.activity.contentResolver
+        val pictures = MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+        resolver.delete(pictures, "${MediaStore.MediaColumns.RELATIVE_PATH} LIKE ?", arrayOf("Pictures/X-T200/%"))
+
+        pairSimulated()
+        rule.onNodeWithText("Import new photos").performClick()
+        rule.waitUntilExactlyOneExists(hasText("48 photos imported"), timeoutMillis = 60_000)
+        val saved = resolver.query(
+            pictures, null, "${MediaStore.MediaColumns.RELATIVE_PATH} LIKE ?", arrayOf("Pictures/X-T200/%"), null,
+        )!!.use { it.count }
+        assertEquals(48, saved)
+        rule.onNodeWithText("Done").performClick()
+
+        rule.waitUntilExactlyOneExists(hasText("Import new photos"), timeoutMillis = 5_000)
+        rule.onNodeWithText("Import new photos").performClick()
+        rule.waitUntilExactlyOneExists(hasText("Nothing new to import"), timeoutMillis = 60_000)
+        rule.waitUntilExactlyOneExists(hasText("48 photos were already on this phone."), timeoutMillis = 1_000)
     }
 
     @Test

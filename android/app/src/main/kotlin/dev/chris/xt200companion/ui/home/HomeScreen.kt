@@ -63,6 +63,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.chris.xt200companion.core.SavedCamera
 import dev.chris.xt200companion.data.ConnectionState
+import dev.chris.xt200companion.data.ImportState
 import kotlinx.coroutines.flow.Flow
 
 /** Everything Home can ask for. */
@@ -71,6 +72,7 @@ class HomeActions(
     val onExploreSimulated: () -> Unit,
     val onGallery: () -> Unit,
     val onRemote: () -> Unit,
+    val onImport: () -> Unit,
     val onDisconnect: () -> Unit,
     val onSyncClock: () -> Unit,
     val onForget: () -> Unit,
@@ -83,6 +85,7 @@ fun HomeScreen(
     state: ConnectionState,
     simulated: Boolean,
     canPairForReal: Boolean,
+    importing: ImportState,
     messages: Flow<String>,
     actions: HomeActions,
 ) {
@@ -123,7 +126,7 @@ fun HomeScreen(
             CameraCard(saved, state)
             AnimatedContent(targetState = saved != null, label = "actions") { paired ->
                 if (paired) {
-                    CameraActions(state, actions)
+                    CameraActions(state, importing, actions)
                 } else {
                     SetupActions(canPairForReal, actions)
                 }
@@ -313,14 +316,18 @@ private fun BigButton(label: String, icon: ImageVector, enabled: Boolean, tonal:
 }
 
 @Composable
-private fun CameraActions(state: ConnectionState, actions: HomeActions) {
+private fun CameraActions(state: ConnectionState, importing: ImportState, actions: HomeActions) {
     val idle = state !is ConnectionState.Connecting
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             ActionTile("Gallery", Icons.Rounded.PhotoLibrary, enabled = idle, onClick = actions.onGallery, Modifier.weight(1f))
             ActionTile("Remote", Icons.Rounded.Videocam, enabled = idle, onClick = actions.onRemote, Modifier.weight(1f))
         }
-        ActionTile("Import new photos", Icons.Rounded.Download, enabled = false, onClick = {}, Modifier.fillMaxWidth())
+        val importLabel = when (importing) {
+            is ImportState.Running -> "Importing · ${importing.done.coerceAtMost(importing.count)} of ${importing.count}"
+            else -> "Import new photos"
+        }
+        ActionTile(importLabel, Icons.Rounded.Download, enabled = idle || importing is ImportState.Running, onClick = actions.onImport, Modifier.fillMaxWidth())
         AnimatedContent(targetState = state is ConnectionState.Idle || state is ConnectionState.Failed, label = "link") { off ->
             if (!off) {
                 OutlinedButton(onClick = actions.onDisconnect, modifier = Modifier.fillMaxWidth()) {
