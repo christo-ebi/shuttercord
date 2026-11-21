@@ -89,6 +89,11 @@ impl SimBle {
         self.state.lock().unwrap().wifi_requests
     }
 
+    /// The user opens PAIRING REGISTRATION on the camera (again).
+    pub fn enter_pairing_mode(&self) {
+        self.state.lock().unwrap().pairing_mode = true;
+    }
+
     pub fn pairing_mode(&self) -> bool {
         self.state.lock().unwrap().pairing_mode
     }

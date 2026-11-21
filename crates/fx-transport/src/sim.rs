@@ -529,6 +529,32 @@ impl PtpTransport for SimCamera {
     }
 }
 
+/// One 640×480 live view frame for the simulated remote mode: a slowly drifting
+/// gradient with a bar sweeping across, so motion and frame rate are visible.
+pub fn live_view_frame(n: u32) -> Vec<u8> {
+    let (w, h) = (640u32, 480u32);
+    let hue = (n as f32 * 0.6) % 360.0;
+    let bar = (n * 6) % w;
+    let img = image::RgbImage::from_fn(w, h, |x, y| {
+        // Letterboxed like the camera's 3:2 picture in a 4:3 frame.
+        if !(53..427).contains(&y) {
+            return image::Rgb([0, 0, 0]);
+        }
+        if x.abs_diff(bar) < 4 {
+            return image::Rgb([235, 235, 235]);
+        }
+        let t = x as f32 / w as f32;
+        let v = 0.3 + 0.6 * (1.0 - (y - 53) as f32 / 374.0);
+        let (r, g, b) = hsv((hue + 90.0 * t) % 360.0, 0.5, v);
+        image::Rgb([r, g, b])
+    });
+    let mut out = Vec::new();
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 70)
+        .encode_image(&img)
+        .expect("in-memory JPEG encode");
+    out
+}
+
 /// A recognisable test image: a gradient whose hue shifts with `seed`, with a frame number bar.
 fn jpeg(w: u32, h: u32, seed: u32) -> Vec<u8> {
     let hue = (seed * 47 % 360) as f32;
