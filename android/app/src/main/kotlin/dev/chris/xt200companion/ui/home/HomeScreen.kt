@@ -53,6 +53,7 @@ fun HomeScreen(
     onSimulated: () -> Unit,
     onDisconnect: () -> Unit,
     onGallery: () -> Unit,
+    onRemote: () -> Unit,
 ) {
     val scroll = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
     Scaffold(
@@ -79,7 +80,7 @@ fun HomeScreen(
                 label = "actions",
             ) { connected ->
                 if (connected) {
-                    ConnectedActions(onGallery = onGallery, onDisconnect = onDisconnect)
+                    ConnectedActions(onGallery = onGallery, onRemote = onRemote, onDisconnect = onDisconnect)
                 } else {
                     SetupActions(busy = state is ConnectionState.Connecting, onSimulated = onSimulated)
                 }
@@ -189,11 +190,11 @@ private fun SetupActions(busy: Boolean, onSimulated: () -> Unit) {
 }
 
 @Composable
-private fun ConnectedActions(onGallery: () -> Unit, onDisconnect: () -> Unit) {
+private fun ConnectedActions(onGallery: () -> Unit, onRemote: () -> Unit, onDisconnect: () -> Unit) {
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             ActionTile("Gallery", Icons.Rounded.PhotoLibrary, enabled = true, onClick = onGallery, Modifier.weight(1f))
-            ActionTile("Remote", Icons.Rounded.Videocam, enabled = false, onClick = {}, Modifier.weight(1f))
+            ActionTile("Remote", Icons.Rounded.Videocam, enabled = true, onClick = onRemote, Modifier.weight(1f))
         }
         ActionTile("Import new photos", Icons.Rounded.Download, enabled = false, onClick = {}, Modifier.fillMaxWidth())
         OutlinedButton(onClick = onDisconnect, modifier = Modifier.fillMaxWidth()) {

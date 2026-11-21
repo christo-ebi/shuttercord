@@ -1,10 +1,14 @@
 # Android app plan
 
-Status (2026-11-21): A0 and A1 done; A2 started. The core refactor is complete
-(`NetRoute`, `BleCentral`, `fx-flow`, `RemoteDriver`, `ImportSink`), with
-simulated BLE and remote-mode cameras and tests. `fx-ffi` exposes the simulated
-gallery to Kotlin and cross-builds for `arm64-v8a` and `x86_64`. Next: the
-`android/` Gradle project.
+Status (2026-11-21): A0–A1 done; A2 done; A3–A5 Rust side done, app side in
+progress. The app runs on the Android 16 emulator against the simulators:
+Home, Gallery, Viewer and Remote (live view, tap to focus, shutter, ISO / WB /
+film simulation), with instrumented UI tests for both paths. `fx-ffi` exposes
+`CompanionCore` (pair, sync, connect gallery/remote) over Kotlin-implemented
+seams (`BleCentralFfi`, `BleLinkFfi`, `WifiJoinerFfi`, `JoinedNetworkFfi`,
+`ImportSinkFfi`). Next: the Kotlin seam implementations (BluetoothGatt queue,
+WifiNetworkSpecifier, MediaStore), Pairing and Import screens, then the first
+session on the real camera.
 
 The goal is a **rock-solid, stable Android app that replaces FUJIFILM Camera
 Remote** for the X-T200, with a UI that is fluid, smooth, clean, organised and
@@ -150,6 +154,31 @@ explains what's happening.
 Polish targets: 120 Hz scrolling with no jank (baseline profiles, Macrobenchmark),
 haptics on shutter and focus lock, dynamic colour with a tuned fallback palette,
 dark theme, large-screen / foldable layouts.
+
+## Notes for the app
+
+- The simulated companion's pairing token is `5A172000`.
+- Exposure compensation is read-only in the safety policy, so `RemoteState.controls`
+  holds three controls (ISO, white balance, film simulation).
+- The 640×480 live view frame letterboxes the 3:2 picture; `focusAt` and
+  `FocusBox` use fractions of the picture, not the frame.
+- UniFFI naming: no field called `message` (clashes with `Throwable.message`), no
+  exported method called `close` or `destroy` (UniFFI objects are `AutoCloseable`).
+- Camera transactions are shielded from coroutine cancellation in `fx-ffi`: a
+  cancelled call abandons its result, but the transaction always completes.
+- Each simulated connect starts a fresh card; shots taken in the simulated remote
+  only carry over through `LiveRemote.openGallery()`.
+
+## Running it from the command line
+
+```bash
+emulator -avd xt200-api36 -no-window -no-audio -no-boot-anim &   # headless Android 16
+cd android
+./gradlew assembleDebug                  # Rust core + bindings + app
+./gradlew connectedDebugAndroidTest      # UI tests on the emulator
+adb install -r app/build/outputs/apk/debug/app-debug.apk
+adb exec-out screencap -p > shot.png
+```
 
 ## Open questions
 

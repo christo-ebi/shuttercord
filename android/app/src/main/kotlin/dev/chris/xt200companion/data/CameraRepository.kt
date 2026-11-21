@@ -17,6 +17,7 @@ import dev.chris.xt200companion.core.CameraException
 import dev.chris.xt200companion.core.CameraInfo
 import dev.chris.xt200companion.core.PhotoInfo
 import dev.chris.xt200companion.core.openSimulatedCamera
+import dev.chris.xt200companion.core.openSimulatedRemote
 
 /** The UI-ready sentence every camera error carries. */
 val CameraException.sentence: String
@@ -82,6 +83,22 @@ class CameraRepository(
         camera = next
         thumbs.evictAll()
         infos.evictAll()
+    }
+
+    private var live: LiveSession? = null
+
+    /** Start (or rejoin) remote shooting. The session outlives the screen until [stopRemote]. */
+    fun startRemote(): LiveSession {
+        live?.let { if (it.status.value !is LiveStatus.Ended) return it }
+        return LiveSession(scope) { openSimulatedRemote() }.also {
+            live = it
+            it.start()
+        }
+    }
+
+    fun stopRemote() {
+        live?.stop()
+        live = null
     }
 
     fun cachedThumbnail(handle: Int): ImageBitmap? = thumbs.get(handle)

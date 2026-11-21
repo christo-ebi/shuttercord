@@ -12,12 +12,14 @@ import dev.chris.xt200companion.data.CameraRepository
 import dev.chris.xt200companion.data.ConnectionState
 import dev.chris.xt200companion.ui.gallery.GalleryScreen
 import dev.chris.xt200companion.ui.home.HomeScreen
+import dev.chris.xt200companion.ui.remote.RemoteScreen
 import dev.chris.xt200companion.ui.viewer.ViewerScreen
 import kotlinx.serialization.Serializable
 
 @Serializable data object Home : NavKey
 @Serializable data object Gallery : NavKey
 @Serializable data class Viewer(val handle: Int) : NavKey
+@Serializable data object Remote : NavKey
 
 @Composable
 fun XtApp(cameras: CameraRepository) {
@@ -41,6 +43,7 @@ fun XtApp(cameras: CameraRepository) {
                     onSimulated = { cameras.openSimulated() },
                     onDisconnect = { cameras.disconnect() },
                     onGallery = { backStack.add(Gallery) },
+                    onRemote = { backStack.add(Remote) },
                 )
             }
             entry<Gallery> {
@@ -50,6 +53,9 @@ fun XtApp(cameras: CameraRepository) {
                     onBack = { backStack.removeAt(backStack.lastIndex) },
                     onOpen = { backStack.add(Viewer(it)) },
                 )
+            }
+            entry<Remote> {
+                RemoteScreen(cameras = cameras, onBack = { backStack.removeAt(backStack.lastIndex) })
             }
             entry<Viewer> { key ->
                 ViewerScreen(
