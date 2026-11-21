@@ -24,6 +24,7 @@ import dev.chris.xt200companion.data.ImportState
 import dev.chris.xt200companion.link.BLUETOOTH_PERMISSIONS
 import dev.chris.xt200companion.link.hasBluetoothPermissions
 import dev.chris.xt200companion.ui.gallery.GalleryScreen
+import dev.chris.xt200companion.ui.home.ClockState
 import dev.chris.xt200companion.ui.home.HomeActions
 import dev.chris.xt200companion.ui.home.HomeScreen
 import dev.chris.xt200companion.ui.importing.ImportScreen
@@ -50,6 +51,9 @@ fun XtApp(cameras: CameraRepository) {
     val simulated by cameras.simulated.collectAsStateWithLifecycle()
     val pairing by cameras.pairing.collectAsStateWithLifecycle()
     val importing by cameras.import.collectAsStateWithLifecycle()
+    val clockSetAt by cameras.clockSetAt.collectAsStateWithLifecycle()
+    val syncingClock by cameras.syncingClock.collectAsStateWithLifecycle()
+    val clockOnConnect by cameras.clockOnConnect.collectAsStateWithLifecycle()
 
     // Permissions are asked right before the first action that needs them, in one
     // dialog: "Nearby devices" (the real camera needs it; the simulator doesn't) and
@@ -82,10 +86,13 @@ fun XtApp(cameras: CameraRepository) {
     /** What to open once the connection started from Home is up: "gallery" or "import". */
     var afterConnect by rememberSaveable { mutableStateOf<String?>(null) }
 
-    fun startImport() {
+    fun startImport(handles: List<Int>? = null) {
         if (importing !is ImportState.Running) {
             cameras.clearImport()
-            cameras.startImport()
+            cameras.startImport(handles)
+        } else if (handles != null) {
+            cameras.say("An import is already running; try again when it's done.")
+            return
         }
         if (backStack.last() != Import) backStack.add(Import)
     }
@@ -130,6 +137,7 @@ fun XtApp(cameras: CameraRepository) {
                     state = state,
                     simulated = simulated,
                     importing = importing,
+                    clock = ClockState(clockSetAt, syncingClock, clockOnConnect),
                     messages = cameras.messages,
                     actions = HomeActions(
                         onPair = {
@@ -163,6 +171,7 @@ fun XtApp(cameras: CameraRepository) {
                         },
                         onDisconnect = { cameras.disconnect() },
                         onSyncClock = { withPermissions { cameras.syncClock() } },
+                        onClockOnConnect = { cameras.setClockOnConnect(it) },
                         onForget = { cameras.forget() },
                         onLeaveSimulator = { cameras.useSimulator(false) },
                     ),
@@ -179,7 +188,13 @@ fun XtApp(cameras: CameraRepository) {
                 )
             }
             entry<Gallery> {
-                GalleryScreen(cameras = cameras, state = state, onBack = { pop() }, onOpen = { backStack.add(Viewer(it)) })
+                GalleryScreen(
+                    cameras = cameras,
+                    state = state,
+                    onBack = { pop() },
+                    onOpen = { backStack.add(Viewer(it)) },
+                    onDownload = { startImport(it) },
+                )
             }
             entry<Import> {
                 ImportScreen(state = importing, onStop = { cameras.stopImport() }, onDone = { pop() }, onBack = { pop() })
@@ -188,7 +203,13 @@ fun XtApp(cameras: CameraRepository) {
                 RemoteScreen(cameras = cameras, onBack = { pop() })
             }
             entry<Viewer> { key ->
-                ViewerScreen(cameras = cameras, state = state, start = key.handle, onBack = { pop() })
+                ViewerScreen(
+                    cameras = cameras,
+                    state = state,
+                    start = key.handle,
+                    onDownload = { startImport(it) },
+                    onBack = { pop() },
+                )
             }
         },
     )

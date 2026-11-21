@@ -8,7 +8,14 @@ import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.test.center
+import androidx.compose.ui.test.doubleClick
+import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.pinch
+import androidx.compose.ui.test.swipeLeft
 import androidx.compose.ui.test.performScrollToIndex
 import android.provider.MediaStore
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -65,6 +72,69 @@ class SimulatedCameraTest {
 
         rule.onNodeWithTag("thumb-1").performClick()
         rule.waitUntilExactlyOneExists(hasText("DSCF0048.JPG"), timeoutMillis = 10_000)
+    }
+
+    /** Remove imported files, as the shell (files from an uninstalled copy are invisible to this one). */
+    private fun clearImported() {
+        val pictures = MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+        InstrumentationRegistry.getInstrumentation().uiAutomation.executeShellCommand(
+            "content delete --uri $pictures --where substr(relative_path,1,16)='Pictures/X-T200/'",
+        ).close()
+        Thread.sleep(1_000)
+    }
+
+    @Test
+    fun selectAndDownload() {
+        clearImported()
+        pairSimulated()
+        rule.onNodeWithText("Gallery").performClick()
+        rule.waitUntilExactlyOneExists(hasContentDescription("Photo 2"), timeoutMillis = 10_000)
+        rule.onNodeWithTag("thumb-1").performTouchInput { longClick() }
+        rule.onNodeWithTag("thumb-2").performClick()
+        rule.waitUntilExactlyOneExists(hasText("2 selected"), timeoutMillis = 2_000)
+        rule.onNodeWithTag("download-selected").performClick()
+        rule.waitUntilExactlyOneExists(hasText("2 photos imported"), timeoutMillis = 30_000)
+        rule.onNodeWithText("Done").performClick()
+        // Back in the gallery, selection cleared.
+        rule.waitUntilExactlyOneExists(hasText("Gallery"), timeoutMillis = 5_000)
+    }
+
+    @Test
+    fun zoomHoldsThePage() {
+        pairSimulated()
+        rule.onNodeWithText("Gallery").performClick()
+        rule.waitUntilExactlyOneExists(hasContentDescription("Photo 1"), timeoutMillis = 10_000)
+        rule.onNodeWithTag("thumb-1").performClick()
+        rule.waitUntilExactlyOneExists(hasText("DSCF0048.JPG"), timeoutMillis = 10_000)
+
+        // Zoomed in, a swipe pans the photo instead of turning the page.
+        rule.onNodeWithTag("photo-1").performTouchInput { doubleClick() }
+        rule.mainClock.advanceTimeBy(1_000)
+        rule.onNodeWithTag("photo-1").performTouchInput { swipeLeft() }
+        rule.waitForIdle()
+        rule.waitUntilExactlyOneExists(hasText("DSCF0048.JPG"), timeoutMillis = 2_000)
+
+        // Back to 1×, the swipe turns the page.
+        rule.onNodeWithTag("photo-1").performTouchInput { doubleClick() }
+        rule.mainClock.advanceTimeBy(1_000)
+        rule.onNodeWithTag("photo-1").performTouchInput { swipeLeft() }
+        rule.waitUntilExactlyOneExists(hasText("DSCF0047.JPG"), timeoutMillis = 5_000)
+
+        // Pinch out works too.
+        rule.onNodeWithTag("photo-2").performTouchInput {
+            pinch(center - Offset(20f, 0f), center - Offset(200f, 0f), center + Offset(20f, 0f), center + Offset(200f, 0f))
+        }
+        rule.onNodeWithTag("photo-2").performTouchInput { swipeLeft() }
+        rule.waitForIdle()
+        rule.waitUntilExactlyOneExists(hasText("DSCF0047.JPG"), timeoutMillis = 2_000)
+    }
+
+    @Test
+    fun syncTheClock() {
+        pairSimulated()
+        rule.onNodeWithText("Sync now").performClick()
+        rule.waitUntilExactlyOneExists(hasText("Camera clock set from this phone"), timeoutMillis = 30_000)
+        rule.waitUntilExactlyOneExists(hasText("Set just now"), timeoutMillis = 2_000)
     }
 
     /** Import into MediaStore; a second import finds nothing new. */

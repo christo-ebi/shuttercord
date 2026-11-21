@@ -96,11 +96,42 @@ class CameraRepository(
 ) {
     private val prefs = context.getSharedPreferences("app", Context.MODE_PRIVATE)
 
-    private val simCore by lazy { CompanionCore.simulated(storeDir("simulator")) }
+    private val simCore by lazy {
+        CompanionCore.simulated(storeDir("simulator")).also { it.setClockOnConnect(_clockOnConnect.value) }
+    }
 
     /** The real camera over the phone's Bluetooth and Wi-Fi; registers as the phone's model. */
     private val phoneCore: CompanionCore by lazy {
         CompanionCore(AndroidBleCentral(context), AndroidWifiJoiner(context), storeDir("phone"), Build.MODEL)
+            .also { it.setClockOnConnect(_clockOnConnect.value) }
+    }
+
+    // The camera's clock
+
+    private val _clockOnConnect = MutableStateFlow(prefs.getBoolean(KEY_CLOCK_ON_CONNECT, true))
+
+    /** Set the camera's clock every time the app connects (otherwise only when the camera asks). */
+    val clockOnConnect: StateFlow<Boolean> = _clockOnConnect.asStateFlow()
+
+    private val _clockSetAt = MutableStateFlow(prefs.getLong(KEY_CLOCK_SET_AT, 0L).takeIf { it > 0 })
+
+    /** When this phone last set the camera's clock (epoch ms), if ever. */
+    val clockSetAt: StateFlow<Long?> = _clockSetAt.asStateFlow()
+
+    private val _syncingClock = MutableStateFlow(false)
+    val syncingClock: StateFlow<Boolean> = _syncingClock.asStateFlow()
+
+    fun setClockOnConnect(on: Boolean) {
+        _clockOnConnect.value = on
+        prefs.edit { putBoolean(KEY_CLOCK_ON_CONNECT, on) }
+        simCore.setClockOnConnect(on)
+        phoneCore.setClockOnConnect(on)
+    }
+
+    private fun clockWasSet() {
+        val now = System.currentTimeMillis()
+        _clockSetAt.value = now
+        prefs.edit { putLong(KEY_CLOCK_SET_AT, now) }
     }
 
     private val _simulated = MutableStateFlow(prefs.getBoolean(KEY_SIMULATED, false))
@@ -214,13 +245,17 @@ class CameraRepository(
     fun syncClock() {
         val c = core ?: return
         val cam = _saved.value ?: return
+        if (_syncingClock.value || _state.value is ConnectionState.Connecting) return
+        _syncingClock.value = true
         scope.launch {
-            _messages.tryEmit("Setting the camera's clock…")
             val text = try {
                 c.sync(cam.address, null, null)
+                clockWasSet()
                 "Camera clock set from this phone"
             } catch (e: CameraException) {
                 e.sentence
+            } finally {
+                _syncingClock.value = false
             }
             _messages.tryEmit(text)
         }
@@ -245,6 +280,7 @@ class CameraRepository(
             )
             try {
                 attach(c.connectGallery(cam.address, progress))
+                if (_clockOnConnect.value) clockWasSet()
             } catch (e: CameraException) {
                 _state.value = ConnectionState.Failed(e.sentence)
             } finally {
@@ -288,10 +324,10 @@ class CameraRepository(
      * Copy every photo the phone doesn't have yet into its gallery. Runs in the
      * repository, not the screen, so leaving the screen doesn't stop it.
      */
-    fun startImport() {
+    fun startImport(handles: List<Int>? = null) {
         val cam = camera ?: return
         if (_import.value is ImportState.Running) return
-        val count = (_state.value as? ConnectionState.Connected)?.photoCount ?: 0
+        val count = handles?.size ?: (_state.value as? ConnectionState.Connected)?.photoCount ?: 0
         val cancel = ImportCancel().also { importCancel = it }
         _import.value = ImportState.Running(done = 0, count = count)
         scope.launch {
@@ -299,7 +335,7 @@ class CameraRepository(
             withContext(Dispatchers.IO) { sink.sweep() }
             val tracker = ImportTracker(_import)
             _import.value = try {
-                ImportState.Done(cam.import(null, true, sink, tracker, cancel))
+                ImportState.Done(cam.import(handles?.map { it.toUInt() }, true, sink, tracker, cancel))
             } catch (e: CameraException) {
                 val copied = (_import.value as? ImportState.Running)?.copied ?: 0
                 if (e is CameraException.Disconnected) {
@@ -365,7 +401,7 @@ class CameraRepository(
             replace(null)
             _state.value = ConnectionState.Idle
             if (c == null || address == null) throw CameraException.NotPaired("Pair with the camera first.")
-            c.connectRemote(address, progress)
+            c.connectRemote(address, progress).also { if (_clockOnConnect.value) clockWasSet() }
         }.also {
             live = it
             remoteActive.value = true
@@ -435,6 +471,8 @@ class CameraRepository(
 
     private companion object {
         const val KEY_SIMULATED = "simulated"
+        const val KEY_CLOCK_ON_CONNECT = "clock_on_connect"
+        const val KEY_CLOCK_SET_AT = "clock_set_at"
         val SCAN_SECONDS = 20u
     }
 }

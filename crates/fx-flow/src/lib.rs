@@ -268,6 +268,19 @@ pub async fn wake_wifi<C: BleCentral>(
     timeout: Duration,
     say: Say<'_>,
 ) -> Result<String> {
+    wake_wifi_with(central, pairing, function, timeout, false, say).await
+}
+
+/// [`wake_wifi`], and with `set_clock` the camera's clock is set from the phone
+/// even if the camera doesn't ask for the time.
+pub async fn wake_wifi_with<C: BleCentral>(
+    central: &C,
+    pairing: &Pairing,
+    function: WifiFunction,
+    timeout: Duration,
+    set_clock: bool,
+    say: Say<'_>,
+) -> Result<String> {
     let mut steps = Steps::new();
     let cam = connect_paired(central, pairing, say).await?;
     steps.done("BLE connect + register");
@@ -282,11 +295,13 @@ pub async fn wake_wifi<C: BleCentral>(
                 None,
                 Duration::from_secs(2),
                 Duration::from_millis(400),
-                false,
+                set_clock,
             )
             .await?;
         if served.time_requests > 0 {
             say("Camera asked for the time; clock synced.");
+        } else if set_clock {
+            say("Camera clock set from the phone.");
         }
         steps.done("time requests served");
         say(&format!("Asking the camera to start Wi-Fi ({function:?})…"));
@@ -310,8 +325,22 @@ pub async fn connect_wifi<C: BleCentral, W: WifiJoiner>(
     function: WifiFunction,
     say: Say<'_>,
 ) -> Result<(PtpSession<AnyTransport>, W::Joined)> {
+    connect_wifi_with(central, joiner, pairing, policy, function, false, say).await
+}
+
+/// [`connect_wifi`], setting the camera's clock on the way when `set_clock`
+/// (see [`wake_wifi_with`]).
+pub async fn connect_wifi_with<C: BleCentral, W: WifiJoiner>(
+    central: &C,
+    joiner: &W,
+    pairing: &Pairing,
+    policy: Policy,
+    function: WifiFunction,
+    set_clock: bool,
+    say: Say<'_>,
+) -> Result<(PtpSession<AnyTransport>, W::Joined)> {
     let mut steps = Steps::new();
-    let ssid = wake_wifi(central, pairing, function, WAKE_TIMEOUT, say)
+    let ssid = wake_wifi_with(central, pairing, function, WAKE_TIMEOUT, set_clock, say)
         .await
         .context("camera did not start Wi-Fi; if it shows an error, press BACK until the shooting screen and retry")?;
     steps.done("BLE wake");

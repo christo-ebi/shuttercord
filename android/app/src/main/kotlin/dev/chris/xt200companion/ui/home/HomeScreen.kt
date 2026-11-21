@@ -1,5 +1,6 @@
 package dev.chris.xt200companion.ui.home
 
+import android.text.format.DateUtils
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.layout.Arrangement
@@ -22,6 +23,7 @@ import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.LinkOff
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.PhotoLibrary
+import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Science
 import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material3.AlertDialog
@@ -36,6 +38,7 @@ import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LargeFlexibleTopAppBar
+import androidx.compose.material3.LoadingIndicator
 import androidx.compose.material3.MaterialShapes
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -43,6 +46,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBarDefaults
@@ -51,6 +55,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -58,6 +63,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -65,6 +71,7 @@ import dev.chris.xt200companion.core.SavedCamera
 import dev.chris.xt200companion.data.ConnectionState
 import dev.chris.xt200companion.data.ImportState
 import dev.chris.xt200companion.data.modelName
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 
 /** Everything Home can ask for. */
@@ -76,6 +83,7 @@ class HomeActions(
     val onImport: () -> Unit,
     val onDisconnect: () -> Unit,
     val onSyncClock: () -> Unit,
+    val onClockOnConnect: (Boolean) -> Unit,
     val onForget: () -> Unit,
     val onLeaveSimulator: () -> Unit,
 )
@@ -86,6 +94,7 @@ fun HomeScreen(
     state: ConnectionState,
     simulated: Boolean,
     importing: ImportState,
+    clock: ClockState,
     messages: Flow<String>,
     actions: HomeActions,
 ) {
@@ -104,9 +113,7 @@ fun HomeScreen(
                 actions = {
                     HomeMenu(
                         paired = saved != null,
-                        connected = state is ConnectionState.Connected,
                         simulated = simulated,
-                        onSyncClock = actions.onSyncClock,
                         onForget = { confirmForget = true },
                         onLeaveSimulator = actions.onLeaveSimulator,
                     )
@@ -126,7 +133,7 @@ fun HomeScreen(
             CameraCard(saved, state)
             AnimatedContent(targetState = saved != null, label = "actions") { paired ->
                 if (paired) {
-                    CameraActions(state, importing, actions)
+                    CameraActions(state, importing, clock, actions)
                 } else {
                     SetupActions(actions)
                 }
@@ -169,9 +176,7 @@ private fun subtitle(saved: SavedCamera?, state: ConnectionState, simulated: Boo
 @Composable
 private fun HomeMenu(
     paired: Boolean,
-    connected: Boolean,
     simulated: Boolean,
-    onSyncClock: () -> Unit,
     onForget: () -> Unit,
     onLeaveSimulator: () -> Unit,
 ) {
@@ -183,14 +188,6 @@ private fun HomeMenu(
         }
         DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
             if (paired) {
-                DropdownMenuItem(
-                    text = { Text("Set camera clock") },
-                    enabled = !connected,
-                    onClick = {
-                        open = false
-                        onSyncClock()
-                    },
-                )
                 DropdownMenuItem(
                     text = { Text("Forget this camera") },
                     onClick = {
@@ -312,7 +309,7 @@ private fun BigButton(label: String, icon: ImageVector, enabled: Boolean, tonal:
 }
 
 @Composable
-private fun CameraActions(state: ConnectionState, importing: ImportState, actions: HomeActions) {
+private fun CameraActions(state: ConnectionState, importing: ImportState, clock: ClockState, actions: HomeActions) {
     val idle = state !is ConnectionState.Connecting
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -324,6 +321,7 @@ private fun CameraActions(state: ConnectionState, importing: ImportState, action
             else -> "Import new photos"
         }
         ActionTile(importLabel, Icons.Rounded.Download, enabled = idle || importing is ImportState.Running, onClick = actions.onImport, Modifier.fillMaxWidth())
+        ClockCard(clock, connected = state is ConnectionState.Connected, busy = !idle, actions)
         AnimatedContent(targetState = state is ConnectionState.Idle || state is ConnectionState.Failed, label = "link") { off ->
             if (!off) {
                 OutlinedButton(onClick = actions.onDisconnect, modifier = Modifier.fillMaxWidth()) {
@@ -361,6 +359,69 @@ private fun ActionTile(
                 style = MaterialTheme.typography.titleMedium,
                 color = MaterialTheme.colorScheme.onSecondaryContainer,
             )
+        }
+    }
+}
+
+/** The camera's clock as Home shows it. */
+data class ClockState(
+    /** When this phone last set it (epoch ms). */
+    val setAt: Long?,
+    val syncing: Boolean,
+    /** Set it on every connection. */
+    val onConnect: Boolean,
+)
+
+@Composable
+private fun ClockCard(clock: ClockState, connected: Boolean, busy: Boolean, actions: HomeActions) {
+    // Re-read "5 minutes ago" once a minute.
+    val now by produceState(System.currentTimeMillis()) {
+        while (true) {
+            delay(60_000)
+            value = System.currentTimeMillis()
+        }
+    }
+    Card(
+        shape = MaterialTheme.shapes.large,
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                Icon(Icons.Rounded.Schedule, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                Column(Modifier.weight(1f)) {
+                    Text("Camera clock", style = MaterialTheme.typography.titleMedium)
+                    Text(
+                        when {
+                            clock.syncing -> "Setting it from this phone…"
+                            connected -> "Disconnect to set it now"
+                            clock.setAt == null -> "Not set from this phone yet"
+                            // `now` ticks once a minute, so it can trail a fresh setAt.
+                            maxOf(now, clock.setAt) - clock.setAt < 60_000 -> "Set just now"
+                            else -> "Set " + DateUtils.getRelativeTimeSpanString(clock.setAt, maxOf(now, clock.setAt), DateUtils.MINUTE_IN_MILLIS)
+                        },
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                if (clock.syncing) {
+                    LoadingIndicator(Modifier.size(40.dp))
+                } else {
+                    FilledTonalButton(onClick = actions.onSyncClock, enabled = !connected && !busy) { Text("Sync now") }
+                }
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    "Set it every time the app connects",
+                    style = MaterialTheme.typography.bodyMedium,
+                    modifier = Modifier.weight(1f),
+                )
+                Switch(
+                    checked = clock.onConnect,
+                    onCheckedChange = actions.onClockOnConnect,
+                    modifier = Modifier.testTag("clock-on-connect"),
+                )
+            }
         }
     }
 }

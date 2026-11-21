@@ -7,7 +7,15 @@
 //! Cancelling a pairing, sync or connect coroutine aborts it: whatever was
 //! opened (GATT connection, camera network, session) is closed in the background.
 
-use std::{future::Future, path::PathBuf, sync::Arc, time::Duration};
+use std::{
+    future::Future,
+    path::PathBuf,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
 
 use fx_proto::{
     ble_payload::{CLIENT_NAME_MAX, WifiFunction},
@@ -23,6 +31,8 @@ use crate::{
 
 /// The token the simulated camera advertises in pairing registration.
 const SIM_TOKEN: [u8; 4] = [0x5A, 0x17, 0x20, 0x00];
+/// Pause before the second clock sync attempt.
+const SYNC_RETRY_PAUSE: Duration = Duration::from_secs(2);
 /// Photos on the simulated card.
 const SIM_PHOTOS: u32 = 48;
 
@@ -73,6 +83,8 @@ pub struct CompanionCore {
     backend: Backend,
     store: PathBuf,
     client_name: String,
+    /// Set the camera's clock on every connection, not only when it asks.
+    set_clock: AtomicBool,
 }
 
 /// Run `fut` on the core's runtime; if the caller goes away, abort it (its
@@ -121,6 +133,7 @@ impl CompanionCore {
             } else {
                 name
             },
+            set_clock: AtomicBool::new(true),
         })
     }
 
@@ -147,12 +160,13 @@ impl CompanionCore {
                     joiner: joiner.clone(),
                     progress: progress.clone(),
                 };
-                let (s, lease) = fx_flow::connect_wifi(
+                let (s, lease) = fx_flow::connect_wifi_with(
                     &FfiCentral(central.clone()),
                     &joiner,
                     &pairing,
                     Policy::default(),
                     function,
+                    self.set_clock.load(Ordering::Relaxed),
                     &mut say,
                 )
                 .await
@@ -160,9 +174,17 @@ impl CompanionCore {
                 Ok((s, Some(lease)))
             }
             Backend::Sim { ble } => {
-                fx_flow::wake_wifi(ble, &pairing, function, fx_flow::WAKE_TIMEOUT, &mut say)
-                    .await
-                    .inspect_err(|_| progress.state(ConnectionState::Closed))?;
+                let set_clock = self.set_clock.load(Ordering::Relaxed);
+                fx_flow::wake_wifi_with(
+                    ble,
+                    &pairing,
+                    function,
+                    fx_flow::WAKE_TIMEOUT,
+                    set_clock,
+                    &mut say,
+                )
+                .await
+                .inspect_err(|_| progress.state(ConnectionState::Closed))?;
                 progress.state(ConnectionState::JoiningWifi);
                 progress.state(ConnectionState::OpeningSession);
                 let mut s = fx_session::PtpSession::new(
@@ -204,6 +226,12 @@ impl CompanionCore {
             store_dir,
             "Simulator".into(),
         )
+    }
+
+    /// Set the camera's clock from the phone on every connection (default), or
+    /// only when the camera asks for the time.
+    pub fn set_clock_on_connect(&self, on: bool) {
+        self.set_clock.store(on, Ordering::Relaxed);
     }
 
     pub fn is_simulated(&self) -> bool {
@@ -274,12 +302,27 @@ impl CompanionCore {
             let loc = location.map(|l| (l.latitude, l.longitude, l.altitude));
             progress.state(ConnectionState::ConnectingBluetooth);
             let mut say = progress.say_fn();
-            let served = match &self.backend {
-                Backend::Phone { central, .. } => {
-                    fx_flow::sync(&FfiCentral(central.clone()), &pairing, loc, &mut say).await
+            // Right after a Wi-Fi session the camera's Bluetooth can still be busy and
+            // drop the first connection: try once more after a pause.
+            let mut served = Err(anyhow::anyhow!("not tried"));
+            for attempt in 0..2 {
+                if attempt > 0 {
+                    say("Trying again…");
+                    tokio::time::sleep(SYNC_RETRY_PAUSE).await;
                 }
-                Backend::Sim { ble } => fx_flow::sync(ble, &pairing, loc, &mut say).await,
-            };
+                served = match &self.backend {
+                    Backend::Phone { central, .. } => {
+                        fx_flow::sync(&FfiCentral(central.clone()), &pairing, loc, &mut say).await
+                    }
+                    Backend::Sim { ble } => fx_flow::sync(ble, &pairing, loc, &mut say).await,
+                };
+                match &served {
+                    Ok(_) => break,
+                    Err(e) => {
+                        tracing::warn!(attempt, error = %format!("{e:#}"), "clock sync failed")
+                    }
+                }
+            }
             progress.state(ConnectionState::Closed);
             let served = served?;
             Ok(SyncReport {
