@@ -23,34 +23,35 @@ use tokio::sync::Mutex;
 
 uniffi::setup_scaffolding!();
 
-/// Why a camera call failed. `message` is a complete sentence for the UI.
+/// Why a camera call failed. `reason` is a complete sentence for the UI. (Not
+/// `message`: Kotlin exceptions already have one, and the names would clash.)
 #[derive(Debug, thiserror::Error, uniffi::Error)]
 pub enum CameraError {
     /// The link to the camera is gone; reconnect.
-    #[error("{message}")]
-    Disconnected { message: String },
+    #[error("{reason}")]
+    Disconnected { reason: String },
     /// The camera answered but refused (it is busy, or the file is gone).
-    #[error("{message}")]
-    Refused { message: String, code: u16 },
+    #[error("{reason}")]
+    Refused { reason: String, code: u16 },
     /// The safety policy stopped the request before it reached the camera.
-    #[error("{message}")]
-    Blocked { message: String },
+    #[error("{reason}")]
+    Blocked { reason: String },
     /// Anything else (bad data, local storage).
-    #[error("{message}")]
-    Failed { message: String },
+    #[error("{reason}")]
+    Failed { reason: String },
 }
 
 impl From<SessionError> for CameraError {
     fn from(e: SessionError) -> Self {
-        let message = e.to_string();
+        let reason = e.to_string();
         match e {
             SessionError::Transport(TransportError::Disconnected | TransportError::Timeout)
             | SessionError::Transport(TransportError::Io(_)) => Self::Disconnected {
-                message: format!("Lost the connection to the camera ({message})."),
+                reason: format!("Lost the connection to the camera ({reason})."),
             },
-            SessionError::Response { code, .. } => Self::Refused { message, code },
-            SessionError::Blocked(_) => Self::Blocked { message },
-            _ => Self::Failed { message },
+            SessionError::Response { code, .. } => Self::Refused { reason, code },
+            SessionError::Blocked(_) => Self::Blocked { reason },
+            _ => Self::Failed { reason },
         }
     }
 }
@@ -175,8 +176,9 @@ impl Camera {
             .await?)
     }
 
-    /// End the session so the camera sees it close right away.
-    pub async fn close(&self) {
+    /// End the session so the camera sees it close right away. (Not `close`: Kotlin
+    /// objects are `AutoCloseable`, whose `close()` frees the Rust object.)
+    pub async fn end_session(&self) {
         let mut s = self.session.lock().await;
         if let Err(e) = s.close().await {
             tracing::debug!("close: {e}");
@@ -206,7 +208,7 @@ mod tests {
         assert_eq!(&thumb[..2], &[0xFF, 0xD8]);
         let preview = cam.preview(2).await.unwrap();
         assert_eq!(&preview[..2], &[0xFF, 0xD8]);
-        cam.close().await;
+        cam.end_session().await;
     }
 
     #[tokio::test]
