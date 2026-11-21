@@ -1,0 +1,56 @@
+# To do
+
+Features still missing compared with FUJIFILM Camera Remote (the official app
+for the X-T200; XApp does not support it), plus our own plans. Checked against
+the App Store listing and FUJIFILM's wireless guide on 2026-11-21.
+
+**Needs a capture** means one Android HCI snoop log of the official app doing it
+(Developer options → Bluetooth HCI snoop log, then a bug report), decoded into
+`spec/ble.md` the same way as `cap-ble-20261017-*`.
+
+## Official app features
+
+- [ ] **Import images selected on camera.** You mark photos on the camera
+  (IMAGE TRANSFER ORDER) and the phone receives them. It's probably another
+  `FujiFunctionRequest` code next to `03` (import selected on app) and `04` (live
+  view). *Needs a capture.*
+- [ ] **Auto-Transfer.** The camera sends marked or new photos in the background.
+  The switch was on in the 2026-10-17 screenshots. This could reuse the
+  location-sharing Bluetooth link (`fx_flow::geotag`) and the import pipeline.
+  *Needs a capture:* leave Auto-Transfer on and take a photo.
+- [ ] **Bluetooth Remote Release.** A shutter button over Bluetooth only, with no
+  Wi-Fi or live view. The likely message is `FujiShutter_7fcf` `01 00` then
+  `00 00`, but the button was greyed out when recorded. *Needs a capture* of
+  one press. The safety policy must allow the write first.
+- [ ] **Phone-sized or original downloads.** The camera's own transfers are
+  resized to 3 MP by default (RESIZE IMAGE FOR SMARTPHONE 3M), while ours copy
+  originals. Add a choice: original, or phone-sized using the camera's preview
+  JPEG.
+- [ ] **Movie transfer.** The import code already saves videos to Movies/X-T200
+  through MediaStore, but it hasn't been tested with a real movie. Test it on the
+  camera; show movies in the gallery (duration badge, no zoom).
+- [ ] ~~Firmware update from the phone~~: **not planned**. A failed update can
+  leave the camera unusable, the protocol isn't recorded, and the safety policy
+  blocks writes that change the camera. Update from the SD card.
+
+## Our own plans (docs/android-plan.md)
+
+- [ ] Viewer: details sheet (EXIF: exposure, lens, film simulation, size).
+- [ ] Gallery: grouped by day with sticky headers; "new since last import" filter.
+- [ ] Settings screen: import folder and naming, auto time sync, location
+  sharing, forget camera, about / licences.
+- [ ] Skip Android's Wi-Fi approval dialog on later connects
+  (CompanionDeviceManager association).
+- [ ] USB connection (phases A7/A8).
+- [ ] Imports: avoid duplicates after a reinstall (an "already imported" index).
+- [ ] Zoom to full resolution in the viewer (now limited to the phone-sized
+  preview).
+
+## Check on the real camera
+
+- [ ] Location sharing: do new photos get EXIF GPS? Is the unprompted send after
+  10 s needed, or harmful? What is the battery cost of the always-on link?
+- [ ] Sync now after a Wi-Fi session: does the automatic retry fix the "fails
+  once"? If not, capture the error text or logcat.
+- [ ] Gallery connect while location sharing is on: is the 0.8 s Bluetooth
+  hand-over enough?
