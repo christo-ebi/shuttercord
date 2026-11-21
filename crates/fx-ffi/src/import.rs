@@ -1,0 +1,479 @@
+//! Import into the phone's storage. Kotlin supplies the sink (MediaStore pending
+//! entries); Rust fetches, writes through the entry's file descriptor and decides
+//! when a file is complete.
+
+use std::{
+    fs::File,
+    io::{self, BufWriter, Write},
+    os::fd::FromRawFd,
+    path::{Path, PathBuf},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+};
+
+use fx_session::{ImportProgress, ImportSink, import_into};
+
+use crate::{CameraError, PlatformError, camera::SharedSession, camera::photo_info};
+
+/// Where imported files go (Kotlin), e.g. MediaStore under `Pictures/X-T200/`.
+/// Called from a Rust worker thread; each call may block briefly.
+#[uniffi::export(with_foreign)]
+pub trait ImportSinkFfi: Send + Sync {
+    /// Is `relative_path` (`2026-10-17/DSCF0001.JPG`) already there with `size` bytes?
+    fn exists(&self, relative_path: String, size: u64) -> Result<bool, PlatformError>;
+    /// Create a pending, invisible entry for `relative_path` and return a writable
+    /// file descriptor for it. Ownership of the fd passes to Rust
+    /// (`ParcelFileDescriptor.detachFd()`); Rust closes it before `commit`/`abort`.
+    fn begin(&self, relative_path: String, size: u64) -> Result<i32, PlatformError>;
+    /// The file is complete: publish it (clear `IS_PENDING`). Returns its location
+    /// (a `content://` URI).
+    fn commit(&self, relative_path: String) -> Result<String, PlatformError>;
+    /// Throw the pending entry away. Must not fail.
+    fn abort(&self, relative_path: String);
+}
+
+/// Progress of an import, one event per step.
+#[derive(Debug, Clone, PartialEq, uniffi::Enum)]
+pub enum ImportEvent {
+    Started {
+        index: u32,
+        count: u32,
+        name: String,
+        size: u64,
+    },
+    /// Sent about every 256 KiB.
+    Bytes {
+        index: u32,
+        done: u64,
+        total: u64,
+    },
+    Skipped {
+        index: u32,
+        name: String,
+    },
+    Finished {
+        index: u32,
+        name: String,
+        location: String,
+    },
+    Failed {
+        index: u32,
+        name: String,
+        reason: String,
+    },
+    Cancelled {
+        index: u32,
+        name: String,
+    },
+}
+
+/// Receives import progress (Kotlin). Called from a Rust worker thread.
+#[uniffi::export(with_foreign)]
+pub trait ImportListener: Send + Sync {
+    fn on_event(&self, event: ImportEvent);
+}
+
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct ImportFailure {
+    pub name: String,
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, uniffi::Record)]
+pub struct ImportSummary {
+    pub copied: u32,
+    pub skipped: u32,
+    pub failed: Vec<ImportFailure>,
+    pub bytes: u64,
+    pub cancelled: bool,
+    /// Where each copied file is (`content://` URIs).
+    pub locations: Vec<String>,
+}
+
+/// Stops an import after the current chunk; the session stays usable.
+#[derive(uniffi::Object, Default)]
+pub struct ImportCancel {
+    flag: Arc<AtomicBool>,
+}
+
+#[uniffi::export]
+impl ImportCancel {
+    #[uniffi::constructor]
+    pub fn new() -> Arc<Self> {
+        Arc::default()
+    }
+
+    pub fn cancel(&self) {
+        self.flag.store(true, Ordering::Relaxed);
+    }
+
+    pub fn is_cancelled(&self) -> bool {
+        self.flag.load(Ordering::Relaxed)
+    }
+}
+
+impl ImportCancel {
+    /// Cancels if dropped before [`StopOnDrop::disarm`]: the coroutine went away.
+    pub(crate) fn guard(&self) -> StopOnDrop {
+        StopOnDrop(Some(self.flag.clone()))
+    }
+}
+
+pub(crate) struct StopOnDrop(Option<Arc<AtomicBool>>);
+
+impl StopOnDrop {
+    pub(crate) fn disarm(mut self) {
+        self.0 = None;
+    }
+}
+
+impl Drop for StopOnDrop {
+    fn drop(&mut self) {
+        if let Some(f) = &self.0 {
+            f.store(true, Ordering::Relaxed);
+        }
+    }
+}
+
+/// An open pending entry.
+pub(crate) struct FdPart(BufWriter<File>);
+
+impl Write for FdPart {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.0.write(buf)
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        self.0.flush()
+    }
+}
+
+/// Kotlin's sink as an `fx_session::ImportSink`.
+struct FfiSink(Arc<dyn ImportSinkFfi>);
+
+fn rel(p: &Path) -> String {
+    p.to_string_lossy().into_owned()
+}
+
+impl ImportSink for FfiSink {
+    type Part = FdPart;
+
+    fn exists(&mut self, path: &Path, size: u64) -> io::Result<bool> {
+        Ok(self.0.exists(rel(path), size)?)
+    }
+
+    fn begin(&mut self, path: &Path, size: u64) -> io::Result<FdPart> {
+        let fd = self.0.begin(rel(path), size)?;
+        if fd < 0 {
+            return Err(io::Error::other(format!("invalid file descriptor {fd}")));
+        }
+        // SAFETY: the sink's contract hands ownership of this open fd to Rust.
+        let file = unsafe { File::from_raw_fd(fd) };
+        Ok(FdPart(BufWriter::with_capacity(1 << 20, file)))
+    }
+
+    fn commit(&mut self, part: FdPart, path: &Path) -> io::Result<PathBuf> {
+        let closed = part
+            .0
+            .into_inner()
+            .map_err(|e| e.into_error())
+            .and_then(|f| f.sync_all());
+        if let Err(e) = closed {
+            self.0.abort(rel(path));
+            return Err(e);
+        }
+        match self.0.commit(rel(path)) {
+            Ok(location) => Ok(PathBuf::from(location)),
+            Err(e) => {
+                self.0.abort(rel(path));
+                Err(e.into())
+            }
+        }
+    }
+
+    fn abort(&mut self, part: FdPart, path: &Path) {
+        drop(part);
+        self.0.abort(rel(path));
+    }
+}
+
+fn event(p: ImportProgress, index: u32, count: u32) -> ImportEvent {
+    let name = |path: String| path.rsplit('/').next().unwrap_or_default().to_string();
+    match p {
+        ImportProgress::Started { path, size, .. } => ImportEvent::Started {
+            index,
+            count,
+            name: name(path),
+            size,
+        },
+        ImportProgress::Bytes { done, total, .. } => ImportEvent::Bytes { index, done, total },
+        ImportProgress::Skipped { path, .. } => ImportEvent::Skipped {
+            index,
+            name: name(path),
+        },
+        ImportProgress::Finished { path, .. } => ImportEvent::Finished {
+            index,
+            name: path
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default(),
+            location: path.to_string_lossy().into_owned(),
+        },
+        ImportProgress::Failed { path, error, .. } => ImportEvent::Failed {
+            index,
+            name: name(path),
+            reason: error,
+        },
+        ImportProgress::Cancelled { path, .. } => ImportEvent::Cancelled {
+            index,
+            name: name(path),
+        },
+    }
+}
+
+/// Import `handles` one file at a time, taking the session lock per file so
+/// thumbnails and previews can interleave.
+pub(crate) async fn run(
+    shared: &SharedSession,
+    handles: Vec<u32>,
+    by_date: bool,
+    sink: Arc<dyn ImportSinkFfi>,
+    listener: Arc<dyn ImportListener>,
+    cancel: &ImportCancel,
+) -> Result<ImportSummary, CameraError> {
+    let mut sink = FfiSink(sink);
+    let mut summary = ImportSummary::default();
+    let count = handles.len() as u32;
+    for (index, handle) in (0u32..).zip(handles) {
+        let mut guard = shared.lock().await;
+        let s = guard.as_mut().ok_or_else(CameraError::closed)?;
+        let entry = match s.object_info(handle).await {
+            Ok(info) if info.is_folder() => continue,
+            Ok(info) => fx_session::CameraEntry {
+                handle,
+                path: info.filename.clone(),
+                info,
+            },
+            Err(e) if e.response_code().is_some() => {
+                let name = format!("#{handle}");
+                let reason = e.to_string();
+                listener.on_event(ImportEvent::Failed {
+                    index,
+                    name: name.clone(),
+                    reason: reason.clone(),
+                });
+                summary.failed.push(ImportFailure { name, reason });
+                continue;
+            }
+            Err(e) => return Err(e.into()),
+        };
+        tracing::debug!(name = %photo_info(handle, &entry.info).name, "importing");
+        let report = import_into(
+            s,
+            std::slice::from_ref(&entry),
+            &mut sink,
+            by_date,
+            Some(&cancel.flag),
+            &mut |p| listener.on_event(event(p, index, count)),
+        )
+        .await;
+        drop(guard);
+        summary.copied += report.copied.len() as u32;
+        summary.skipped += report.skipped as u32;
+        summary.bytes += report.bytes;
+        summary.locations.extend(
+            report
+                .copied
+                .iter()
+                .map(|p| p.to_string_lossy().into_owned()),
+        );
+        let lost_link = report
+            .failed
+            .iter()
+            .any(|(_, m)| m.contains("disconnected") || m.contains("timed out"));
+        summary.failed.extend(
+            report
+                .failed
+                .into_iter()
+                .map(|(path, reason)| ImportFailure { name: path, reason }),
+        );
+        if report.cancelled {
+            summary.cancelled = true;
+            break;
+        }
+        if lost_link {
+            return Err(CameraError::Disconnected {
+                reason: "Lost the connection to the camera during the import.".into(),
+            });
+        }
+    }
+    Ok(summary)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::camera::open_simulated_camera;
+    use std::{collections::HashMap, io::Read, os::fd::IntoRawFd, sync::Mutex};
+
+    /// A MediaStore-like sink over real files: pending entries are files in a temp
+    /// folder, handed over by fd, published by rename.
+    struct FileStore {
+        dir: PathBuf,
+        published: Mutex<HashMap<String, u64>>,
+        aborted: Mutex<Vec<String>>,
+        fail: Option<String>,
+    }
+
+    impl FileStore {
+        fn new(name: &str) -> Arc<Self> {
+            let dir =
+                std::env::temp_dir().join(format!("fx-ffi-import-{name}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            Arc::new(Self {
+                dir,
+                published: Mutex::default(),
+                aborted: Mutex::default(),
+                fail: None,
+            })
+        }
+        fn pending(&self, rel: &str) -> PathBuf {
+            self.dir.join(format!("{}.pending", rel.replace('/', "_")))
+        }
+    }
+
+    impl ImportSinkFfi for FileStore {
+        fn exists(&self, r: String, size: u64) -> Result<bool, PlatformError> {
+            Ok(self.published.lock().unwrap().get(&r) == Some(&size))
+        }
+        fn begin(&self, r: String, _size: u64) -> Result<i32, PlatformError> {
+            if self.fail.as_deref() == Some(r.as_str()) {
+                return Err(PlatformError::Failed {
+                    reason: "storage full".into(),
+                });
+            }
+            Ok(File::create(self.pending(&r)).unwrap().into_raw_fd())
+        }
+        fn commit(&self, r: String) -> Result<String, PlatformError> {
+            let size = std::fs::metadata(self.pending(&r)).unwrap().len();
+            self.published.lock().unwrap().insert(r.clone(), size);
+            Ok(format!("content://media/{r}"))
+        }
+        fn abort(&self, r: String) {
+            let _ = std::fs::remove_file(self.pending(&r));
+            self.aborted.lock().unwrap().push(r);
+        }
+    }
+
+    #[derive(Default)]
+    struct Events(Mutex<Vec<ImportEvent>>);
+    impl ImportListener for Events {
+        fn on_event(&self, e: ImportEvent) {
+            self.0.lock().unwrap().push(e);
+        }
+    }
+
+    #[tokio::test]
+    async fn imports_through_fds_then_skips_on_rerun() {
+        let cam = open_simulated_camera(3).await.unwrap();
+        let store = FileStore::new("ok");
+        let events = Arc::new(Events::default());
+        let r = cam
+            .import(
+                None,
+                true,
+                store.clone(),
+                events.clone(),
+                ImportCancel::new(),
+            )
+            .await
+            .unwrap();
+        assert_eq!((r.copied, r.skipped, r.failed.len()), (3, 0, 0));
+        assert!(r.locations[0].starts_with("content://media/2026-"));
+        let first = store
+            .published
+            .lock()
+            .unwrap()
+            .keys()
+            .next()
+            .cloned()
+            .unwrap();
+        let mut bytes = Vec::new();
+        File::open(store.pending(&first))
+            .unwrap()
+            .read_to_end(&mut bytes)
+            .unwrap();
+        assert_eq!(&bytes[..2], &[0xFF, 0xD8]);
+        assert!(
+            events
+                .0
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|e| matches!(e, ImportEvent::Finished { .. }))
+        );
+
+        let r = cam
+            .import(
+                None,
+                true,
+                store.clone(),
+                events.clone(),
+                ImportCancel::new(),
+            )
+            .await
+            .unwrap();
+        assert_eq!((r.copied, r.skipped), (0, 3));
+        std::fs::remove_dir_all(&store.dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_storage_error_fails_one_file_and_cancel_stops() {
+        let cam = open_simulated_camera(3).await.unwrap();
+        let name = cam.photo(2).await.unwrap().name;
+        let mut s = FileStore::new("fail");
+        Arc::get_mut(&mut s).unwrap().fail = Some(name.clone());
+        let r = cam
+            .import(
+                None,
+                false,
+                s.clone(),
+                Arc::new(Events::default()),
+                ImportCancel::new(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(r.copied, 2);
+        assert_eq!(r.failed.len(), 1);
+        assert!(r.failed[0].reason.contains("storage full"));
+
+        let cancel = ImportCancel::new();
+        cancel.cancel();
+        let r = cam
+            .import(
+                None,
+                false,
+                FileStore::new("cancel"),
+                Arc::new(Events::default()),
+                cancel,
+            )
+            .await
+            .unwrap();
+        assert!(r.cancelled);
+        assert_eq!(r.copied, 0);
+        // The session is fine afterwards.
+        assert!(cam.thumbnail(1).await.is_ok());
+        std::fs::remove_dir_all(&s.dir).unwrap();
+    }
+
+    #[test]
+    fn dropping_the_guard_cancels_unless_disarmed() {
+        let c = ImportCancel::new();
+        c.guard().disarm();
+        assert!(!c.is_cancelled());
+        drop(c.guard());
+        assert!(c.is_cancelled());
+    }
+}

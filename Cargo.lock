@@ -1462,11 +1462,15 @@ dependencies = [
 name = "fx-ffi"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
+ "async-trait",
  "fx-flow",
+ "fx-model",
  "fx-proto",
  "fx-session",
  "fx-store",
  "fx-transport",
+ "libc",
  "thiserror 2.0.21",
  "tokio",
  "tracing",
