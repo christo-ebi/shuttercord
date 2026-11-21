@@ -295,3 +295,121 @@ pub async fn open_live_streams<T: PtpTransport>(
         .inspect_err(|e| tracing::warn!("live view socket 55742: {e}"))?;
     Ok((lv, events))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use fx_proto::{dataset::PropValue, policy::Policy};
+    use fx_transport::sim::SimCamera;
+
+    async fn remote_session() -> PtpSession<SimCamera> {
+        let mut s = PtpSession::new(SimCamera::wifi_gallery(4), Policy::default());
+        s.open().await.unwrap();
+        s.initiate_open_capture().await.unwrap();
+        s
+    }
+
+    /// One tick, with whatever the camera put on its event socket.
+    async fn tick(
+        d: &mut RemoteDriver,
+        s: &mut PtpSession<SimCamera>,
+        cmds: Vec<RemoteCmd>,
+    ) -> Vec<RemoteUpdate> {
+        let events = s.transport_mut().take_events();
+        let mut out = Vec::new();
+        d.tick(s, &events, cmds, &mut out).await.unwrap();
+        out
+    }
+
+    #[tokio::test]
+    async fn start_reads_controls_then_values() {
+        let mut s = remote_session().await;
+        let mut out = Vec::new();
+        let mut d = RemoteDriver::start(&mut s, &mut out).await.unwrap();
+        assert!(matches!(&out[..], [RemoteUpdate::Props(p)] if p.len() == 4));
+        let out = tick(&mut d, &mut s, vec![]).await;
+        assert!(out.iter().any(|u| matches!(u, RemoteUpdate::Values(_))));
+        assert_eq!(d.values().get(&prop::FUJI_SHOTS_REMAINING), Some(&1376));
+        // Nothing changed: the next poll sends nothing.
+        d.next_poll = Instant::now();
+        assert!(tick(&mut d, &mut s, vec![]).await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn shoot_follows_the_capture_events_to_shot() {
+        let mut s = remote_session().await;
+        let mut d = RemoteDriver::start(&mut s, &mut Vec::new()).await.unwrap();
+        let out = tick(&mut d, &mut s, vec![RemoteCmd::Shoot]).await;
+        assert!(out.iter().any(|u| matches!(u, RemoteUpdate::Shooting)));
+        assert!(d.shooting());
+        // Commands during a capture are ignored. 0xC001 arrives → 0x9022 →
+        // CaptureComplete on the following read.
+        let mut out = tick(&mut d, &mut s, vec![RemoteCmd::Shoot]).await;
+        out.extend(tick(&mut d, &mut s, vec![]).await);
+        assert!(
+            out.iter().any(|u| matches!(u, RemoteUpdate::Shot)),
+            "{out:?}"
+        );
+        d.next_poll = Instant::now();
+        tick(&mut d, &mut s, vec![]).await;
+        assert!(!d.shooting());
+        let log = &s.transport().log;
+        assert_eq!(
+            log.iter()
+                .filter(|c| **c == fx_proto::codes::operations::INITIATE_CAPTURE)
+                .count(),
+            1
+        );
+        assert_eq!(d.values().get(&prop::FUJI_SHOTS_REMAINING), Some(&1375));
+    }
+
+    #[tokio::test]
+    async fn settings_go_through_only_with_offered_values() {
+        let mut s = remote_session().await;
+        let mut d = RemoteDriver::start(&mut s, &mut Vec::new()).await.unwrap();
+        // White balance 4 is offered.
+        let out = tick(&mut d, &mut s, vec![RemoteCmd::Set(prop::WHITE_BALANCE, 4)]).await;
+        assert!(
+            !out.iter().any(|u| matches!(u, RemoteUpdate::Failed(_))),
+            "{out:?}"
+        );
+        assert_eq!(d.values().get(&prop::WHITE_BALANCE), Some(&4));
+        let wb = s
+            .transport()
+            .controls
+            .iter()
+            .find(|c| c.code == prop::WHITE_BALANCE)
+            .unwrap();
+        assert_eq!(wb.current, PropValue::UInt(4));
+        // 0x1234 is not: the policy stops it before it reaches the camera.
+        let sets_before = s.transport().log.len();
+        let out = tick(
+            &mut d,
+            &mut s,
+            vec![RemoteCmd::Set(prop::WHITE_BALANCE, 0x1234)],
+        )
+        .await;
+        assert!(
+            out.iter()
+                .any(|u| matches!(u, RemoteUpdate::Failed(m) if m.starts_with("Not sent"))),
+            "{out:?}"
+        );
+        assert!(
+            !s.transport().log[sets_before..]
+                .contains(&fx_proto::codes::operations::SET_DEVICE_PROP_VALUE)
+        );
+    }
+
+    #[tokio::test]
+    async fn focus_moves_and_releases_a_held_focus_first() {
+        let mut s = remote_session().await;
+        let mut d = RemoteDriver::start(&mut s, &mut Vec::new()).await.unwrap();
+        let point = FocusPoint::from_raw(0x1009_0302);
+        tick(&mut d, &mut s, vec![RemoteCmd::FocusAt(point)]).await;
+        assert_eq!(d.values().get(&prop::FUJI_FOCUS_STATUS), Some(&1));
+        tick(&mut d, &mut s, vec![RemoteCmd::FocusAt(point)]).await;
+        let log = &s.transport().log;
+        let release = fx_proto::codes::operations::FUJI_RELEASE_FOCUS;
+        assert_eq!(log.iter().filter(|c| **c == release).count(), 1);
+    }
+}

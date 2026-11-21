@@ -352,70 +352,7 @@ impl Remote {
 /// The four settings as the X-T200 lists them in P mode (0x902B,
 /// cap-wifi-20261020-app), for the layout demo and tests.
 pub fn sample_controls() -> Vec<DevicePropDesc> {
-    use fx_proto::dataset::datatype::{UINT16, UINT32};
-    let desc = |code, datatype, current: u128, values: Vec<u128>| DevicePropDesc {
-        code,
-        datatype,
-        writable: true,
-        default: PropValue::UInt(values[0]),
-        current: PropValue::UInt(current),
-        form: PropForm::Enum(values.into_iter().map(PropValue::UInt).collect()),
-    };
-    // −5 … +5 EV in thirds, as signed thousandths in a u16.
-    let ev: Vec<u128> = (-15..=15)
-        .map(|t: i32| ((t as f64 * 1000.0 / 3.0).round() as i16 as u16) as u128)
-        .collect();
-    vec![
-        desc(prop::EXPOSURE_BIAS_COMPENSATION, UINT16, 0x3E8, ev),
-        desc(
-            prop::FUJI_ISO,
-            UINT32,
-            0x8000_0C80,
-            vec![
-                0x8000_1900,
-                0x8000_0C80,
-                0x8000_0640,
-                0x8000_0320,
-                0x8000_0190,
-                0x4000_C800,
-                0x4000_6400,
-                0x3200,
-                0x2710,
-                0x1F40,
-                0x1900,
-                0x1388,
-                0xFA0,
-                0xC80,
-                0x9C4,
-                0x7D0,
-                0x640,
-                0x4E2,
-                0x3E8,
-                0x320,
-                0x280,
-                0x1F4,
-                0x190,
-                0x140,
-                0xFA,
-                0xC8,
-                0x4000_0064,
-            ],
-        ),
-        desc(
-            prop::WHITE_BALANCE,
-            UINT16,
-            2,
-            vec![
-                2, 4, 6, 0x8001, 0x8002, 0x8003, 0x8006, 0x800A, 0x800B, 0x800C,
-            ],
-        ),
-        desc(
-            prop::FUJI_FILM_SIMULATION,
-            UINT16,
-            1,
-            vec![1, 2, 3, 4, 5, 11, 6, 7, 8, 9, 10],
-        ),
-    ]
+    fx_transport::sim::remote_controls()
 }
 
 /// Bits a value of this data type occupies: D212 reports every value as a u32.

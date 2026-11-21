@@ -3,11 +3,13 @@
 //! It is not a model of the X-T200 (that comes from captures); it exercises the
 //! same code paths so the CLI, desktop app and session tests run without hardware.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 
 use fx_proto::{
     Container, ContainerHeader, ContainerKind,
-    codes::{object_formats as fmt, operations as op, properties as prop, responses as rc},
+    codes::{
+        events as ev, object_formats as fmt, operations as op, properties as prop, responses as rc,
+    },
     container::{HEADER_LEN, data_header},
     dataset::{DeviceInfo, DevicePropDesc, ObjectInfo, PropForm, PropValue, StorageInfo, datatype},
 };
@@ -36,6 +38,14 @@ pub struct SimCamera {
     pub log: Vec<u16>,
     /// (operation, transaction ID) of every command received.
     pub tids: Vec<(u16, u32)>,
+    /// Fujifilm state as the `D212` event list reports it (property → value).
+    pub fuji: BTreeMap<u16, u32>,
+    /// The controls remote mode offers (0x902B).
+    pub controls: Vec<DevicePropDesc>,
+    /// Event containers for the event socket (55741), drained by [`Self::take_events`].
+    events: Vec<u8>,
+    /// Transaction ID of the photo in progress.
+    capture: Option<u32>,
 }
 
 impl SimCamera {
@@ -50,6 +60,7 @@ impl SimCamera {
             o.handle = h;
             o.info.parent_object = 0;
         }
+        cam.reset_fuji_state();
         cam
     }
 
@@ -127,7 +138,7 @@ impl SimCamera {
             fmt::QUICK_TIME,
             512 * 1024,
         ));
-        Self {
+        let mut cam = Self {
             objects,
             battery: 67,
             session: None,
@@ -136,7 +147,138 @@ impl SimCamera {
             pending: None,
             log: vec![],
             tids: vec![],
+            fuji: BTreeMap::new(),
+            controls: remote_controls(),
+            events: Vec::new(),
+            capture: None,
+        };
+        cam.reset_fuji_state();
+        cam
+    }
+
+    fn reset_fuji_state(&mut self) {
+        let mut fuji = BTreeMap::from([
+            (prop::FUJI_CAMERA_STATE, 0),
+            (prop::FUJI_OBJECT_COUNT, self.objects.len() as u32),
+            (prop::FUJI_FOCUS_STATUS, 0),
+            (prop::FUJI_FOCUS_POINT_VALUE, 0x1009_0704),
+            (prop::FUJI_SHOTS_REMAINING, 1376),
+            (prop::EXPOSURE_PROGRAM_MODE, 2),
+        ]);
+        for c in &self.controls {
+            if let PropValue::UInt(v) = c.current {
+                fuji.insert(c.code, v as u32);
+            }
         }
+        self.fuji = fuji;
+    }
+
+    /// Bytes the camera sent on its event socket since the last call: whole event
+    /// containers (capture started/finished, focus), as on port 55741.
+    pub fn take_events(&mut self) -> Vec<u8> {
+        std::mem::take(&mut self.events)
+    }
+
+    fn event(&mut self, code: u16, params: &[u32]) {
+        let c = Container {
+            kind: ContainerKind::Event,
+            code,
+            transaction_id: params.first().copied().unwrap_or(0),
+            params: params.to_vec(),
+        };
+        self.events.extend(c.encode());
+    }
+
+    /// Remote-mode operations (spec/wifi.md, "Remote mode state"). `None` if `code`
+    /// is not one of them.
+    fn handle_fuji(
+        &mut self,
+        code: u16,
+        tid: u32,
+        p: &[u32],
+        data_in: Option<&[u8]>,
+    ) -> Option<()> {
+        let arg = |i: usize| p.get(i).copied().unwrap_or(0);
+        match code {
+            op::GET_DEVICE_PROP_VALUE if arg(0) as u16 == prop::FUJI_EVENTS_LIST => {
+                let mut w = fx_proto::Writer::new();
+                w.u16(self.fuji.len() as u16);
+                for (k, v) in &self.fuji {
+                    w.u16(*k).u32(*v);
+                }
+                self.data(code, tid, &w.finish());
+                self.respond(rc::OK, tid, &[]);
+            }
+            op::SET_DEVICE_PROP_VALUE => {
+                let property = arg(0) as u16;
+                let value = match data_in.unwrap_or_default() {
+                    [a, b] => u16::from_le_bytes([*a, *b]) as u32,
+                    [a, b, c, d] => u32::from_le_bytes([*a, *b, *c, *d]),
+                    _ => {
+                        self.respond(rc::INVALID_DEVICE_PROP_VALUE, tid, &[]);
+                        return Some(());
+                    }
+                };
+                if let Some(c) = self.controls.iter_mut().find(|c| c.code == property) {
+                    let allowed = match &c.form {
+                        PropForm::Enum(vs) => vs.contains(&PropValue::UInt(value as u128)),
+                        _ => true,
+                    };
+                    if !allowed {
+                        self.respond(rc::INVALID_DEVICE_PROP_VALUE, tid, &[]);
+                        return Some(());
+                    }
+                    c.current = PropValue::UInt(value as u128);
+                }
+                if property == prop::FUJI_CAMERA_STATE || self.fuji.contains_key(&property) {
+                    self.fuji.insert(property, value);
+                }
+                self.respond(rc::OK, tid, &[]);
+            }
+            op::FUJI_REMOTE_PROP_DESCS => {
+                let mut w = fx_proto::Writer::new();
+                w.u32(self.controls.len() as u32);
+                for c in &self.controls {
+                    let d = c.encode();
+                    w.u32(d.len() as u32 + 4).bytes(&d);
+                }
+                self.data(code, tid, &w.finish());
+                self.respond(rc::OK, tid, &[]);
+            }
+            op::INITIATE_OPEN_CAPTURE | op::TERMINATE_OPEN_CAPTURE => {
+                self.respond(rc::OK, tid, &[]);
+            }
+            op::INITIATE_CAPTURE if self.capture.is_some() => {
+                self.respond(rc::DEVICE_BUSY, tid, &[]);
+            }
+            op::INITIATE_CAPTURE => {
+                self.capture = Some(tid);
+                self.event(ev::FUJI_CAPTURE_STARTED, &[tid, tid]);
+                self.event(ev::FUJI_EVENT_C001, &[tid, tid, 0]);
+                self.respond(rc::OK, tid, &[]);
+            }
+            op::FUJI9022 => {
+                if let Some(shot) = self.capture.take() {
+                    self.event(ev::CAPTURE_COMPLETE, &[shot]);
+                    *self.fuji.entry(prop::FUJI_OBJECT_COUNT).or_default() += 1;
+                    let left = self.fuji.entry(prop::FUJI_SHOTS_REMAINING).or_default();
+                    *left = left.saturating_sub(1);
+                }
+                self.respond(rc::OK, tid, &[]);
+            }
+            op::FUJI_FOCUS_POINT => {
+                self.fuji.insert(prop::FUJI_FOCUS_POINT_VALUE, arg(0));
+                self.fuji.insert(prop::FUJI_FOCUS_STATUS, 1);
+                self.event(ev::FUJI_FOCUS_EVENT, &[]);
+                self.respond(rc::OK, tid, &[]);
+            }
+            op::FUJI_RELEASE_FOCUS => {
+                self.fuji.insert(prop::FUJI_FOCUS_STATUS, 0);
+                self.respond(rc::OK, tid, &[]);
+            }
+            _ => return None,
+        }
+        Some(())
     }
 
     pub fn device_info() -> DeviceInfo {
@@ -199,6 +341,9 @@ impl SimCamera {
         self.log.push(code);
         if code != op::GET_DEVICE_INFO && code != op::OPEN_SESSION && self.session.is_none() {
             return self.respond(rc::SESSION_NOT_OPEN, tid, &[]);
+        }
+        if self.handle_fuji(code, tid, &p, data_in).is_some() {
+            return;
         }
         match code {
             op::GET_DEVICE_INFO => {
@@ -421,4 +566,77 @@ fn hsv(h: f32, s: f32, v: f32) -> (u8, u8, u8) {
         ((g + m) * 255.0) as u8,
         ((b + m) * 255.0) as u8,
     )
+}
+
+/// Controls like the X-T200 offers in P mode (0x902B, cap-wifi-20261020-app):
+/// exposure compensation, ISO, white balance and film simulation.
+pub fn remote_controls() -> Vec<DevicePropDesc> {
+    let desc = |code, dt, current: u128, values: Vec<u128>| DevicePropDesc {
+        code,
+        datatype: dt,
+        writable: true,
+        default: PropValue::UInt(values[0]),
+        current: PropValue::UInt(current),
+        form: PropForm::Enum(values.into_iter().map(PropValue::UInt).collect()),
+    };
+    // −5 … +5 EV in thirds, as signed thousandths in a u16.
+    let ev: Vec<u128> = (-15..=15)
+        .map(|t: i32| ((t as f64 * 1000.0 / 3.0).round() as i16 as u16) as u128)
+        .collect();
+    vec![
+        desc(
+            prop::EXPOSURE_BIAS_COMPENSATION,
+            datatype::UINT16,
+            0x3E8,
+            ev,
+        ),
+        desc(
+            prop::FUJI_ISO,
+            datatype::UINT32,
+            0x8000_0C80,
+            vec![
+                0x8000_1900,
+                0x8000_0C80,
+                0x8000_0640,
+                0x8000_0320,
+                0x8000_0190,
+                0x4000_C800,
+                0x4000_6400,
+                0x3200,
+                0x2710,
+                0x1F40,
+                0x1900,
+                0x1388,
+                0xFA0,
+                0xC80,
+                0x9C4,
+                0x7D0,
+                0x640,
+                0x4E2,
+                0x3E8,
+                0x320,
+                0x280,
+                0x1F4,
+                0x190,
+                0x140,
+                0xFA,
+                0xC8,
+                0x4000_0064,
+            ],
+        ),
+        desc(
+            prop::WHITE_BALANCE,
+            datatype::UINT16,
+            2,
+            vec![
+                2, 4, 6, 0x8001, 0x8002, 0x8003, 0x8006, 0x800A, 0x800B, 0x800C,
+            ],
+        ),
+        desc(
+            prop::FUJI_FILM_SIMULATION,
+            datatype::UINT16,
+            1,
+            vec![1, 2, 3, 4, 5, 11, 6, 7, 8, 9, 10],
+        ),
+    ]
 }

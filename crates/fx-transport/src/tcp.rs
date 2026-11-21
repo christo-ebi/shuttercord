@@ -10,8 +10,7 @@
 //!   `Network.bindSocket`, so mobile data keeps working on the other network.
 
 use std::{
-    fmt,
-    io,
+    fmt, io,
     net::{Ipv4Addr, SocketAddr},
     os::fd::{AsRawFd, RawFd},
     sync::Arc,

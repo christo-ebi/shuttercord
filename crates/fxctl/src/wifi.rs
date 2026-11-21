@@ -344,7 +344,14 @@ async fn probe(
 async fn probe_camera(ip: Ipv4Addr, iface: &str, wait: u64, log: &mut Log) -> Result<()> {
     let mut open = Vec::new();
     for (port, what) in PORTS {
-        match fx_transport::tcp::connect(ip, port, &fx_transport::tcp::NetRoute::Interface(iface.into()), Duration::from_secs(3)).await {
+        match fx_transport::tcp::connect(
+            ip,
+            port,
+            &fx_transport::tcp::NetRoute::Interface(iface.into()),
+            Duration::from_secs(3),
+        )
+        .await
+        {
             Ok(_) => {
                 log.line(format!("port {port} ({what}): open"));
                 open.push(port);
@@ -356,8 +363,13 @@ async fn probe_camera(ip: Ipv4Addr, iface: &str, wait: u64, log: &mut Log) -> Re
         bail!("no port answered at {ip}; is the laptop on the camera's network?");
     };
 
-    let mut stream =
-        fx_transport::tcp::connect(ip, port, &fx_transport::tcp::NetRoute::Interface(iface.into()), Duration::from_secs(5)).await?;
+    let mut stream = fx_transport::tcp::connect(
+        ip,
+        port,
+        &fx_transport::tcp::NetRoute::Interface(iface.into()),
+        Duration::from_secs(5),
+    )
+    .await?;
     let guid = random_guid();
     let init = ptpip::init_command_request(guid, "fxctl", 0x0001_0000).encode();
     log.line(format!(

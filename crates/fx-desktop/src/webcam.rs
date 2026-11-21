@@ -843,12 +843,18 @@ mod tests {
             }
             (ev, lv)
         });
-        let events = EventStream::connect(std::net::Ipv4Addr::LOCALHOST, &fx_transport::tcp::NetRoute::System)
-            .await
-            .unwrap();
-        let lv = LiveViewStream::connect(std::net::Ipv4Addr::LOCALHOST, &fx_transport::tcp::NetRoute::System)
-            .await
-            .unwrap();
+        let events = EventStream::connect(
+            std::net::Ipv4Addr::LOCALHOST,
+            &fx_transport::tcp::NetRoute::System,
+        )
+        .await
+        .unwrap();
+        let lv = LiveViewStream::connect(
+            std::net::Ipv4Addr::LOCALHOST,
+            &fx_transport::tcp::NetRoute::System,
+        )
+        .await
+        .unwrap();
         let (tx, mut rx) = mpsc::channel(8);
         let pump = tokio::spawn(async move { pump_frames(lv, events, &tx).await });
         // Closing the live view socket ends the pump; the event socket stays up.

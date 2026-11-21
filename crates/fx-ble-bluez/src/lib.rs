@@ -78,7 +78,11 @@ impl BleCentral for Bluez {
     type Link = BluezLink;
 
     async fn scan(&self, duration: Duration) -> Result<Vec<Discovered>, BleError> {
-        Ok(Bluez::scan(self, duration).await?.iter().map(Into::into).collect())
+        Ok(Bluez::scan(self, duration)
+            .await?
+            .iter()
+            .map(Into::into)
+            .collect())
     }
 
     async fn connect(&self, address: &str) -> Result<BluezLink, BleError> {

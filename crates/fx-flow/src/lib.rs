@@ -408,9 +408,15 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn no_camera_in_pairing_mode_explains_what_to_do() {
         let cam = SimBle::paired_with([9, 9, 9, 9]);
-        let e = pair(&cam, &temp_store("none"), "phone", Duration::from_secs(1), &mut quiet())
-            .await
-            .unwrap_err();
+        let e = pair(
+            &cam,
+            &temp_store("none"),
+            "phone",
+            Duration::from_secs(1),
+            &mut quiet(),
+        )
+        .await
+        .unwrap_err();
         assert!(e.to_string().contains("PAIRING REGISTRATION"), "{e}");
     }
 
@@ -429,7 +435,10 @@ mod tests {
         let saved = find_pairing(&store, None).unwrap();
         // The camera has since been paired with another device.
         let cam = SimBle::paired_with([1, 2, 3, 4]);
-        let e = connect_paired(&cam, &saved, &mut quiet()).await.err().unwrap();
+        let e = connect_paired(&cam, &saved, &mut quiet())
+            .await
+            .err()
+            .unwrap();
         assert!(format!("{e:#}").contains("Pair again"), "{e:#}");
         std::fs::remove_dir_all(store.parent().unwrap()).unwrap();
     }

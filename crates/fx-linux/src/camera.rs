@@ -32,7 +32,12 @@ pub fn default_client_name(app: &str) -> String {
 
 /// Pair with a camera showing PAIRING REGISTRATION and save the pairing.
 /// The camera keeps one pairing destination, so this can replace a phone.
-pub async fn pair(bluez: &Bluez, client_name: &str, scan: Duration, say: Say<'_>) -> Result<Paired> {
+pub async fn pair(
+    bluez: &Bluez,
+    client_name: &str,
+    scan: Duration,
+    say: Say<'_>,
+) -> Result<Paired> {
     fx_flow::pair(bluez, &Store::default_path()?, client_name, scan, say).await
 }
 
@@ -160,7 +165,15 @@ pub async fn connect_wifi(
             .context("no Wi-Fi device found")?,
     };
     let bluez = Bluez::new(None).await?;
-    fx_flow::connect_wifi(&bluez, &NmJoiner { interface }, &pairing, policy, function, say).await
+    fx_flow::connect_wifi(
+        &bluez,
+        &NmJoiner { interface },
+        &pairing,
+        policy,
+        function,
+        say,
+    )
+    .await
 }
 
 #[cfg(test)]
