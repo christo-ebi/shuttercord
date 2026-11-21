@@ -8,7 +8,7 @@ use anyhow::Context;
 use fx_session::PtpSession;
 use fx_transport::{
     PtpTransport,
-    ptpip::{CAMERA_IP, EventStream, LiveViewStream},
+    ptpip::{EventStream, LiveViewStream},
 };
 use iced::futures::{SinkExt, Stream};
 use iced::widget::{
@@ -616,18 +616,9 @@ async fn wifi_live_view(tx: mpsc::Sender<StreamEvent>, mut stop: oneshot::Receiv
             Some(Err(e)) => Some(e),
             Some(Ok(tid)) => {
                 say("Starting live view…");
-                let streams = async {
-                    s.fuji_events().await?;
-                    tokio::time::sleep(Duration::from_millis(50)).await;
-                    let events = EventStream::connect(CAMERA_IP, &route)
-                        .await
-                        .context("event socket 55741")?;
-                    let lv = LiveViewStream::connect(CAMERA_IP, &route)
-                        .await
-                        .context("live view socket 55742")?;
-                    anyhow::Ok((lv, events))
-                }
-                .await;
+                let streams = fx_session::remote::open_live_streams(&mut s, &route)
+                    .await
+                    .context("opening the live view sockets");
                 let error = match streams {
                     Err(e) => Some(e),
                     Ok((lv, events)) => match remote::Worker::start(&mut s, &tx).await {

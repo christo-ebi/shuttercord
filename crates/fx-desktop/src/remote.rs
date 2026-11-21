@@ -1,37 +1,28 @@
 //! Remote shooting over Wi-Fi (docs/remote-control-plan.md, phases 1–2), following
 //! what the official app does (spec/wifi.md, cap-wifi-20261020-app).
 //!
-//! [`Worker`] runs inside the live view worker, between frames: it sends the page's
-//! commands (take a photo, focus at a point), follows the capture events on port
-//! 55741 and polls the camera's state (`D212`). [`Remote`] is the page's side: the
-//! latest state for the readout, the focus box and the shutter button.
+//! [`Worker`] runs inside the live view worker, between frames: it feeds the page's
+//! commands to the shared `fx_session::remote::RemoteDriver` and forwards its
+//! updates. [`Remote`] is the page's side: the latest state for the readout, the
+//! focus box and the shutter button.
 
-use std::{
-    collections::HashMap,
-    sync::Arc,
-    time::{Duration, Instant},
-};
+use std::{collections::HashMap, sync::Arc};
 
 use fx_proto::{
-    codes::{events as ev, properties as prop},
-    container::{ContainerKind, take_container},
+    codes::properties as prop,
     dataset::{DevicePropDesc, PropForm, PropValue},
     fuji_remote::{self, FocusGrid, FocusPoint},
     policy::REMOTE_SETTINGS,
 };
-use fx_session::{PtpSession, SessionError};
+use fx_session::{
+    PtpSession,
+    remote::{RemoteDriver, RemoteUpdate},
+};
 use fx_transport::PtpTransport;
 use iced::widget::image;
 use tokio::sync::mpsc;
 
-/// From the page to the worker.
-#[derive(Debug, Clone, Copy)]
-pub enum Cmd {
-    Shoot,
-    FocusAt(FocusPoint),
-    /// Set exposure compensation, ISO, white balance or film simulation.
-    Set(u16, u32),
-}
+pub use fx_session::remote::RemoteCmd as Cmd;
 
 /// From the worker to the page.
 #[derive(Debug, Clone)]
@@ -46,47 +37,29 @@ pub enum Update {
     Failed(String),
 }
 
-/// How often the camera's state is read (the official app: every 0.2–3 s).
-const POLL: Duration = Duration::from_millis(500);
-/// How often the control list is read again, so allowed values follow the camera's
-/// mode (the official app: about every 5 s).
-const PROPS_EVERY: Duration = Duration::from_secs(5);
-/// If the camera never reports the exposure (0xC001), 0x9022 is sent anyway.
-const CONTINUE_AFTER: Duration = Duration::from_secs(3);
-const CAPTURE_TIMEOUT: Duration = Duration::from_secs(15);
-
-struct Capture {
-    tid: u32,
-    started: Instant,
-    continued: bool,
-}
-
-pub struct Worker {
-    cmds: mpsc::Receiver<Cmd>,
-    /// Bytes from the event socket not yet forming a whole container.
-    events: Vec<u8>,
-    values: HashMap<u16, u32>,
-    next_poll: Instant,
-    next_props: Instant,
-    props: Vec<DevicePropDesc>,
-    capture: Option<Capture>,
+impl From<RemoteUpdate> for Update {
+    fn from(u: RemoteUpdate) -> Self {
+        match u {
+            RemoteUpdate::Props(p) => Self::Props(p),
+            RemoteUpdate::Values(v) => Self::Values(v),
+            RemoteUpdate::Shooting => Self::Shooting,
+            RemoteUpdate::Shot => Self::Shot,
+            RemoteUpdate::Failed(why) => Self::Failed(why),
+        }
+    }
 }
 
 type Tx = mpsc::Sender<crate::webcam::StreamEvent>;
 
-async fn send(tx: &Tx, u: Update) {
-    if let Update::Failed(why) = &u {
-        tracing::warn!("remote: {why}");
-    }
-    let _ = tx.send(crate::webcam::StreamEvent::Remote(u)).await;
+/// The shared [`RemoteDriver`] plus the page's command channel.
+pub struct Worker {
+    cmds: mpsc::Receiver<Cmd>,
+    driver: RemoteDriver,
 }
 
-/// A refusal from the camera is reported and the session goes on; a lost link ends it.
-fn refused(e: SessionError) -> Result<String, anyhow::Error> {
-    if e.response_code().is_some() {
-        Ok(e.to_string())
-    } else {
-        Err(e.into())
+async fn forward(tx: &Tx, out: &mut Vec<RemoteUpdate>) {
+    for u in out.drain(..) {
+        let _ = tx.send(crate::webcam::StreamEvent::Remote(u.into())).await;
     }
 }
 
@@ -96,39 +69,13 @@ impl Worker {
         tx: &Tx,
     ) -> Result<Self, anyhow::Error> {
         let (cmd_tx, cmds) = mpsc::channel(8);
-        let mut w = Self {
-            cmds,
-            events: Vec::new(),
-            values: HashMap::new(),
-            next_poll: Instant::now(),
-            next_props: Instant::now(),
-            props: Vec::new(),
-            capture: None,
-        };
-        w.refresh_props(s, tx).await?;
-        send(tx, Update::Ready(cmd_tx)).await;
-        Ok(w)
-    }
-
-    /// Read the control list (0x902B) and open the session's remote-settings tier
-    /// with exactly the values it offers.
-    async fn refresh_props<T: PtpTransport>(
-        &mut self,
-        s: &mut PtpSession<T>,
-        tx: &Tx,
-    ) -> Result<(), anyhow::Error> {
-        self.next_props = Instant::now() + PROPS_EVERY;
-        match s.fuji_remote_props().await {
-            Ok(props) => {
-                s.allow_remote_settings(&props);
-                if props != self.props {
-                    self.props = props.clone();
-                    send(tx, Update::Props(Arc::new(props))).await;
-                }
-            }
-            Err(e) => tracing::warn!("remote controls (0x902B): {}", refused(e)?),
-        }
-        Ok(())
+        let mut out = Vec::new();
+        let driver = RemoteDriver::start(s, &mut out).await?;
+        forward(tx, &mut out).await;
+        let _ = tx
+            .send(crate::webcam::StreamEvent::Remote(Update::Ready(cmd_tx)))
+            .await;
+        Ok(Self { cmds, driver })
     }
 
     /// Between two frames: camera events, the page's commands, the state poll.
@@ -138,138 +85,14 @@ impl Worker {
         event_bytes: &[u8],
         tx: &Tx,
     ) -> Result<(), anyhow::Error> {
-        self.events.extend_from_slice(event_bytes);
-        while let Some(c) = take_container(&mut self.events) {
-            match c {
-                Ok(c) if c.kind == ContainerKind::Event => {
-                    tracing::debug!(code = format!("{:#06X}", c.code), params = ?c.params, "camera event");
-                    self.on_event(s, c.code, &c.params, tx).await?;
-                }
-                Ok(_) => {}
-                Err(e) => tracing::debug!("event socket: {e}"),
-            }
-        }
+        let mut cmds = Vec::new();
         while let Ok(cmd) = self.cmds.try_recv() {
-            self.on_cmd(s, cmd, tx).await?;
+            cmds.push(cmd);
         }
-        if let Some(c) = &mut self.capture {
-            if !c.continued && c.started.elapsed() > CONTINUE_AFTER {
-                c.continued = true;
-                if let Err(e) = s.fuji_capture_continue().await {
-                    tracing::warn!("0x9022: {}", refused(e)?);
-                }
-            }
-            if c.started.elapsed() > CAPTURE_TIMEOUT {
-                self.capture = None;
-                send(
-                    tx,
-                    Update::Failed("The camera did not confirm the photo.".into()),
-                )
-                .await;
-            }
-        }
-        if Instant::now() >= self.next_props && self.capture.is_none() {
-            self.refresh_props(s, tx).await?;
-        }
-        if Instant::now() >= self.next_poll {
-            self.next_poll = Instant::now() + POLL;
-            let now: HashMap<u16, u32> = s.fuji_events().await?.into_iter().collect();
-            // D212 lists what the camera reports; keep earlier values it left out.
-            let mut merged = self.values.clone();
-            merged.extend(now);
-            if merged != self.values {
-                self.values = merged;
-                send(tx, Update::Values(Arc::new(self.values.clone()))).await;
-            }
-        }
-        Ok(())
-    }
-
-    async fn on_cmd<T: PtpTransport>(
-        &mut self,
-        s: &mut PtpSession<T>,
-        cmd: Cmd,
-        tx: &Tx,
-    ) -> Result<(), anyhow::Error> {
-        if self.capture.is_some() {
-            return Ok(());
-        }
-        match cmd {
-            Cmd::Shoot => match s.fuji_initiate_capture().await {
-                Ok(tid) => {
-                    self.capture = Some(Capture {
-                        tid,
-                        started: Instant::now(),
-                        continued: false,
-                    });
-                    send(tx, Update::Shooting).await;
-                }
-                Err(e) => send(tx, Update::Failed(format!("Photo: {}", refused(e)?))).await,
-            },
-            Cmd::FocusAt(point) => {
-                // As the official app does: let go of a held focus before moving it.
-                if self.values.get(&prop::FUJI_FOCUS_STATUS) == Some(&1)
-                    && let Err(e) = s.fuji_release_focus().await
-                {
-                    tracing::warn!("release focus: {}", refused(e)?);
-                }
-                if let Err(e) = s.fuji_focus_at(point).await {
-                    send(tx, Update::Failed(format!("Focus: {}", refused(e)?))).await;
-                }
-                self.next_poll = Instant::now();
-            }
-            Cmd::Set(property, value) => {
-                tracing::info!(
-                    property = format!("{property:#06X}"),
-                    value = format!("{value:#X}"),
-                    "remote: set"
-                );
-                match s.set_remote_setting(property, value).await {
-                    Ok(()) => {}
-                    Err(SessionError::Blocked(b)) => {
-                        send(tx, Update::Failed(format!("Not sent: {b}"))).await;
-                    }
-                    Err(e) => {
-                        let name = fuji_remote::label(property).unwrap_or("Setting");
-                        send(tx, Update::Failed(format!("{name}: {}", refused(e)?))).await;
-                    }
-                }
-                // The camera may change other values too (e.g. a mode): read both soon.
-                self.next_poll = Instant::now();
-                self.next_props = Instant::now() + Duration::from_millis(300);
-            }
-        }
-        Ok(())
-    }
-
-    async fn on_event<T: PtpTransport>(
-        &mut self,
-        s: &mut PtpSession<T>,
-        code: u16,
-        params: &[u32],
-        tx: &Tx,
-    ) -> Result<(), anyhow::Error> {
-        let Some(c) = &mut self.capture else {
-            return Ok(());
-        };
-        if params.first() != Some(&c.tid) {
-            return Ok(());
-        }
-        match code {
-            ev::FUJI_EVENT_C001 if !c.continued => {
-                c.continued = true;
-                if let Err(e) = s.fuji_capture_continue().await {
-                    tracing::warn!("0x9022: {}", refused(e)?);
-                }
-            }
-            ev::CAPTURE_COMPLETE => {
-                self.capture = None;
-                self.next_poll = Instant::now();
-                send(tx, Update::Shot).await;
-            }
-            _ => {}
-        }
-        Ok(())
+        let mut out = Vec::new();
+        let r = self.driver.tick(s, event_bytes, cmds, &mut out).await;
+        forward(tx, &mut out).await;
+        Ok(r?)
     }
 }
 

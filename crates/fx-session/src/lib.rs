@@ -5,6 +5,7 @@
 mod ble;
 mod import;
 mod ptp;
+pub mod remote;
 
 pub use ble::{BleSessionError, CameraBle, CameraEvents, Served};
 pub use import::{
