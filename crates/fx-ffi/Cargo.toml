@@ -1,0 +1,33 @@
+[package]
+name = "fx-ffi"
+description = "The Android facade (plan §7, phase 4b): async API over the shared core, exported to Kotlin with UniFFI."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+crate-type = ["cdylib", "lib"]
+name = "fx_ffi"
+
+[[bin]]
+# Generates the Kotlin bindings from the built library (`uniffi-bindgen generate --library`).
+name = "uniffi-bindgen"
+path = "src/bin/uniffi-bindgen.rs"
+required-features = ["bindgen"]
+
+[features]
+bindgen = ["uniffi/cli"]
+
+[dependencies]
+fx-proto.workspace = true
+fx-transport = { workspace = true, features = ["sim"] }
+fx-session.workspace = true
+fx-flow.workspace = true
+fx-store.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+uniffi = { version = "0.32", features = ["tokio"] }
+
+[dev-dependencies]
+tokio = { workspace = true }
