@@ -64,6 +64,7 @@ import androidx.compose.ui.unit.dp
 import dev.chris.xt200companion.core.SavedCamera
 import dev.chris.xt200companion.data.ConnectionState
 import dev.chris.xt200companion.data.ImportState
+import dev.chris.xt200companion.data.modelName
 import kotlinx.coroutines.flow.Flow
 
 /** Everything Home can ask for. */
@@ -370,7 +371,4 @@ private fun ActionTile(
 }
 
 /** "FUJIFILM X-T200 (simulated)" → "X-T200": the maker is implied, and the subtitle already says simulated. */
-internal fun displayModel(model: String): String =
-    model.substringBefore('(').trim()
-        .removePrefix("FUJIFILM").trim()
-        .ifEmpty { model.trim() }
+internal fun displayModel(model: String): String = modelName(model)

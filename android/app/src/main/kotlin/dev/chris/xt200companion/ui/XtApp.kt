@@ -1,6 +1,12 @@
 package dev.chris.xt200companion.ui
 
+import android.Manifest
+import android.content.pm.PackageManager
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.platform.LocalContext
+import androidx.core.content.ContextCompat
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -41,6 +47,19 @@ fun XtApp(cameras: CameraRepository) {
     val simulated by cameras.simulated.collectAsStateWithLifecycle()
     val pairing by cameras.pairing.collectAsStateWithLifecycle()
     val importing by cameras.import.collectAsStateWithLifecycle()
+
+    // The ongoing "connected / importing" notification needs this; ask the first
+    // time the user connects. Without it everything still works, just silently.
+    val context = LocalContext.current
+    val notifications = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {}
+    var askedNotifications by rememberSaveable { mutableStateOf(false) }
+    fun askForNotifications() {
+        if (askedNotifications) return
+        askedNotifications = true
+        val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) ==
+            PackageManager.PERMISSION_GRANTED
+        if (!granted) notifications.launch(Manifest.permission.POST_NOTIFICATIONS)
+    }
 
     /** What to open once the connection started from Home is up: "gallery" or "import". */
     var afterConnect by rememberSaveable { mutableStateOf<String?>(null) }
@@ -105,6 +124,7 @@ fun XtApp(cameras: CameraRepository) {
                             if (cameras.saved.value == null) backStack.add(Pairing)
                         },
                         onGallery = {
+                            askForNotifications()
                             if (state is ConnectionState.Connected) {
                                 backStack.add(Gallery)
                             } else {
@@ -112,8 +132,12 @@ fun XtApp(cameras: CameraRepository) {
                                 cameras.connect()
                             }
                         },
-                        onRemote = { backStack.add(Remote) },
+                        onRemote = {
+                            askForNotifications()
+                            backStack.add(Remote)
+                        },
                         onImport = {
+                            askForNotifications()
                             if (state is ConnectionState.Connected || importing is ImportState.Running) {
                                 startImport()
                             } else {

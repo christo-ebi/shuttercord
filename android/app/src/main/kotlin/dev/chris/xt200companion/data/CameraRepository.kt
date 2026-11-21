@@ -24,7 +24,10 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -52,6 +55,15 @@ sealed interface ConnectionState {
     data class Connected(val info: CameraInfo, val photoCount: Int) : ConnectionState
     data class Failed(val message: String) : ConnectionState
 }
+
+/** What the ongoing notification says while the app holds a link to the camera. */
+data class LinkStatus(
+    val title: String,
+    val text: String,
+    /** 0..1 while importing. */
+    val progress: Float? = null,
+    val importing: Boolean = false,
+)
 
 sealed interface PairingState {
     /** Showing the instructions. */
@@ -299,6 +311,29 @@ class CameraRepository(
         if (_import.value !is ImportState.Running) _import.value = ImportState.Idle
     }
 
+    // The ongoing link (for the foreground service)
+
+    private val remoteActive = MutableStateFlow(false)
+
+    /** Non-null while the app is connected or connecting: the process must stay alive. */
+    val link: StateFlow<LinkStatus?> by lazy {
+        combine(_state, _import, remoteActive, _saved) { state, import, remote, saved ->
+            val name = saved?.model?.let(::modelName) ?: "camera"
+            when {
+                import is ImportState.Running -> LinkStatus(
+                    title = "Importing from $name",
+                    text = if (import.stopping) "Stopping…" else "${import.done.coerceAtMost(import.count)} of ${import.count}",
+                    progress = import.progress,
+                    importing = true,
+                )
+                remote -> LinkStatus("Remote shooting", "Live view from $name")
+                state is ConnectionState.Connected -> LinkStatus("Connected to $name", "${state.photoCount} photos on the card")
+                state is ConnectionState.Connecting -> LinkStatus("Connecting to $name", state.step)
+                else -> null
+            }
+        }.stateIn(scope, SharingStarted.Eagerly, null)
+    }
+
     // Remote shooting
 
     /**
@@ -319,6 +354,7 @@ class CameraRepository(
             c.connectRemote(address, progress)
         }.also {
             live = it
+            remoteActive.value = true
             it.start()
         }
     }
@@ -327,6 +363,7 @@ class CameraRepository(
     fun leaveRemote() {
         val session = live ?: return
         live = null
+        remoteActive.value = false
         scope.launch {
             val cam = session.handOffToGallery() ?: return@launch
             attach(cam)
@@ -337,6 +374,7 @@ class CameraRepository(
     fun stopRemote() {
         live?.stop()
         live = null
+        remoteActive.value = false
     }
 
     // Photos
@@ -386,3 +424,7 @@ class CameraRepository(
         val SCAN_SECONDS = 20u
     }
 }
+
+/** "FUJIFILM X-T200" → "X-T200". */
+fun modelName(model: String): String =
+    model.substringBefore('(').trim().removePrefix("FUJIFILM").trim().ifEmpty { model.trim() }
