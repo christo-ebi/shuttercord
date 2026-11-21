@@ -346,3 +346,122 @@ pub async fn connect_wifi<C: BleCentral, W: WifiJoiner>(
         "camera command port never opened: {last:?}"
     ))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use fx_proto::ble::fuji_characteristics as ch;
+    use fx_transport::sim_ble::{SIM_ADDRESS, SIM_SSID, SimBle};
+
+    const TOKEN: [u8; 4] = [0xa1, 0xb2, 0xc3, 0xd4];
+
+    fn temp_store(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("fx-flow-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        dir.join("pairings.json")
+    }
+
+    fn quiet() -> impl FnMut(&str) + Send {
+        |_: &str| {}
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn pair_saves_then_sync_and_wake_use_the_pairing() {
+        let store = temp_store("pair");
+        let cam = SimBle::in_pairing_mode(TOKEN);
+        let p = pair(&cam, &store, "phone", Duration::from_secs(5), &mut quiet())
+            .await
+            .unwrap();
+        assert_eq!(
+            (p.address.as_str(), p.model.as_str(), p.firmware.as_str()),
+            (SIM_ADDRESS, "X-T200", "1.16")
+        );
+        assert_eq!(p.wifi_ssid, SIM_SSID);
+        assert_eq!(p.served.time_requests, 1);
+        assert!(!cam.pairing_mode(), "registration ends pairing mode");
+
+        let saved = find_pairing(&store, None).unwrap();
+        assert_eq!(saved.token().map(|t| t.0), Some(TOKEN));
+        assert_eq!(saved.client_name, "phone");
+
+        let before = cam.writes_to(ch::FUJI_TIME_SET).len();
+        let served = sync(&cam, &saved, Some((12.97, 77.59, 900)), &mut quiet())
+            .await
+            .unwrap();
+        assert_eq!(served.time_requests, 1);
+        assert_eq!(cam.writes_to(ch::FUJI_TIME_SET).len(), before + 1);
+
+        let ssid = wake_wifi(
+            &cam,
+            &saved,
+            WifiFunction::LiveView,
+            Duration::from_secs(5),
+            &mut quiet(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(ssid, SIM_SSID);
+        assert_eq!(cam.wifi_requests(), 1);
+        std::fs::remove_dir_all(store.parent().unwrap()).unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn no_camera_in_pairing_mode_explains_what_to_do() {
+        let cam = SimBle::paired_with([9, 9, 9, 9]);
+        let e = pair(&cam, &temp_store("none"), "phone", Duration::from_secs(1), &mut quiet())
+            .await
+            .unwrap_err();
+        assert!(e.to_string().contains("PAIRING REGISTRATION"), "{e}");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_stale_pairing_is_rejected_with_a_hint() {
+        let store = temp_store("stale");
+        pair(
+            &SimBle::in_pairing_mode(TOKEN),
+            &store,
+            "phone",
+            Duration::from_secs(1),
+            &mut quiet(),
+        )
+        .await
+        .unwrap();
+        let saved = find_pairing(&store, None).unwrap();
+        // The camera has since been paired with another device.
+        let cam = SimBle::paired_with([1, 2, 3, 4]);
+        let e = connect_paired(&cam, &saved, &mut quiet()).await.err().unwrap();
+        assert!(format!("{e:#}").contains("Pair again"), "{e:#}");
+        std::fs::remove_dir_all(store.parent().unwrap()).unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn wifi_that_never_comes_up_times_out() {
+        let mut cam = SimBle::paired_with(TOKEN);
+        cam.never_ready = true;
+        let pairing = Pairing::new(
+            SIM_ADDRESS,
+            PairingToken(TOKEN),
+            "phone",
+            "X-T200",
+            "1.16",
+            SIM_SSID,
+            0,
+        );
+        let e = wake_wifi(
+            &cam,
+            &pairing,
+            WifiFunction::LiveView,
+            Duration::from_secs(3),
+            &mut quiet(),
+        )
+        .await
+        .unwrap_err();
+        assert!(!format!("{e:#}").is_empty());
+    }
+
+    #[test]
+    fn missing_store_means_pair_first() {
+        let e = find_pairing(&temp_store("missing"), None).unwrap_err();
+        assert!(e.to_string().contains("pair with the camera first"));
+    }
+}

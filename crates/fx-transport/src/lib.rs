@@ -5,6 +5,8 @@ pub mod ble;
 pub mod ptpip;
 #[cfg(feature = "sim")]
 pub mod sim;
+#[cfg(feature = "sim")]
+pub mod sim_ble;
 pub mod tcp;
 pub mod usb;
 

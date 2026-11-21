@@ -1,9 +1,12 @@
 # Android app plan
 
-Status (2026-11-21): phase A1 in progress. Done: `NetRoute`/`NetBinder` socket seam,
-`BleCentral` scan/connect seam, `fx-flow` crate (flows moved out of `fx-linux`),
-store path passed in. The shared crates pass `cargo check --target aarch64-linux-android`.
-Next: `RemoteDriver`, import sink, simulated BLE camera.
+Status (2026-11-21): A1 core refactor done. `NetRoute`/`NetBinder` socket seam,
+`BleCentral` scan/connect seam, `fx-flow` crate (flows moved out of `fx-linux`, store
+path passed in), `fx_session::remote::RemoteDriver`, `ImportSink` (`FsSink` on Linux),
+and a simulated BLE camera (`fx_transport::sim_ble::SimBle`) with end-to-end flow
+tests. The shared crates pass `cargo check --target aarch64-linux-android`.
+Still to do before A2: remote mode in the PTP simulator (control list, `D212`,
+capture events, live view socket), so the remote screen can run without a camera.
 
 The goal is a **rock-solid, stable Android app that replaces FUJIFILM Camera
 Remote** for the X-T200, with a UI that is fluid, smooth, clean, organised and
