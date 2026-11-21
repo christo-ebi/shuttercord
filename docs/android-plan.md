@@ -1,12 +1,10 @@
 # Android app plan
 
-Status (2026-11-21): A1 core refactor done. `NetRoute`/`NetBinder` socket seam,
-`BleCentral` scan/connect seam, `fx-flow` crate (flows moved out of `fx-linux`, store
-path passed in), `fx_session::remote::RemoteDriver`, `ImportSink` (`FsSink` on Linux),
-and a simulated BLE camera (`fx_transport::sim_ble::SimBle`) with end-to-end flow
-tests. The shared crates pass `cargo check --target aarch64-linux-android`.
-Still to do before A2: remote mode in the PTP simulator (control list, `D212`,
-capture events, live view socket), so the remote screen can run without a camera.
+Status (2026-11-21): A0 and A1 done; A2 started. The core refactor is complete
+(`NetRoute`, `BleCentral`, `fx-flow`, `RemoteDriver`, `ImportSink`), with
+simulated BLE and remote-mode cameras and tests. `fx-ffi` exposes the simulated
+gallery to Kotlin and cross-builds for `arm64-v8a` and `x86_64`. Next: the
+`android/` Gradle project.
 
 The goal is a **rock-solid, stable Android app that replaces FUJIFILM Camera
 Remote** for the X-T200, with a UI that is fluid, smooth, clean, organised and
@@ -60,6 +58,36 @@ Seams Kotlin implements, each handed to Rust as a UniFFI foreign trait:
 Live view: Rust hands over each JPEG frame as bytes; Kotlin decodes with
 `ImageDecoder`/`BitmapFactory` into a reused bitmap. 640×480 at ~30 fps is
 ~1–1.5 MB/s across FFI, which is fine.
+
+## Toolchain (A0)
+
+| Piece | Version | Where |
+| --- | --- | --- |
+| Android SDK command-line tools | 23.0 | `~/Android/Sdk/cmdline-tools/latest` |
+| Platform (compileSdk) | android-37.0 | `~/Android/Sdk/platforms` |
+| Build tools | 37.0.0 | |
+| NDK | r30 (30.0.16248370) | `~/Android/Sdk/ndk/30.0.16248370` |
+| Emulator + image | 37.3.10, Android 16 (API 36) Play x86_64 | AVD `xt200-api36` (Pixel 9a) |
+| Gradle (bootstrap only; the project uses its wrapper) | 9.9.2 | `~/.local/share/gradle/gradle-9.9.2` |
+| Rust targets | `aarch64-linux-android`, `x86_64-linux-android` | rustup |
+| cargo-ndk | 4.1.2 | `~/.cargo/bin` |
+| JDK | 25 | system |
+
+Environment used by the build:
+
+```bash
+export ANDROID_HOME=$HOME/Android/Sdk
+export ANDROID_NDK_HOME=$ANDROID_HOME/ndk/30.0.16248370
+export PATH=$PATH:$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator
+```
+
+Build the core for Android and generate the Kotlin bindings:
+
+```bash
+cargo ndk -t arm64-v8a -t x86_64 -P 36 build -p fx-ffi --release
+cargo run -p fx-ffi --features bindgen --bin uniffi-bindgen -- \
+  generate --library target/debug/libfx_ffi.so --language kotlin --out-dir <dir>
+```
 
 ## Core refactor needed first (A1)
 
