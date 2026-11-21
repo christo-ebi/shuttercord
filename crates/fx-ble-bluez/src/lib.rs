@@ -14,7 +14,7 @@ use std::{collections::HashMap, time::Duration};
 
 use futures_lite::StreamExt;
 use fx_proto::ble::{self, company_ids};
-use fx_transport::ble::{BleError, BleLink, Notifications, WriteKind};
+use fx_transport::ble::{BleCentral, BleError, BleLink, Discovered, Notifications, WriteKind};
 use serde::Serialize;
 use zbus::{
     Connection, OwnedObjectPath, OwnedVariant as OwnedValue, Proxy, Variant as Value,
@@ -60,6 +60,35 @@ impl Advert {
             .iter()
             .find(|(id, _)| *id == company_ids::FUJIFILM)
             .map(|(_, d)| d.as_slice())
+    }
+}
+
+impl From<&Advert> for Discovered {
+    fn from(a: &Advert) -> Self {
+        Self {
+            address: a.address.clone(),
+            name: a.name.clone(),
+            rssi: a.rssi,
+            fujifilm: a.fujifilm_payload().map(<[u8]>::to_vec),
+        }
+    }
+}
+
+impl BleCentral for Bluez {
+    type Link = BluezLink;
+
+    async fn scan(&self, duration: Duration) -> Result<Vec<Discovered>, BleError> {
+        Ok(Bluez::scan(self, duration).await?.iter().map(Into::into).collect())
+    }
+
+    async fn connect(&self, address: &str) -> Result<BluezLink, BleError> {
+        Bluez::connect(self, address).await
+    }
+
+    async fn disconnect(&self, link: BluezLink) {
+        if let Err(e) = link.disconnect().await {
+            tracing::debug!("disconnect: {e}");
+        }
     }
 }
 

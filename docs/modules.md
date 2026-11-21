@@ -11,7 +11,8 @@ crates/
 ├── fx-ble-bluez/   BleLink over BlueZ D-Bus (zbus)
 ├── fx-session/     PTP transactions · browsing · import · BLE camera protocol
 ├── fx-store/       saved pairings
-├── fx-linux/       Linux glue: BLE pair/sync/wake, NetworkManager, Wi-Fi connect
+├── fx-flow/        Portable flows: pair, sync, wake Wi-Fi, connect (shared with Android)
+├── fx-linux/       Linux seams: BlueZ central, NetworkManager joiner, interface routing
 ├── fx-model/       per-model facts (X-T200)
 ├── fx-v4l/         V4L2 webcam capture
 ├── fxctl/          CLI
@@ -151,17 +152,29 @@ re-import (dedupe), and path-traversal filenames.
 
 ---
 
-## fx-linux: Linux glue for the apps
+## fx-flow: portable camera flows
 
-The multi-step flows shared by `fxctl` and `fx-desktop`. Progress goes through a
-`Say` callback (`&mut dyn FnMut(&str) + Send`) so a CLI can print it and a GUI can
-show it.
+The multi-step flows shared by every app, generic over the platform seams:
+`BleCentral` (scan + connect, in `fx-transport::ble`), `WifiJoiner` (join the
+camera's open AP; the returned `JoinedNetwork` gives the `NetRoute` sockets use and
+restores the previous network when dropped). Progress goes through a `Say`
+callback (`&mut dyn FnMut(&str) + Send`). The pairing store path is passed in.
+
+| Item | Contents |
+| --- | --- |
+| `pair` | Scan for the advertised token, register, answer the camera's time request, save to the store |
+| `find_pairing`, `connect_paired` | Load a saved pairing; connect and present its token |
+| `sync` | Time, optional location |
+| `wake_wifi` | BLE function request, wait for "Wi-Fi ready" |
+| `connect_wifi` | Wake, join, Fuji init, `open_fuji_wifi` |
+| `clock.rs` | `local_now` (for `FujiTimeSet`) and `utc_now` (for geotag fixes) |
+
+## fx-linux: Linux seams for the apps
 
 | File | Contents |
 | --- | --- |
-| `camera.rs` | `pair` (scan for the advertised token, register, answer the camera's time request, save), `connect_paired`, `sync` (time, optional location), `wake_wifi` (BLE function request), `connect_wifi` (wake, join, Fuji init, `open_fuji_wifi`) returning a `WifiGuard`, `default_client_name(app)` |
+| `camera.rs` | `Bluez` as `BleCentral` (in `fx-ble-bluez`), `NmJoiner` (NetworkManager) returning a `WifiGuard` whose route is `NetRoute::Interface`; wrappers with the old signatures (`pair`, `sync`, `wake_wifi`, `connect_wifi`) using the default store path; `default_client_name(app)` |
 | `nm.rs` | `nmcli` wrappers: first Wi-Fi device, active connection, wait-then-join an open AP, restore, link summary. They block; `camera.rs` calls them through `spawn_blocking` |
-| `clock.rs` | `local_now` (for `FujiTimeSet`) and `utc_now` (for geotag fixes) |
 
 `WifiGuard::restore().await` reconnects the previous network without blocking the
 runtime. Dropping a guard restores too, synchronously, as a fallback.

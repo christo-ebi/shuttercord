@@ -159,7 +159,7 @@ async fn live(frames: u32, out: &Path, interface: Option<&str>) -> Result<()> {
         &mut |m| eprintln!("{m}"),
     )
     .await?;
-    let iface = guard.interface().to_string();
+    let route = guard.route();
     s.fuji_wifi_enter_remote()
         .await
         .context("entering remote mode")?;
@@ -170,10 +170,10 @@ async fn live(frames: u32, out: &Path, interface: Option<&str>) -> Result<()> {
     s.fuji_events().await?;
     tokio::time::sleep(Duration::from_millis(50)).await;
 
-    let mut events = EventStream::connect(CAMERA_IP, Some(&iface))
+    let mut events = EventStream::connect(CAMERA_IP, &route)
         .await
         .context("event socket 55741")?;
-    let mut lv = LiveViewStream::connect(CAMERA_IP, Some(&iface))
+    let mut lv = LiveViewStream::connect(CAMERA_IP, &route)
         .await
         .context("live view socket 55742")?;
     std::fs::create_dir_all(out)?;
@@ -344,7 +344,7 @@ async fn probe(
 async fn probe_camera(ip: Ipv4Addr, iface: &str, wait: u64, log: &mut Log) -> Result<()> {
     let mut open = Vec::new();
     for (port, what) in PORTS {
-        match fx_transport::tcp::connect(ip, port, Some(iface), Duration::from_secs(3)).await {
+        match fx_transport::tcp::connect(ip, port, &fx_transport::tcp::NetRoute::Interface(iface.into()), Duration::from_secs(3)).await {
             Ok(_) => {
                 log.line(format!("port {port} ({what}): open"));
                 open.push(port);
@@ -357,7 +357,7 @@ async fn probe_camera(ip: Ipv4Addr, iface: &str, wait: u64, log: &mut Log) -> Re
     };
 
     let mut stream =
-        fx_transport::tcp::connect(ip, port, Some(iface), Duration::from_secs(5)).await?;
+        fx_transport::tcp::connect(ip, port, &fx_transport::tcp::NetRoute::Interface(iface.into()), Duration::from_secs(5)).await?;
     let guid = random_guid();
     let init = ptpip::init_command_request(guid, "fxctl", 0x0001_0000).encode();
     log.line(format!(
@@ -454,7 +454,7 @@ async fn remote_probe(watch: u64, scan: bool, out: &Path, interface: Option<&str
         &mut |m| eprintln!("{m}"),
     )
     .await?;
-    let iface = guard.interface().to_string();
+    let route = guard.route();
     let info_line = |i: &DeviceInfo| {
         let list = |v: &[u16]| {
             v.iter()
@@ -507,10 +507,10 @@ async fn remote_probe(watch: u64, scan: bool, out: &Path, interface: Option<&str
         // Live view must be drained or the camera stalls; events may arrive on 55741.
         s.fuji_events().await?;
         tokio::time::sleep(Duration::from_millis(50)).await;
-        let mut ev_sock = EventStream::connect(CAMERA_IP, Some(&iface))
+        let mut ev_sock = EventStream::connect(CAMERA_IP, &route)
             .await
             .context("event socket 55741")?;
-        let mut lv = LiveViewStream::connect(CAMERA_IP, Some(&iface))
+        let mut lv = LiveViewStream::connect(CAMERA_IP, &route)
             .await
             .context("live view socket 55742")?;
         log.line(format!(

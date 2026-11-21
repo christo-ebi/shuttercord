@@ -17,6 +17,7 @@ fx-v4l = { path = "crates/fx-v4l" }
 fx-ble-bluez = { path = "crates/fx-ble-bluez" }
 fx-store = { path = "crates/fx-store" }
 fx-linux = { path = "crates/fx-linux" }
+fx-flow = { path = "crates/fx-flow" }
 anyhow = "1"
 thiserror = "2"
 tracing = "0.1"

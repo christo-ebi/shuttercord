@@ -1342,11 +1342,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "fx-flow"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "fx-model",
+ "fx-proto",
+ "fx-session",
+ "fx-store",
+ "fx-transport",
+ "libc",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "fx-linux"
 version = "0.1.0"
 dependencies = [
  "anyhow",
  "fx-ble-bluez",
+ "fx-flow",
  "fx-model",
  "fx-proto",
  "fx-session",

@@ -591,7 +591,7 @@ async fn wifi_live_view(tx: mpsc::Sender<StreamEvent>, mut stop: oneshot::Receiv
             return;
         }
     };
-    let iface = guard.interface().to_string();
+    let route = guard.route();
 
     let error = if stopped(&mut stop) {
         None
@@ -619,10 +619,10 @@ async fn wifi_live_view(tx: mpsc::Sender<StreamEvent>, mut stop: oneshot::Receiv
                 let streams = async {
                     s.fuji_events().await?;
                     tokio::time::sleep(Duration::from_millis(50)).await;
-                    let events = EventStream::connect(CAMERA_IP, Some(&iface))
+                    let events = EventStream::connect(CAMERA_IP, &route)
                         .await
                         .context("event socket 55741")?;
-                    let lv = LiveViewStream::connect(CAMERA_IP, Some(&iface))
+                    let lv = LiveViewStream::connect(CAMERA_IP, &route)
                         .await
                         .context("live view socket 55742")?;
                     anyhow::Ok((lv, events))
@@ -852,10 +852,10 @@ mod tests {
             }
             (ev, lv)
         });
-        let events = EventStream::connect(std::net::Ipv4Addr::LOCALHOST, None)
+        let events = EventStream::connect(std::net::Ipv4Addr::LOCALHOST, &fx_transport::tcp::NetRoute::System)
             .await
             .unwrap();
-        let lv = LiveViewStream::connect(std::net::Ipv4Addr::LOCALHOST, None)
+        let lv = LiveViewStream::connect(std::net::Ipv4Addr::LOCALHOST, &fx_transport::tcp::NetRoute::System)
             .await
             .unwrap();
         let (tx, mut rx) = mpsc::channel(8);

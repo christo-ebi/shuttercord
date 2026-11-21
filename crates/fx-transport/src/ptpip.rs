@@ -27,11 +27,11 @@ impl PtpIpTransport {
     /// attempt per BLE function request: after a rejection it needs a new request.
     pub async fn connect(
         ip: Ipv4Addr,
-        interface: Option<&str>,
+        route: &crate::tcp::NetRoute,
         client_name: &str,
     ) -> Result<(Self, InitAck), TransportError> {
         let stream =
-            crate::tcp::connect(ip, fuji::COMMAND_PORT, interface, Duration::from_secs(5)).await?;
+            crate::tcp::connect(ip, fuji::COMMAND_PORT, route, Duration::from_secs(5)).await?;
         Self::handshake(stream, client_name, &ip.to_string()).await
     }
 
@@ -130,9 +130,9 @@ pub struct LiveViewFrame {
 }
 
 impl LiveViewStream {
-    pub async fn connect(ip: Ipv4Addr, interface: Option<&str>) -> Result<Self, TransportError> {
+    pub async fn connect(ip: Ipv4Addr, route: &crate::tcp::NetRoute) -> Result<Self, TransportError> {
         let stream =
-            crate::tcp::connect(ip, fuji::LIVEVIEW_PORT, interface, Duration::from_secs(5)).await?;
+            crate::tcp::connect(ip, fuji::LIVEVIEW_PORT, route, Duration::from_secs(5)).await?;
         Ok(Self { stream })
     }
 
@@ -162,9 +162,9 @@ pub struct EventStream {
 }
 
 impl EventStream {
-    pub async fn connect(ip: Ipv4Addr, interface: Option<&str>) -> Result<Self, TransportError> {
+    pub async fn connect(ip: Ipv4Addr, route: &crate::tcp::NetRoute) -> Result<Self, TransportError> {
         let stream =
-            crate::tcp::connect(ip, fuji::EVENT_PORT, interface, Duration::from_secs(5)).await?;
+            crate::tcp::connect(ip, fuji::EVENT_PORT, route, Duration::from_secs(5)).await?;
         Ok(Self { stream })
     }
 
@@ -232,7 +232,7 @@ mod tests {
 
     async fn connect_local(port: u16) -> Result<(PtpIpTransport, InitAck), TransportError> {
         let stream =
-            crate::tcp::connect(Ipv4Addr::LOCALHOST, port, None, Duration::from_secs(2)).await?;
+            crate::tcp::connect(Ipv4Addr::LOCALHOST, port, &crate::tcp::NetRoute::System, Duration::from_secs(2)).await?;
         PtpIpTransport::handshake(stream, "laptop", "loopback").await
     }
 
@@ -263,7 +263,7 @@ mod tests {
                 s.write_all(&jpeg[3..]).await.unwrap();
             }
         });
-        let stream = crate::tcp::connect(Ipv4Addr::LOCALHOST, port, None, Duration::from_secs(2))
+        let stream = crate::tcp::connect(Ipv4Addr::LOCALHOST, port, &crate::tcp::NetRoute::System, Duration::from_secs(2))
             .await
             .unwrap();
         let mut lv = LiveViewStream { stream };
@@ -284,7 +284,7 @@ mod tests {
             s.read_to_end(&mut rest).await.unwrap();
             rest
         });
-        let stream = crate::tcp::connect(Ipv4Addr::LOCALHOST, port, None, Duration::from_secs(2))
+        let stream = crate::tcp::connect(Ipv4Addr::LOCALHOST, port, &crate::tcp::NetRoute::System, Duration::from_secs(2))
             .await
             .unwrap();
         let mut t = PtpIpTransport {

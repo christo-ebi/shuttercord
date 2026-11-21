@@ -12,6 +12,7 @@ fx-session.workspace = true
 fx-store.workspace = true
 fx-model.workspace = true
 fx-ble-bluez.workspace = true
+fx-flow.workspace = true
 anyhow.workspace = true
 tokio.workspace = true
 tracing.workspace = true

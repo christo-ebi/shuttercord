@@ -33,7 +33,8 @@ flowchart TB
     S["fx-session<br/><i>transactions · browse · import</i>"]
     P["fx-proto<br/><i>pure codecs · policy · no I/O</i>"]
     M["fx-model<br/><i>per-model facts</i>"]
-    LX["fx-linux<br/><i>BLE pair/wake · NetworkManager · Wi-Fi connect</i>"]
+    F["fx-flow<br/><i>pair · sync · wake · Wi-Fi connect</i>"]
+    LX["fx-linux<br/><i>BlueZ central · NetworkManager joiner</i>"]
   end
 
   T{{"fx-transport :: PtpTransport<br/><i>the seam</i>"}}
@@ -53,7 +54,8 @@ flowchart TB
   C --> S
   D --> LX
   C --> LX
-  LX --> S
+  LX --> F
+  F --> S
   D --> V
   C --> V
   S --> P
@@ -167,8 +169,11 @@ sequenceDiagram
   Cam-->>S: FujiFunctionStatus = 01 (Wi-Fi ready)
 ```
 
-A third seam, `NetBinder` ("give me a socket routed over the camera's Wi-Fi"),
-arrives with phase 3.
+A third seam routes sockets over the camera's Wi-Fi: `fx_transport::tcp::NetRoute`
+is the system default, a Linux interface (`SO_BINDTODEVICE`), or a `NetBinder`
+callback (Android: `Network.bindSocket(fd)`). Every PTP/IP, event and live view
+connect takes one. `BleCentral` (scan + connect) and `fx_flow::WifiJoiner` complete
+the set that `fx-flow` needs, so the same flows run on Linux and Android.
 
 ---
 

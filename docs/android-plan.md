@@ -1,0 +1,129 @@
+# Android app plan
+
+Status (2026-11-21): phase A1 in progress. Done: `NetRoute`/`NetBinder` socket seam,
+`BleCentral` scan/connect seam, `fx-flow` crate (flows moved out of `fx-linux`),
+store path passed in. The shared crates pass `cargo check --target aarch64-linux-android`.
+Next: `RemoteDriver`, import sink, simulated BLE camera.
+
+The goal is a **rock-solid, stable Android app that replaces FUJIFILM Camera
+Remote** for the X-T200, with a UI that is fluid, smooth, clean, organised and
+modern. This page turns plan §8 and phase 4b of
+[xt200-companion-plan.md](../xt200-companion-plan.md) into concrete steps.
+
+## Decisions
+
+| Topic | Decision |
+| --- | --- |
+| Platform | **Android 16 (API 36) and later** only. `minSdk = 36`, `targetSdk`/`compileSdk` = latest stable |
+| UI | Kotlin, Jetpack Compose, **Material 3 Expressive** (`MaterialExpressiveTheme`, expressive motion scheme, dynamic colour) |
+| Transport order | **Wi-Fi first** (pairing, clock/location sync, gallery, import, remote and live view). USB card reader later; USB webcam last and optional |
+| Location | `android/` at the repo root, one Gradle build |
+| App ID | A neutral ID with no Fujifilm trademark, e.g. `dev.<you>.xt200companion` (plan §11) |
+| Core | Every byte on the wire stays in the shared Rust core; Kotlin only opens handles and draws |
+
+Because the floor is Android 16 we can rely on: edge-to-edge and predictive back
+(both enforced), the `BLUETOOTH_SCAN`/`BLUETOOTH_CONNECT` permissions with
+`neverForLocation`, `WifiNetworkSpecifier`, CompanionDeviceManager presence
+observation, user-initiated data transfer jobs, and per-app photo picker /
+MediaStore without storage permissions. No compatibility code for older versions.
+
+## Architecture
+
+```
+┌──────────────────────────── android/ ────────────────────────────┐
+│ :app   Compose UI (M3 Expressive), navigation, view models       │
+│ :core  CameraRepository · BleLink (BluetoothGatt) · NetBinder    │
+│        (Network.bindSocket) · WifiJoiner (WifiNetworkSpecifier)  │
+│        · camera service · MediaStore sink · generated bindings   │
+└──────────────────────────────┬───────────────────────────────────┘
+                     UniFFI (async, foreign traits)
+┌──────────────────────────────┴───────────────────────────────────┐
+│ fx-ffi   facade: Companion, Camera, Gallery, Remote, LiveView    │
+│ fx-flow  pair · sync · wake Wi-Fi · connect (portable sequences) │
+│ fx-session · fx-transport (PTP/IP, NetRoute) · fx-proto · fx-model│
+└──────────────────────────────────────────────────────────────────┘
+```
+
+Seams Kotlin implements, each handed to Rust as a UniFFI foreign trait:
+
+| Seam | Rust trait | Kotlin implementation |
+| --- | --- | --- |
+| BLE scan + connect | `fx_transport::ble::BleCentral` | `BluetoothLeScanner` (or CDM association), `connectGatt` |
+| BLE GATT | `fx_transport::ble::BleLink` | `BluetoothGatt` read / write / notify, one op at a time (Android's GATT queue) |
+| Join the camera's AP | `fx_flow::WifiJoiner` | `WifiNetworkSpecifier` + `ConnectivityManager.requestNetwork`; releasing the request is the "restore" |
+| Socket routing | `fx_transport::tcp::NetBinder` | `Network.bindSocket(fd)`, so mobile data keeps working while on the camera's AP |
+| Saving files | import sink (A4) | App storage, then publish to MediaStore (`Pictures/X-T200`) |
+
+Live view: Rust hands over each JPEG frame as bytes; Kotlin decodes with
+`ImageDecoder`/`BitmapFactory` into a reused bitmap. 640×480 at ~30 fps is
+~1–1.5 MB/s across FFI, which is fine.
+
+## Core refactor needed first (A1)
+
+| Problem | Fix |
+| --- | --- |
+| Pair / sync / wake / connect sequences are written against BlueZ and NetworkManager in `fx-linux/src/camera.rs` | New crate **`fx-flow`** holding them, generic over `BleCentral` + `WifiJoiner`; `fx-linux` provides the BlueZ and NetworkManager implementations |
+| Sockets are pinned with `SO_BINDTODEVICE`, which needs root on Android | **`NetRoute`** in `fx-transport::tcp`: system default, a Linux interface, or a `NetBinder` callback |
+| The remote-mode loop (property polling, events, command queue) lives in `fx-desktop/src/remote.rs` | Move the UI-free part into `fx-session` as a `RemoteDriver` |
+| `fx-store` picks its own path | Callers pass the path (Android: `filesDir`) |
+| Import writes straight to a folder | Sink abstraction so Android can publish to MediaStore |
+
+Each step leaves `fxctl` and the desktop app working exactly as before.
+
+## Phases
+
+| Phase | Work | Done when |
+| --- | --- | --- |
+| **A0 · Toolchain** | Android SDK + NDK, `cargo-ndk`, Rust targets `aarch64-linux-android` and `x86_64-linux-android` (emulator), Gradle | Shared crates build for `arm64-v8a` |
+| **A1 · Core refactor** | `NetRoute`, `fx-flow`, store path, `RemoteDriver`, import sink | Linux apps unchanged; `cargo check --target aarch64-linux-android -p fx-flow` passes |
+| **A2 · Skeleton on the simulator** | `fx-ffi` (UniFFI); `android/` project; theme, navigation, gallery against the simulated camera | The app browses the simulated card with thumbnails, smoothly |
+| **A3 · Bluetooth** | Kotlin `BleCentral`/`BleLink`, pairing flow, clock + location sync, CDM association and presence | Pair the X-T200 from the phone; the clock syncs |
+| **A4 · Wi-Fi gallery and import** | `WifiJoiner`, `NetBinder`, gallery, viewer, import to MediaStore as a user-initiated transfer, resume | Import new photos over Wi-Fi; mobile data keeps working |
+| **A5 · Remote and live view** | Live view, tap to focus, shutter, ISO / WB / film simulation, show the new shot | Parity with the desktop Live view tab |
+| **A6 · Hardening** | Reconnects, OK-prompt timeouts, cancel everywhere, soak tests, two phone brands, baseline profiles | Hours of use without a crash or a stuck state |
+| **A7 · USB card reader** | USB permission, fd → `nusb` | Import a full card over USB-C |
+| **A8 · USB webcam (optional)** | Camera2 external camera first; `fx-uvc` only if needed | Webcam preview |
+
+## Stability rules
+
+- **One state machine, in Rust.** Connection state (`Idle → Waking → Joining →
+  AwaitingOk → Connected → Lost`) is owned by the core and pushed to Kotlin as a
+  flow. The UI never guesses.
+- **Everything cancellable, everything times out.** Each FFI call maps to a
+  coroutine; cancelling it drops the Rust future. Cleanup (closing the session,
+  releasing the network) never depends on the UI staying alive.
+- **No panics across FFI.** Errors are typed (`CameraError`) with a user-facing
+  message and a recovery hint ("Press BACK on the camera…").
+- **The camera allows one client.** Detect "connection denied" and say which app
+  to close.
+- **The camera service owns the link**, not a screen. Rotation, backgrounding or
+  navigation never drop a transfer.
+- **Simulator in debug builds** for UI work and automated UI tests.
+- **Safety policy unchanged**: card-changing operations stay blocked unless
+  explicitly enabled (`fx_proto::policy`).
+
+## UI direction (Material 3 Expressive)
+
+Fluid, clean and organised: few screens, each with one job, and motion that
+explains what's happening.
+
+| Screen | Content |
+| --- | --- |
+| **Home** | One camera card: name, battery/connection state, last sync. Big expressive actions: *Remote*, *Gallery*, *Import new*. Pairing onboarding when no camera is saved |
+| **Pairing** | Step-by-step guide with camera illustrations ("Open PAIRING REGISTRATION"), live progress with `LoadingIndicator`, clear failure recovery |
+| **Gallery** | Edge-to-edge grid grouped by day, sticky headers, placeholders that fill in, multi-select, "new since last import" filter; shared-element transition into the viewer |
+| **Viewer** | Pager with zoom, EXIF sheet, download original / resized |
+| **Remote** | Full-bleed live view, tap to focus with a morphing focus box, floating toolbar with a large shutter button, settings in a sheet with button groups; shot preview slides in |
+| **Settings** | Auto time sync, auto geotag, import folder and naming, forget camera, about / licences |
+
+Polish targets: 120 Hz scrolling with no jank (baseline profiles, Macrobenchmark),
+haptics on shutter and focus lock, dynamic colour with a tuned fallback palette,
+dark theme, large-screen / foldable layouts.
+
+## Open questions
+
+- Does a CompanionDeviceManager association, or an earlier approval, skip the
+  system Wi-Fi approval dialog on later connects? Verify on the phone.
+- Does the BLE Wi-Fi handover avoid the camera's OK prompt? (plan §11)
+- Background auto-geotag: CDM presence lets the service start when the camera is
+  near; check battery cost.

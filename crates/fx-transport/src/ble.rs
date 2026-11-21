@@ -4,7 +4,7 @@
 //! [`BleLink`]. Linux implements it over BlueZ in `fx-ble-bluez`; Android will
 //! implement it in Kotlin and pass it in through UniFFI.
 
-use std::future::Future;
+use std::{future::Future, time::Duration};
 
 #[derive(Debug, thiserror::Error)]
 pub enum BleError {
@@ -58,4 +58,30 @@ pub trait BleLink: Send + Sync {
         characteristic: u128,
     ) -> impl Future<Output = Result<Notifications, BleError>> + Send;
     fn describe(&self) -> String;
+}
+
+/// One device heard during a scan, reduced to what the session flows need.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Discovered {
+    pub address: String,
+    pub name: Option<String>,
+    /// Signal strength, if the device was heard during this scan.
+    pub rssi: Option<i16>,
+    /// FUJIFILM's manufacturer-specific payload (company ID 0x04D8), if present.
+    pub fujifilm: Option<Vec<u8>>,
+}
+
+/// The local Bluetooth adapter: scan for cameras and open GATT connections.
+/// Linux implements it over BlueZ; Android in Kotlin through UniFFI.
+pub trait BleCentral: Send + Sync {
+    type Link: BleLink;
+    /// Listen for advertisements for `duration` and return every device heard.
+    fn scan(
+        &self,
+        duration: Duration,
+    ) -> impl Future<Output = Result<Vec<Discovered>, BleError>> + Send;
+    /// Connect (no bonding: the X-T200 registers a token over GATT instead).
+    fn connect(&self, address: &str) -> impl Future<Output = Result<Self::Link, BleError>> + Send;
+    /// Close a connection opened by [`connect`](Self::connect). Best effort.
+    fn disconnect(&self, link: Self::Link) -> impl Future<Output = ()> + Send;
 }

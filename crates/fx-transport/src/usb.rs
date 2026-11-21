@@ -55,6 +55,8 @@ impl UsbCamera {
 }
 
 /// List USB devices that expose a PTP or UVC interface, optionally filtered by vendor.
+/// Not on Android: there `UsbManager` hands the app a device fd instead (plan §8).
+#[cfg(not(target_os = "android"))]
 pub fn list_cameras(vendor_id: Option<u16>) -> Result<Vec<UsbCamera>, TransportError> {
     let devices = nusb::list_devices().wait().map_err(usb_err)?;
     Ok(devices

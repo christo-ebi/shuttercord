@@ -99,7 +99,7 @@ pub async fn run(only: &[String], yes: bool, out: &Path, interface: Option<&str>
         &mut |m| eprintln!("{m}"),
     )
     .await?;
-    let iface = guard.interface().to_string();
+    let route = guard.route();
     let mut report = String::new();
     let result = async {
         s.fuji_wifi_enter_remote()
@@ -111,10 +111,10 @@ pub async fn run(only: &[String], yes: bool, out: &Path, interface: Option<&str>
             .context("InitiateOpenCapture")?;
         s.fuji_events().await?;
         tokio::time::sleep(Duration::from_millis(50)).await;
-        let mut events = EventStream::connect(CAMERA_IP, Some(&iface))
+        let mut events = EventStream::connect(CAMERA_IP, &route)
             .await
             .context("event socket 55741")?;
-        let lv = LiveViewStream::connect(CAMERA_IP, Some(&iface))
+        let lv = LiveViewStream::connect(CAMERA_IP, &route)
             .await
             .context("live view socket 55742")?;
         // The camera expects its live view to be read.

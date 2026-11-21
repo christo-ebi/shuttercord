@@ -5,7 +5,7 @@ An open alternative to FUJIFILM Camera Remote for the X-T200. See
 
 **New here?** Start with [docs/](docs/README.md): [hardware primer](docs/hardware.md),
 [architecture](docs/architecture.md), [module guide](docs/modules.md),
-[development guide](docs/development.md).
+[development guide](docs/development.md), [Android plan](docs/android-plan.md).
 
 **Status:** Linux. USB is done (plan phase 1, plus an early phase 4a desktop shell).
 Bluetooth LE (phase 2) pairs, syncs the clock and location, and starts the camera's
@@ -39,7 +39,8 @@ and everything over Wi-Fi (phase 3) are next.
 | `fxctl` | CLI dev tool |
 | `tools/btsnoop_decode.py` | Turns an Android Bluetooth snoop log into an annotated ATT timeline |
 | `tools/wifi_capture.sh`, `tools/wifi_pcap_decode.py` | Monitor-mode capture of the app's Wi-Fi traffic, decoded into a PTP/IP timeline |
-| `fx-linux` | Linux glue shared by the apps: BLE pair/sync/wake, NetworkManager, Wi-Fi connect |
+| `fx-flow` | Portable flows shared with Android: pair, sync, wake Wi-Fi, connect over Wi-Fi (generic over `BleCentral`, `WifiJoiner`, `NetRoute`) |
+| `fx-linux` | Linux implementations of those seams: BlueZ, NetworkManager, `SO_BINDTODEVICE` |
 | `fx-desktop` | iced desktop app (`xt200-companion`): card import over USB or Wi-Fi, Bluetooth pairing and clock sync, live view from a USB webcam or over Wi-Fi |
 
 ## Build and run
