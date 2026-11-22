@@ -340,10 +340,7 @@ impl Camera {
                     return Ok(s.fuji_download_resized(real).await?);
                 }
                 let info = s.object_info(real).await?;
-                let jpeg = matches!(
-                    photo_info(real, &info).kind,
-                    PhotoKind::Jpeg
-                );
+                let jpeg = matches!(photo_info(real, &info).kind, PhotoKind::Jpeg);
                 if !jpeg || info.compressed_size > MAX_USB_PREVIEW {
                     return Ok(s.thumbnail(real).await?);
                 }
@@ -416,7 +413,10 @@ mod tests {
         let newest = cam.photo(1).await.unwrap();
         let oldest = cam.photo(22).await.unwrap();
         assert_eq!(newest.handle, 1);
-        assert!(newest.captured > oldest.captured, "{newest:?} vs {oldest:?}");
+        assert!(
+            newest.captured > oldest.captured,
+            "{newest:?} vs {oldest:?}"
+        );
         assert_eq!(oldest.name, "DSCF0001.JPG");
         assert!(cam.thumbnail(22).await.unwrap().starts_with(&[0xFF, 0xD8]));
         // Over USB a preview is the original JPEG.

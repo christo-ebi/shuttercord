@@ -17,6 +17,7 @@ import android.bluetooth.le.ScanSettings
 import android.content.Context
 import android.content.pm.PackageManager
 import android.util.Log
+import dev.chris.xt200companion.data.Diagnostics
 import dev.chris.xt200companion.core.BleConnection
 import dev.chris.xt200companion.core.BleCentralFfi
 import dev.chris.xt200companion.core.BleDevice
@@ -138,6 +139,7 @@ class GattLink private constructor(private val device: BluetoothDevice) : BleLin
 
     private val callback = object : BluetoothGattCallback() {
         override fun onConnectionStateChange(g: BluetoothGatt, status: Int, newState: Int) {
+            Diagnostics.info("ble", "connection state $newState, status $status")
             if (newState == BluetoothProfile.STATE_CONNECTED && status == BluetoothGatt.GATT_SUCCESS) {
                 connected.complete(status)
             } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
@@ -152,6 +154,7 @@ class GattLink private constructor(private val device: BluetoothDevice) : BleLin
         }
 
         override fun onMtuChanged(g: BluetoothGatt, mtu: Int, status: Int) {
+            Diagnostics.info("ble", "MTU $mtu (status $status)")
             pending?.complete(ByteArray(0))
         }
 
@@ -182,11 +185,13 @@ class GattLink private constructor(private val device: BluetoothDevice) : BleLin
         if (status == BluetoothGatt.GATT_SUCCESS) {
             p.complete(value)
         } else {
+            Diagnostics.warn("ble", "$what failed: ATT status 0x${status.toString(16)}")
             p.completeExceptionally(PlatformException.Failed("The camera refused a Bluetooth $what (ATT error 0x${status.toString(16)})."))
         }
     }
 
     private fun lost(reason: String) {
+        if (!closed) Diagnostics.info("ble", "link lost: $reason")
         closed = true
         pending?.completeExceptionally(PlatformException.Disconnected(reason))
         sinks.values.forEach { it.end() }
@@ -206,7 +211,10 @@ class GattLink private constructor(private val device: BluetoothDevice) : BleLin
             }
             if (!started) throw PlatformException.Failed("The phone's Bluetooth would not $what. Try again.")
             withTimeoutOrNull(timeoutMs) { p.await() }
-                ?: throw PlatformException.Timeout("The camera did not answer over Bluetooth ($what).")
+                ?: run {
+                    Diagnostics.warn("ble", "$what timed out after $timeoutMs ms")
+                    throw PlatformException.Timeout("The camera did not answer over Bluetooth ($what).")
+                }
         } finally {
             pending = null
         }
@@ -306,6 +314,7 @@ class GattLink private constructor(private val device: BluetoothDevice) : BleLin
                 }
                 if (status == BluetoothGatt.GATT_SUCCESS) return link
                 Log.w(TAG, "GATT connect attempt $attempt failed: $status")
+                Diagnostics.warn("ble", "GATT connect attempt $attempt failed: status $status")
                 delay(600L * attempt)
             }
             throw when (status) {

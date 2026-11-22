@@ -7,6 +7,7 @@ import android.net.NetworkCapabilities
 import android.net.NetworkRequest
 import android.net.wifi.WifiNetworkSpecifier
 import android.os.ParcelFileDescriptor
+import dev.chris.xt200companion.data.Diagnostics
 import dev.chris.xt200companion.core.CameraNetwork
 import dev.chris.xt200companion.core.JoinedNetworkFfi
 import dev.chris.xt200companion.core.PlatformException
@@ -35,6 +36,7 @@ class AndroidWifiJoiner(context: Context) : WifiJoinerFfi {
         lateinit var joined: Joined
         val callback = object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: Network) {
+                Diagnostics.info("wifi", "joined the camera's network")
                 if (answered.compareAndSet(false, true)) {
                     joined.network = network
                     cont.resume(CameraNetwork(joined))
@@ -42,6 +44,7 @@ class AndroidWifiJoiner(context: Context) : WifiJoinerFfi {
             }
 
             override fun onUnavailable() {
+                Diagnostics.warn("wifi", "camera network unavailable (timed out, declined or out of range)")
                 if (answered.compareAndSet(false, true)) {
                     joined.release()
                     cont.resumeWithException(
@@ -54,10 +57,12 @@ class AndroidWifiJoiner(context: Context) : WifiJoinerFfi {
             }
 
             override fun onLost(network: Network) {
+                Diagnostics.info("wifi", "camera network lost")
                 joined.lost = true
             }
         }
         joined = Joined(cm, ssid, callback)
+        Diagnostics.info("wifi", "requesting the camera's network")
         try {
             cm.requestNetwork(request, callback, JOIN_TIMEOUT_MS)
         } catch (e: SecurityException) {

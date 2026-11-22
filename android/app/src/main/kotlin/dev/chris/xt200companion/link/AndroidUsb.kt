@@ -11,6 +11,7 @@ import android.hardware.usb.UsbDeviceConnection
 import android.hardware.usb.UsbManager
 import android.os.ParcelFileDescriptor
 import androidx.core.content.ContextCompat
+import dev.chris.xt200companion.data.Diagnostics
 import dev.chris.xt200companion.core.CameraException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -86,6 +87,7 @@ class AndroidUsb(private val context: Context) {
         if (!m.hasPermission(device) && !requestPermission(m, device)) {
             throw CameraException.Failed("Allow the app to use the camera on USB to import over the cable.")
         }
+        Diagnostics.info("usb", "opening ${device.label()} (${device.vendorId}:${device.productId}, ${device.interfaceCount} interfaces)")
         val connection = m.openDevice(device)
             ?: throw CameraException.Disconnected("Couldn't open the camera on USB. Unplug it and plug it in again.")
         // The core gets its own copy of the descriptor; the connection keeps the original.

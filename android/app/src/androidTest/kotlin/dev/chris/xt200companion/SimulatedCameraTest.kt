@@ -286,4 +286,19 @@ class SimulatedCameraTest {
         )!!.use { it.count }
         assertEquals(1, inDcim)
     }
+
+    /** The diagnostics report holds the core's log and the app's state changes. */
+    @Test
+    fun diagnosticsReport() {
+        pairSimulated()
+        openGallery()
+        val context = rule.activity
+        val report = dev.chris.xt200companion.data.Diagnostics.report(context, listOf("Test: yes")).readText()
+        assert("X-T200 Companion diagnostics" in report)
+        assert("Test: yes" in report)
+        assert("diagnostics log started" in report) { report.takeLast(2000) }
+        assert("connected over Wi-Fi" in report) { report.takeLast(2000) }
+        // The core's own steps (fx_flow / fx_ffi) are in there too.
+        assert("fx_" in report) { report.takeLast(2000) }
+    }
 }

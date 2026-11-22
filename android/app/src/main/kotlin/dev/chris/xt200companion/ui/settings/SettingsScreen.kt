@@ -84,6 +84,8 @@ import dev.chris.xt200companion.core.SavedCamera
 import dev.chris.xt200companion.data.AppSettings
 import dev.chris.xt200companion.data.CameraRepository
 import dev.chris.xt200companion.data.ColorSource
+import dev.chris.xt200companion.data.Diagnostics
+import androidx.compose.material.icons.rounded.BugReport
 import dev.chris.xt200companion.data.FolderLayout
 import dev.chris.xt200companion.data.MediaRoot
 import dev.chris.xt200companion.data.PRESET_SEEDS
@@ -115,6 +117,7 @@ fun SettingsScreen(
     onForget: () -> Unit,
     onUseSimulator: (Boolean) -> Unit,
 ) {
+    val context = LocalContext.current
     val appearance by settings.appearance.collectAsStateWithLifecycle()
     val saving by settings.saving.collectAsStateWithLifecycle()
     var sheet by rememberSaveable { mutableStateOf<String?>(null) } // "photos" | "videos"
@@ -234,6 +237,13 @@ fun SettingsScreen(
                 "Version ${BuildConfig.VERSION_NAME} · not affiliated with FUJIFILM",
             )
             GroupDivider()
+            SettingRow(
+                Icons.Rounded.BugReport, MaterialShapes.Puffy, "Share diagnostics",
+                "The app's log, to send when something goes wrong",
+                onClick = { shareDiagnostics(context, cameras, saved, simulated, settings) },
+                modifier = Modifier.testTag("share-diagnostics"),
+            )
+            GroupDivider()
             SettingRow(Icons.Rounded.AutoAwesome, MaterialShapes.Flower, "Open-source licences", onClick = { licences = true })
         }
         Spacer(Modifier.height(NavBarClearance))
@@ -284,6 +294,22 @@ fun SettingsScreen(
             confirmButton = { TextButton(onClick = { licences = false }) { Text("Close") } },
         )
     }
+}
+
+/** Build the diagnostics report (header: connection and settings, no photo or location data) and share it. */
+private fun shareDiagnostics(context: Context, cameras: CameraRepository, saved: SavedCamera?, simulated: Boolean, settings: AppSettings) {
+    val a = settings.appearance.value
+    val s = settings.saving.value
+    val summary = listOf(
+        "Camera: " + (saved?.let { "${it.model}, firmware ${it.firmware}" } ?: "none paired") + if (simulated) " (simulator)" else "",
+        "Connection: ${cameras.state.value::class.simpleName}",
+        "USB: ${cameras.usb.camera.value::class.simpleName}",
+        "Location sharing: ${cameras.locationShare.value::class.simpleName}",
+        "Theme: ${a.mode}, colours ${a.source}",
+        "Saving: photos ${s.photos.describe(s.layout)}, videos ${s.videos?.describe(s.layout, video = true) ?: "with photos"}",
+    )
+    runCatching { Diagnostics.share(context, Diagnostics.report(context, summary)) }
+        .onFailure { cameras.say("Couldn't create the diagnostics file: ${it.message}") }
 }
 
 private fun ThemeMode.label() = when (this) {

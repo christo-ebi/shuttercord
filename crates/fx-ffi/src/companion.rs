@@ -602,7 +602,11 @@ mod tests {
         let run = c
             .clone()
             .share_location(None, feed.clone(), Some(events.clone()), None);
-        assert!(tokio::time::timeout(Duration::from_secs(20), run).await.is_err());
+        assert!(
+            tokio::time::timeout(Duration::from_secs(20), run)
+                .await
+                .is_err()
+        );
         let got = events.0.lock().unwrap().clone();
         assert_eq!(got[0], ShareEvent::Connected);
         assert!(got.contains(&ShareEvent::Sent {

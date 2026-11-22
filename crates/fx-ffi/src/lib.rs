@@ -25,6 +25,7 @@ mod companion;
 mod error;
 mod import;
 mod live;
+mod log;
 mod progress;
 mod rt;
 mod wifi;
@@ -47,6 +48,7 @@ pub use live::{
     FocusBox, LiveFrame, LiveRemote, RemoteChoice, RemoteControl, RemoteEvent, RemoteState,
     open_simulated_remote,
 };
+pub use log::{app_log, start_logging};
 pub(crate) use progress::ProgressSink;
 pub use progress::{ConnectionState, ProgressListener};
 pub use wifi::{CameraNetwork, JoinedNetworkFfi, WifiJoinerFfi};
