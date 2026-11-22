@@ -47,6 +47,7 @@ import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.foundation.lazy.grid.stickyHeader
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -175,6 +176,7 @@ fun GalleryScreen(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun Grid(
     cameras: CameraRepository,
@@ -211,10 +213,11 @@ private fun Grid(
             contentPadding = PaddingValues(start = 12.dp, end = 12.dp, bottom = NavBarClearance + 72.dp),
             horizontalArrangement = Arrangement.spacedBy(4.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp),
-            modifier = Modifier.fillMaxSize().testTag("gallery-grid"),
+            // Below the status bar, so a pinned day header isn't hidden under it.
+            modifier = Modifier.fillMaxSize().statusBarsPadding().testTag("gallery-grid"),
         ) {
             item(span = { GridItemSpan(maxLineSpan) }, key = "header", contentType = "header") {
-                Column(Modifier.statusBarsPadding().padding(start = 8.dp, top = 16.dp, bottom = 4.dp)) {
+                Column(Modifier.padding(start = 8.dp, top = 16.dp, bottom = 4.dp)) {
                     Text("Gallery", style = MaterialTheme.typography.displaySmallEmphasized)
                     val videos = catalog.values.count { it.kind == PhotoKind.MOVIE }
                     Text(
@@ -269,9 +272,13 @@ private fun Grid(
                 }
             }
             for (g in groups) {
-                item(span = { GridItemSpan(maxLineSpan) }, key = "day-${g.day}-${g.handles.first()}", contentType = "day") {
+                // The day being scrolled through stays pinned at the top; opaque, so photos pass under it.
+                stickyHeader(key = "day-${g.day}-${g.handles.first()}", contentType = "day") {
                     Row(
-                        Modifier.padding(start = 8.dp, end = 8.dp, top = 14.dp, bottom = 6.dp),
+                        Modifier
+                            .fillMaxWidth()
+                            .background(MaterialTheme.colorScheme.surface)
+                            .padding(start = 8.dp, end = 8.dp, top = 14.dp, bottom = 6.dp),
                         verticalAlignment = Alignment.Bottom,
                     ) {
                         Text(dayLabel(g.day), style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
@@ -381,9 +388,10 @@ private fun Thumbnail(
                 )
             }
         }
+        // What the cell is, if not a JPEG: a play mark for videos, the file type for RAW.
         when (info?.kind) {
-            PhotoKind.MOVIE -> Badge(Icons.Rounded.PlayArrow, "Video", Modifier.align(Alignment.BottomEnd))
-            PhotoKind.RAW -> Badge(null, "RAW", Modifier.align(Alignment.BottomEnd))
+            PhotoKind.MOVIE -> Badge(Icons.Rounded.PlayArrow, null, Modifier.align(Alignment.BottomStart), description = "Video")
+            PhotoKind.RAW -> Badge(null, "RAF", Modifier.align(Alignment.BottomStart))
             else -> {}
         }
         AnimatedVisibility(
@@ -403,13 +411,17 @@ private fun Thumbnail(
 }
 
 @Composable
-private fun Badge(icon: androidx.compose.ui.graphics.vector.ImageVector?, text: String, modifier: Modifier) {
+private fun Badge(icon: androidx.compose.ui.graphics.vector.ImageVector?, text: String?, modifier: Modifier, description: String? = null) {
     Row(
-        modifier.padding(6.dp).clip(CircleShape).background(Color.Black.copy(alpha = 0.55f)).padding(horizontal = 6.dp, vertical = 2.dp),
+        modifier
+            .padding(6.dp)
+            .clip(CircleShape)
+            .background(Color.Black.copy(alpha = 0.55f))
+            .padding(horizontal = if (text == null) 3.dp else 6.dp, vertical = if (text == null) 3.dp else 2.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        if (icon != null) Icon(icon, null, tint = Color.White, modifier = Modifier.size(14.dp))
-        Text(text, style = MaterialTheme.typography.labelSmall, color = Color.White)
+        if (icon != null) Icon(icon, description, tint = Color.White, modifier = Modifier.size(16.dp))
+        if (text != null) Text(text, style = MaterialTheme.typography.labelSmall, color = Color.White)
     }
 }
 

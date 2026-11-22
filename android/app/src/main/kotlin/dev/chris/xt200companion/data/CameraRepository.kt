@@ -846,7 +846,11 @@ class CameraRepository(
         thumbs.get(handle)?.let { return it }
         val cam = camera ?: return null
         val bytes = guarded(cam) { cam.thumbnail(handle.toUInt()) } ?: return null
-        val image = decode(bytes, orientation = orientation(cam, handle)) ?: return null
+        val turn = orientation(cam, handle)
+        // The camera's 160×120 thumbnails carry black bands around 3:2 and 16:9 frames.
+        val image = withContext(Dispatchers.Default) {
+            decodeBitmap(bytes, PREVIEW_MAX, orientation = turn)?.let(::trimBands)?.asImageBitmap()
+        } ?: return null
         thumbs.put(handle, image)
         return image
     }
@@ -967,6 +971,39 @@ class CameraRepository(
 /** "FUJIFILM X-T200" → "X-T200". */
 fun modelName(model: String): String =
     model.substringBefore('(').trim().removePrefix("FUJIFILM").trim().ifEmpty { model.trim() }
+
+/**
+ * [b] without the black bands a thumbnail was padded with: matching dark strips on
+ * opposite edges (top and bottom, or left and right), each under a quarter of the
+ * picture. A dark photo with only one dark edge is left alone.
+ */
+internal fun trimBands(b: Bitmap): Bitmap {
+    val w = b.width
+    val h = b.height
+    if (w < 8 || h < 8 || b.config == Bitmap.Config.HARDWARE) return b
+    val px = IntArray(w * h)
+    b.getPixels(px, 0, w, 0, 0, w, h)
+    fun dark(c: Int) = (c shr 16 and 0xff) < 28 && (c shr 8 and 0xff) < 28 && (c and 0xff) < 28
+    // A few bright specks (JPEG noise) still count as dark.
+    fun rowDark(y: Int) = (0 until w).count { !dark(px[y * w + it]) } <= w / 50
+    fun colDark(x: Int) = (0 until h).count { !dark(px[it * w + x]) } <= h / 50
+    fun run(limit: Int, isDark: (Int) -> Boolean): Int {
+        var n = 0
+        while (n < limit && isDark(n)) n++
+        return n
+    }
+    val top = run(h / 4) { rowDark(it) }
+    val bottom = run(h / 4) { rowDark(h - 1 - it) }
+    val left = run(w / 4) { colDark(it) }
+    val right = run(w / 4) { colDark(w - 1 - it) }
+    // Bands come in pairs of about the same size; one more pixel skips the soft JPEG edge.
+    fun pair(a: Int, z: Int, limit: Int) =
+        if (a in 1 until limit && z in 1 until limit && kotlin.math.abs(a - z) <= maxOf(2, limit / 10)) a + 1 to z + 1 else 0 to 0
+    val (t, bo) = pair(top, bottom, h / 4)
+    val (l, r) = pair(left, right, w / 4)
+    if (t == 0 && l == 0) return b
+    return Bitmap.createBitmap(b, l, t, w - l - r, h - t - bo).also { if (it !== b) b.recycle() }
+}
 
 /** [b] turned and/or mirrored as EXIF [orientation] (2–8) says. */
 internal fun upright(b: Bitmap, orientation: Int): Bitmap {
