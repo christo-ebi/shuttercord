@@ -83,6 +83,22 @@ async fn a_messy_card_lists_imports_and_reimports() {
     assert!(names.contains(&"undated/DSCF0004.JPG".to_string()), "{names:?}");
     assert!(names.iter().all(|n| n.rsplit('/').next().unwrap().len() <= 200), "{names:?}");
     assert_eq!(store.published.lock().unwrap()["2026-10-18/DSCF0005.JPG"], 0);
+    // The sink hears each file's capture time, so the app's import history keeps
+    // the two DSCF0002s (one name, two times) apart; undated files say so.
+    let mut card = Vec::new();
+    for h in 1..=n {
+        card.push(cam.photo(h).await.unwrap().captured);
+    }
+    {
+        let at = store.captured.lock().unwrap();
+        let (one, two) = (&at["2026-10-17/DSCF0002.JPG"], &at["2026-10-17/DSCF0002-2.JPG"]);
+        assert!(one.is_some() && two.is_some() && one != two, "{at:?}");
+        assert_eq!(at["undated/DSCF0003.JPG"], None);
+        let mut seen: Vec<_> = at.values().cloned().collect();
+        seen.sort();
+        card.sort();
+        assert_eq!(seen, card);
+    }
 
     // Again: nothing new, nothing copied twice.
     let r = import_all(&cam, true, store.clone()).await;
@@ -224,13 +240,13 @@ struct BadStore {
 }
 
 impl ImportSinkFfi for BadStore {
-    fn exists(&self, r: String, size: u64) -> Result<bool, PlatformError> {
-        self.inner.exists(r, size)
+    fn exists(&self, r: String, size: u64, at: Option<String>) -> Result<bool, PlatformError> {
+        self.inner.exists(r, size, at)
     }
-    fn begin(&self, r: String, size: u64) -> Result<i32, PlatformError> {
+    fn begin(&self, r: String, size: u64, at: Option<String>) -> Result<i32, PlatformError> {
         match self.begins.fetch_add(1, Ordering::Relaxed) {
             0 => Ok(-1),
-            _ => self.inner.begin(r, size),
+            _ => self.inner.begin(r, size, at),
         }
     }
     fn commit(&self, r: String) -> Result<String, PlatformError> {

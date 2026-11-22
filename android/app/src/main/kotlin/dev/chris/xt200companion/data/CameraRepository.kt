@@ -431,18 +431,18 @@ class CameraRepository(
 
     private val index = ImportIndex(File(context.filesDir, "imported.txt"))
 
-    /** `name|size` of every file this app has imported. */
-    val imported: StateFlow<Set<String>> get() = index.keys
+    /** Every file this app has imported. */
+    val imported: StateFlow<ImportHistory> get() = index.history
 
     /** Forget which files were imported (the next "Import new" copies everything missing). */
     fun forgetImported() = index.clear()
 
     /** Files on the card not imported yet, once the card is described; null while unknown. */
     val newCount: StateFlow<Int?> by lazy {
-        combine(_state, _catalog, index.keys) { state, catalog, imported ->
+        combine(_state, _catalog, index.history) { state, catalog, imported ->
             val count = (state as? ConnectionState.Connected)?.photoCount ?: return@combine null
             if (catalog.size < count) return@combine null
-            catalog.values.count { ImportIndex.key(it.name, it.size.toLong()) !in imported }
+            catalog.values.count { !imported.contains(it.name, it.size.toLong(), it.captured) }
         }.stateIn(scope, SharingStarted.Eagerly, null)
     }
 

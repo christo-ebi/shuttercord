@@ -22,11 +22,25 @@ use crate::{CameraError, PlatformError, camera::SharedSession, camera::photo_inf
 #[uniffi::export(with_foreign)]
 pub trait ImportSinkFfi: Send + Sync {
     /// Is `relative_path` (`2026-10-17/DSCF0001.JPG`) already there with `size` bytes?
-    fn exists(&self, relative_path: String, size: u64) -> Result<bool, PlatformError>;
+    /// `captured` is the file's capture time as in `PhotoInfo` (null when the camera
+    /// doesn't say), so an import history can tell apart two photos with one name
+    /// and size from different cards.
+    fn exists(
+        &self,
+        relative_path: String,
+        size: u64,
+        captured: Option<String>,
+    ) -> Result<bool, PlatformError>;
     /// Create a pending, invisible entry for `relative_path` and return a writable
     /// file descriptor for it. Ownership of the fd passes to Rust
     /// (`ParcelFileDescriptor.detachFd()`); Rust closes it before `commit`/`abort`.
-    fn begin(&self, relative_path: String, size: u64) -> Result<i32, PlatformError>;
+    /// `captured` as for `exists`.
+    fn begin(
+        &self,
+        relative_path: String,
+        size: u64,
+        captured: Option<String>,
+    ) -> Result<i32, PlatformError>;
     /// The file is complete: publish it (clear `IS_PENDING`). Returns its location
     /// (a `content://` URI).
     fn commit(&self, relative_path: String) -> Result<String, PlatformError>;
@@ -149,8 +163,9 @@ impl Write for FdPart {
     }
 }
 
-/// Kotlin's sink as an `fx_session::ImportSink`.
-struct FfiSink(Arc<dyn ImportSinkFfi>);
+/// Kotlin's sink as an `fx_session::ImportSink`, with the capture time of the
+/// file going through it (files go one at a time).
+struct FfiSink(Arc<dyn ImportSinkFfi>, Option<String>);
 
 fn rel(p: &Path) -> String {
     p.to_string_lossy().into_owned()
@@ -160,11 +175,11 @@ impl ImportSink for FfiSink {
     type Part = FdPart;
 
     fn exists(&mut self, path: &Path, size: u64) -> io::Result<bool> {
-        Ok(self.0.exists(rel(path), size)?)
+        Ok(self.0.exists(rel(path), size, self.1.clone())?)
     }
 
     fn begin(&mut self, path: &Path, size: u64) -> io::Result<FdPart> {
-        let fd = self.0.begin(rel(path), size)?;
+        let fd = self.0.begin(rel(path), size, self.1.clone())?;
         if fd < 0 {
             return Err(io::Error::other(format!("invalid file descriptor {fd}")));
         }
@@ -242,7 +257,7 @@ pub(crate) async fn run(
     listener: Arc<dyn ImportListener>,
     cancel: &ImportCancel,
 ) -> Result<ImportSummary, CameraError> {
-    let mut sink = FfiSink(sink);
+    let mut sink = FfiSink(sink, None);
     let mut summary = ImportSummary::default();
     // Where each file of this import goes: two files with one name (the camera's
     // numbering was reset) must not land on, or be skipped as, the same file.
@@ -277,7 +292,9 @@ pub(crate) async fn run(
             n += 1;
             entry.info.filename = numbered(&entry.path, n);
         }
-        tracing::debug!(name = %photo_info(handle, &entry.info).name, "importing");
+        let info = photo_info(handle, &entry.info);
+        tracing::debug!(name = %info.name, "importing");
+        sink.1 = info.captured;
         let report = import_into(
             s,
             std::slice::from_ref(&entry),
@@ -340,6 +357,8 @@ pub(crate) mod tests {
         pub dir: PathBuf,
         pub published: Mutex<HashMap<String, u64>>,
         pub aborted: Mutex<Vec<String>>,
+        /// The capture time each path was asked about with.
+        pub captured: Mutex<HashMap<String, Option<String>>>,
         pub fail: Option<String>,
     }
 
@@ -353,6 +372,7 @@ pub(crate) mod tests {
                 dir,
                 published: Mutex::default(),
                 aborted: Mutex::default(),
+                captured: Mutex::default(),
                 fail: None,
             })
         }
@@ -362,10 +382,12 @@ pub(crate) mod tests {
     }
 
     impl ImportSinkFfi for FileStore {
-        fn exists(&self, r: String, size: u64) -> Result<bool, PlatformError> {
+        fn exists(&self, r: String, size: u64, at: Option<String>) -> Result<bool, PlatformError> {
+            self.captured.lock().unwrap().insert(r.clone(), at);
             Ok(self.published.lock().unwrap().get(&r) == Some(&size))
         }
-        fn begin(&self, r: String, _size: u64) -> Result<i32, PlatformError> {
+        fn begin(&self, r: String, _size: u64, at: Option<String>) -> Result<i32, PlatformError> {
+            assert_eq!(self.captured.lock().unwrap().get(&r), Some(&at));
             if self.fail.as_deref() == Some(r.as_str()) {
                 return Err(PlatformError::Failed {
                     reason: "storage full".into(),

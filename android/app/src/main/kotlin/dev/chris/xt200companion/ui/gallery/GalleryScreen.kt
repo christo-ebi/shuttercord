@@ -101,7 +101,7 @@ import dev.chris.xt200companion.core.PhotoInfo
 import dev.chris.xt200companion.core.PhotoKind
 import dev.chris.xt200companion.data.CameraRepository
 import dev.chris.xt200companion.data.ConnectionState
-import dev.chris.xt200companion.data.ImportIndex
+import dev.chris.xt200companion.data.ImportHistory
 import dev.chris.xt200companion.link.UsbCamera
 import dev.chris.xt200companion.ui.NavBarClearance
 import dev.chris.xt200companion.ui.components.sharedPhoto
@@ -110,9 +110,9 @@ import java.time.format.DateTimeFormatter
 
 private enum class Filter(val label: String) { All("All"), New("New"), Photos("Photos"), Raw("RAW"), Videos("Videos") }
 
-private fun Filter.keeps(info: PhotoInfo?, imported: Set<String>): Boolean = when (this) {
+private fun Filter.keeps(info: PhotoInfo?, imported: ImportHistory): Boolean = when (this) {
     Filter.All -> true
-    Filter.New -> info != null && ImportIndex.key(info.name, info.size.toLong()) !in imported
+    Filter.New -> info != null && !imported.contains(info.name, info.size.toLong(), info.captured)
     Filter.Photos -> info?.kind == PhotoKind.JPEG
     Filter.Raw -> info?.kind == PhotoKind.RAW
     Filter.Videos -> info?.kind == PhotoKind.MOVIE
@@ -122,7 +122,7 @@ private fun Filter.keeps(info: PhotoInfo?, imported: Set<String>): Boolean = whe
 private class DayGroup(val day: String?, val handles: List<Int>)
 
 /** Group handles 1..count (newest first) by capture day; files not yet described join the group above. */
-private fun group(count: Int, catalog: Map<Int, PhotoInfo>, filter: Filter, imported: Set<String>): List<DayGroup> {
+private fun group(count: Int, catalog: Map<Int, PhotoInfo>, filter: Filter, imported: ImportHistory): List<DayGroup> {
     val groups = mutableListOf<Pair<String?, MutableList<Int>>>()
     for (h in 1..count) {
         val info = catalog[h]

@@ -51,7 +51,7 @@ class MediaStoreSink(
         return Target(kind, dir, name, mime)
     }
 
-    override fun exists(relativePath: String, size: ULong): Boolean = platform {
+    override fun exists(relativePath: String, size: ULong, captured: String?): Boolean = platform {
         val t = target(relativePath)
         resolver.query(
             t.kind.collection,
@@ -63,7 +63,7 @@ class MediaStoreSink(
         )?.use { it.count > 0 } ?: false
     }
 
-    override fun begin(relativePath: String, size: ULong): Int = platform {
+    override fun begin(relativePath: String, size: ULong, captured: String?): Int = platform {
         abort(relativePath) // a leftover from an earlier attempt at the same file
         val t = target(relativePath)
         val values = ContentValues().apply {
