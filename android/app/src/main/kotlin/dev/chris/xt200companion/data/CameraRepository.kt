@@ -412,6 +412,23 @@ class CameraRepository(
 
     // What's on the card
 
+    private val index = ImportIndex(File(context.filesDir, "imported.txt"))
+
+    /** `name|size` of every file this app has imported. */
+    val imported: StateFlow<Set<String>> get() = index.keys
+
+    /** Forget which files were imported (the next "Import new" copies everything missing). */
+    fun forgetImported() = index.clear()
+
+    /** Files on the card not imported yet, once the card is described; null while unknown. */
+    val newCount: StateFlow<Int?> by lazy {
+        combine(_state, _catalog, index.keys) { state, catalog, imported ->
+            val count = (state as? ConnectionState.Connected)?.photoCount ?: return@combine null
+            if (catalog.size < count) return@combine null
+            catalog.values.count { ImportIndex.key(it.name, it.size.toLong()) !in imported }
+        }.stateIn(scope, SharingStarted.Eagerly, null)
+    }
+
     private val _catalog = MutableStateFlow<Map<Int, PhotoInfo>>(emptyMap())
 
     /** Details of the files on the card (handle → info), filled in the background after connecting. */
@@ -530,7 +547,8 @@ class CameraRepository(
         _import.value = ImportState.Running(done = 0, count = count)
         scope.launch {
             val saving = settings.saving.value
-            val sink = sinkFor(saving)
+            // "Import new" skips what was imported before; a chosen selection is copied regardless.
+            val sink = IndexedSink(sinkFor(saving), index, skipImported = handles == null)
             withContext(Dispatchers.IO) {
                 for (root in MediaRoot.entries) MediaStoreSink(context, root).sweep()
             }

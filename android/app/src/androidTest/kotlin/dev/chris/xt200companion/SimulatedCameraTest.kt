@@ -56,6 +56,7 @@ class SimulatedCameraTest {
             cameras.useSimulator(true)
             cameras.setShareLocation(false)
             cameras.forget()
+            cameras.forgetImported()
             val app = rule.activity.application as XtApplication
             app.settings.update { it.copy(mode = dev.chris.xt200companion.data.ThemeMode.System) }
             app.settings.updateSaving { dev.chris.xt200companion.data.Saving() }
@@ -300,5 +301,32 @@ class SimulatedCameraTest {
         assert("connected over Wi-Fi" in report) { report.takeLast(2000) }
         // The core's own steps (fx_flow / fx_ffi) are in there too.
         assert("fx_" in report) { report.takeLast(2000) }
+    }
+
+    /**
+     * The import history: after saving two photos the gallery shows the rest as new,
+     * and "Import new" skips the two even once they are deleted from the phone.
+     */
+    @Test
+    fun importHistorySkipsDeletedFiles() {
+        clearImported()
+        pairSimulated()
+        openGallery()
+        rule.waitUntilExactlyOneExists(hasText("New · 48"), timeoutMillis = 15_000)
+        rule.onNodeWithTag("thumb-1").performTouchInput { longClick() }
+        rule.onNodeWithTag("thumb-2").performClick()
+        rule.onNodeWithTag("download-selected").performClick()
+        rule.waitUntilExactlyOneExists(hasText("2 photos imported"), timeoutMillis = 30_000)
+        rule.onNodeWithText("Done").performClick()
+        rule.waitUntilExactlyOneExists(hasText("New · 46"), timeoutMillis = 5_000)
+        rule.onNodeWithTag("filter-new").performClick()
+        rule.onNodeWithTag("thumb-1").assertDoesNotExist()
+        rule.onNodeWithTag("thumb-3").assertExists()
+
+        clearImported() // the user deletes them from the phone
+        tab("Home")
+        rule.waitUntilExactlyOneExists(hasText("46 new"), timeoutMillis = 5_000)
+        rule.onNodeWithText("Import new photos").performScrollTo().performClick()
+        rule.waitUntilExactlyOneExists(hasText("46 photos imported"), timeoutMillis = 60_000)
     }
 }

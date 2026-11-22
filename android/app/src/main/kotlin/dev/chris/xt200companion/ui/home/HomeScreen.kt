@@ -139,7 +139,8 @@ fun HomeScreen(
                 Modifier.padding(horizontal = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                Bento(state, importing, actions)
+                val newCount by cameras.newCount.collectAsStateWithLifecycle()
+                Bento(state, importing, newCount, actions)
                 AnimatedVisibility(
                     state is ConnectionState.Connected,
                     enter = expandVertically() + fadeIn(),
@@ -356,7 +357,7 @@ private fun Hint(text: String) {
 
 /** Gallery (large), Remote and Import tiles. */
 @Composable
-private fun Bento(state: ConnectionState, importing: ImportState, actions: HomeActions) {
+private fun Bento(state: ConnectionState, importing: ImportState, newCount: Int?, actions: HomeActions) {
     val idle = state !is ConnectionState.Connecting
     val count = (state as? ConnectionState.Connected)?.photoCount
     Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.height(212.dp)) {
@@ -386,7 +387,12 @@ private fun Bento(state: ConnectionState, importing: ImportState, actions: HomeA
             }
             val importSub = when (importing) {
                 is ImportState.Running -> "${importing.done.coerceAtMost(importing.count)} of ${importing.count}"
-                else -> "Skips what you have"
+                else -> when (newCount) {
+                    null -> "Skips what you have"
+                    0 -> "All on this phone"
+                    1 -> "1 new"
+                    else -> "$newCount new"
+                }
             }
             SmallTile(
                 importLabel, importSub, Icons.Rounded.Download, MaterialShapes.Clover4Leaf,

@@ -36,7 +36,7 @@ the App Store listing and FUJIFILM's wireless guide on 2026-11-21.
 ## Our own plans (docs/android-plan.md)
 
 - [x] Viewer details card (EXIF from the preview, when the camera keeps it) (0.5.0). Film simulation not shown yet.
-- [x] Gallery grouped by day, filters (0.5.0). Still to do: sticky headers, "new since last import".
+- [x] Gallery grouped by day, filters including "New" (0.5.x). Still to do: sticky headers.
 - [x] Settings screen: theme (System/Light/Dark/Black), colours, save location for
   photos and videos (Pictures, DCIM, or any folder), folder layout, clock, location,
   simulator, forget camera, licences (0.5.0).
@@ -46,7 +46,9 @@ the App Store listing and FUJIFILM's wireless guide on 2026-11-21.
   handling; tested with the simulator only. **Check on the real camera and phone.**
 - [ ] USB webcam (A8): first check whether the phone supports external UVC cameras.
 - [ ] Motion polish (D7): baseline profile, Macrobenchmark for gallery scrolling.
-- [ ] Imports: avoid duplicates after a reinstall (an "already imported" index).
+- [x] Import history (0.5.x): "Import new" skips files imported before even if deleted
+  on the phone; gallery "New" filter; "N new" on Home. It lives in the app's files,
+  so a reinstall still re-imports once (would need the media read permission).
 - [ ] Zoom to full resolution in the viewer (now limited to the phone-sized
   preview).
 

@@ -51,6 +51,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.FiberNew
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.Movie
 import androidx.compose.material.icons.rounded.PhotoLibrary
@@ -97,16 +98,18 @@ import dev.chris.xt200companion.core.PhotoInfo
 import dev.chris.xt200companion.core.PhotoKind
 import dev.chris.xt200companion.data.CameraRepository
 import dev.chris.xt200companion.data.ConnectionState
+import dev.chris.xt200companion.data.ImportIndex
 import dev.chris.xt200companion.link.UsbCamera
 import dev.chris.xt200companion.ui.NavBarClearance
 import dev.chris.xt200companion.ui.components.sharedPhoto
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 
-private enum class Filter(val label: String) { All("All"), Photos("Photos"), Raw("RAW"), Videos("Videos") }
+private enum class Filter(val label: String) { All("All"), New("New"), Photos("Photos"), Raw("RAW"), Videos("Videos") }
 
-private fun Filter.keeps(info: PhotoInfo?): Boolean = when (this) {
+private fun Filter.keeps(info: PhotoInfo?, imported: Set<String>): Boolean = when (this) {
     Filter.All -> true
+    Filter.New -> info != null && ImportIndex.key(info.name, info.size.toLong()) !in imported
     Filter.Photos -> info?.kind == PhotoKind.JPEG
     Filter.Raw -> info?.kind == PhotoKind.RAW
     Filter.Videos -> info?.kind == PhotoKind.MOVIE
@@ -116,11 +119,11 @@ private fun Filter.keeps(info: PhotoInfo?): Boolean = when (this) {
 private class DayGroup(val day: String?, val handles: List<Int>)
 
 /** Group handles 1..count (newest first) by capture day; files not yet described join the group above. */
-private fun group(count: Int, catalog: Map<Int, PhotoInfo>, filter: Filter): List<DayGroup> {
+private fun group(count: Int, catalog: Map<Int, PhotoInfo>, filter: Filter, imported: Set<String>): List<DayGroup> {
     val groups = mutableListOf<Pair<String?, MutableList<Int>>>()
     for (h in 1..count) {
         val info = catalog[h]
-        if (!filter.keeps(info)) continue
+        if (!filter.keeps(info, imported)) continue
         val day = info?.captured?.take(10)
         val last = groups.lastOrNull()
         if (last == null || day != null && day != last.first && last.first != null) {
@@ -178,7 +181,9 @@ private fun Grid(
     val count = state.photoCount
     val catalog by cameras.catalog.collectAsStateWithLifecycle()
     var filter by rememberSaveable { mutableStateOf(Filter.All) }
-    val groups = remember(count, catalog, filter) { group(count, catalog, filter) }
+    val imported by cameras.imported.collectAsStateWithLifecycle()
+    val newCount by cameras.newCount.collectAsStateWithLifecycle()
+    val groups = remember(count, catalog, filter, imported) { group(count, catalog, filter, imported) }
     // Handles of the selected photos; empty = not selecting.
     var selected by rememberSaveable { mutableStateOf(listOf<Int>()) }
     val selecting = selected.isNotEmpty()
@@ -222,11 +227,13 @@ private fun Grid(
                             FilterChip(
                                 selected = filter == f,
                                 onClick = { filter = f },
-                                label = { Text(f.label) },
+                                label = { Text(if (f == Filter.New && newCount != null) "New · $newCount" else f.label) },
+                                modifier = Modifier.testTag("filter-${f.name.lowercase()}"),
                                 leadingIcon = {
                                     Icon(
                                         when (f) {
                                             Filter.All -> Icons.Rounded.PhotoLibrary
+                                            Filter.New -> Icons.Rounded.FiberNew
                                             Filter.Photos -> Icons.Rounded.Image
                                             Filter.Raw -> Icons.Rounded.RawOn
                                             Filter.Videos -> Icons.Rounded.Movie
@@ -239,6 +246,16 @@ private fun Grid(
                             )
                         }
                     }
+                }
+            }
+            if (groups.isEmpty() && filter == Filter.New && newCount == 0) {
+                item(span = { GridItemSpan(maxLineSpan) }, key = "all-imported") {
+                    Text(
+                        "Everything on the card is already on this phone.",
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(16.dp),
+                    )
                 }
             }
             for (g in groups) {

@@ -40,6 +40,7 @@ import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material.icons.rounded.LocationOn
 import androidx.compose.material.icons.rounded.Movie
@@ -123,6 +124,7 @@ fun SettingsScreen(
     var sheet by rememberSaveable { mutableStateOf<String?>(null) } // "photos" | "videos"
     var confirmForget by rememberSaveable { mutableStateOf(false) }
     var licences by rememberSaveable { mutableStateOf(false) }
+    var confirmForgetImported by rememberSaveable { mutableStateOf(false) }
 
     Column(
         Modifier
@@ -175,6 +177,14 @@ fun SettingsScreen(
                 saving.videos?.describe(saving.layout, video = true)
                     ?: ("Same as photos · " + saving.photos.describe(saving.layout, video = true)),
                 onClick = { sheet = "videos" },
+            )
+            GroupDivider()
+            val imported by cameras.imported.collectAsStateWithLifecycle()
+            SettingRow(
+                Icons.Rounded.History, MaterialShapes.Cookie9Sided, "Forget import history",
+                if (imported.isEmpty()) "Nothing imported yet" else "${imported.size} files remembered · \"Import new\" skips them",
+                onClick = { confirmForgetImported = true },
+                modifier = Modifier.testTag("forget-imported"),
             )
             GroupDivider()
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -275,6 +285,20 @@ fun SettingsScreen(
                 }) { Text("Forget") }
             },
             dismissButton = { TextButton(onClick = { confirmForget = false }) { Text("Cancel") } },
+        )
+    }
+    if (confirmForgetImported) {
+        AlertDialog(
+            onDismissRequest = { confirmForgetImported = false },
+            title = { Text("Forget import history?") },
+            text = { Text("\"Import new photos\" will then copy every file that isn't on this phone, including ones you deleted here.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmForgetImported = false
+                    cameras.forgetImported()
+                }) { Text("Forget") }
+            },
+            dismissButton = { TextButton(onClick = { confirmForgetImported = false }) { Text("Cancel") } },
         )
     }
     if (licences) {
