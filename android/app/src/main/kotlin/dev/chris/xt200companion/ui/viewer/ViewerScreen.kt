@@ -150,6 +150,9 @@ private fun Page(
     // The cached thumbnail shows at once; the phone-sized copy replaces it when it arrives.
     val preview by produceState<ImageBitmap?>(null, handle) { value = cameras.preview(handle) }
     val shown = preview ?: cameras.cachedThumbnail(handle)
+    val kind by produceState<PhotoKind?>(null, handle) { value = cameras.photo(handle)?.kind }
+    // Zoomed in on a JPEG, the original fills in the detail the preview lacks.
+    val sharp = rememberFullResolution(cameras, handle, zoom, enabled = current && kind == PhotoKind.JPEG, previewWidth = preview?.width ?: 0)
     Box(
         Modifier
             .fillMaxSize()
@@ -160,20 +163,42 @@ private fun Page(
         Crossfade(shown, label = "photo", modifier = Modifier.fillMaxSize().zoomable(zoom).testTag("photo-$handle")) { image ->
             if (image != null) {
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    Image(
-                        image,
-                        contentDescription = "Photo $handle",
-                        contentScale = ContentScale.Fit,
-                        modifier = Modifier
+                    Box(
+                        Modifier
                             .aspectRatio(image.width.toFloat() / image.height.coerceAtLeast(1))
                             .clip(RoundedCornerShape(corner)),
-                    )
+                    ) {
+                        Image(
+                            image,
+                            contentDescription = "Photo $handle",
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                        if (image === preview) FullResolutionTiles(sharp, Modifier.matchParentSize())
+                    }
                 }
             }
         }
         if (preview == null) LoadingIndicator()
-        val kind by produceState<PhotoKind?>(null, handle) { value = cameras.photo(handle)?.kind }
         if (kind == PhotoKind.MOVIE) VideoBadge()
+        AnimatedVisibility(
+            sharp.loading,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier.align(Alignment.BottomCenter).padding(16.dp),
+        ) { FullResolutionBadge() }
+    }
+}
+
+/** While the original downloads for a zoomed-in photo. */
+@Composable
+private fun FullResolutionBadge() {
+    Surface(shape = CircleShape, color = MaterialTheme.colorScheme.scrim.copy(alpha = 0.6f), contentColor = Color.White) {
+        Row(Modifier.padding(start = 8.dp, end = 14.dp, top = 4.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            LoadingIndicator(Modifier.size(28.dp), color = Color.White)
+            Spacer(Modifier.width(6.dp))
+            Text("Loading full resolution", style = MaterialTheme.typography.labelMedium)
+        }
     }
 }
 

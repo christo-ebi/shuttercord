@@ -51,6 +51,7 @@ import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Science
 import androidx.compose.material.icons.rounded.Wallpaper
 import androidx.compose.material.icons.rounded.Wifi
+import androidx.compose.material.icons.rounded.WifiLock
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonGroupDefaults
@@ -121,6 +122,7 @@ fun SettingsScreen(
     location: LocationState,
     actions: HomeActions,
     onForget: () -> Unit,
+    onLinkWifi: () -> Unit,
     onUseSimulator: (Boolean) -> Unit,
 ) {
     val context = LocalContext.current
@@ -240,6 +242,17 @@ fun SettingsScreen(
                 homeWifiNote(homeWifi),
                 modifier = Modifier.testTag("home-wifi"),
             )
+            val access = cameras.wifiAccess
+            if (saved != null && !simulated && access.supported) {
+                val linkedSsids by access.linked.collectAsStateWithLifecycle()
+                val linked = saved.wifiSsid in linkedSsids
+                SwitchSettingRow(
+                    Icons.Rounded.WifiLock, MaterialShapes.Pentagon, "Connect without asking",
+                    if (linked) "The camera's Wi-Fi is linked to this app · Android doesn't ask"
+                    else "Link the camera's Wi-Fi once so Android stops asking · camera on and nearby",
+                    linked, { on -> if (on) onLinkWifi() else access.unlink(saved.wifiSsid) }, "settings-link-wifi",
+                )
+            }
             GroupDivider()
             SwitchSettingRow(
                 Icons.Rounded.Schedule, MaterialShapes.Clover4Leaf, "Set the clock on connect",
@@ -352,6 +365,7 @@ private fun shareDiagnostics(context: Context, cameras: CameraRepository, saved:
         "Connection: ${cameras.state.value::class.simpleName}",
         "USB: ${cameras.usb.camera.value::class.simpleName}",
         "Dual Wi-Fi (home + camera): ${staysOnHomeWifi(context) ?: "unknown"}",
+        "Camera Wi-Fi linked (no Android dialog): " + (saved?.let { it.wifiSsid in cameras.wifiAccess.linked.value } ?: false),
         "Location sharing: ${cameras.locationShare.value::class.simpleName}",
         "Theme: ${a.mode}, colours ${a.source}",
         "Saving: photos ${s.photos.describe(s.layout)}, videos ${s.videos?.describe(s.layout, video = true) ?: "with photos"}",

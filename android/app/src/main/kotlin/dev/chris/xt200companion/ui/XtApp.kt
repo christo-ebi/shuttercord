@@ -1,10 +1,12 @@
 package dev.chris.xt200companion.ui
 
 import android.Manifest
+import android.app.Activity
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.ExperimentalSharedTransitionApi
 import androidx.compose.animation.SharedTransitionLayout
@@ -17,7 +19,10 @@ import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.Surface
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material.icons.Icons
@@ -61,6 +66,7 @@ import androidx.navigation3.ui.NavDisplay
 import dev.chris.xt200companion.data.AppSettings
 import dev.chris.xt200companion.data.CameraRepository
 import dev.chris.xt200companion.data.ConnectionState
+import dev.chris.xt200companion.data.Diagnostics
 import dev.chris.xt200companion.data.ImportState
 import dev.chris.xt200companion.link.BLUETOOTH_PERMISSIONS
 import dev.chris.xt200companion.link.LOCATION_PERMISSIONS
@@ -158,8 +164,24 @@ fun XtApp(cameras: CameraRepository, settings: AppSettings) {
     LifecycleResumeEffect(Unit) {
         cameras.refreshPermissions()
         cameras.usb.refresh()
+        cameras.wifiAccess.refresh()
         onPauseOrDispose {}
     }
+
+    // Linking the camera's access point (Android's companion-device dialog) so later
+    // connections skip the "Connect to device" dialog. Declining changes nothing.
+    val linkDialog = rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) {
+        if (it.resultCode != Activity.RESULT_OK) Diagnostics.info("wifi", "link dialog closed without linking")
+        cameras.wifiAccess.refresh()
+    }
+    fun linkWifi() {
+        val ssid = cameras.saved.value?.wifiSsid ?: return
+        cameras.wifiAccess.link(ssid) { sender ->
+            runCatching { linkDialog.launch(IntentSenderRequest.Builder(sender).build()) }
+                .onFailure { Diagnostics.warn("wifi", "couldn't show the link dialog: ${it.message}") }
+        }
+    }
+    var offerLink by rememberSaveable { mutableStateOf(false) }
 
     /** What to open once the connection started from Home is up: "gallery" or "import". */
     var afterConnect by rememberSaveable { mutableStateOf<String?>(null) }
@@ -203,6 +225,11 @@ fun XtApp(cameras: CameraRepository, settings: AppSettings) {
     LaunchedEffect(state) {
         when (state) {
             is ConnectionState.Connected -> {
+                val ssid = saved?.wifiSsid
+                if (!(state as ConnectionState.Connected).usb && !simulated && ssid != null && cameras.wifiAccess.shouldOffer(ssid)) {
+                    cameras.wifiAccess.offered(ssid)
+                    offerLink = true
+                }
                 val next = afterConnect
                 afterConnect = null
                 when (next) {
@@ -345,6 +372,7 @@ fun XtApp(cameras: CameraRepository, settings: AppSettings) {
                                     cameras.forget()
                                     selectTab(Home)
                                 },
+                                onLinkWifi = { linkWifi() },
                                 onUseSimulator = { on ->
                                     cameras.useSimulator(on)
                                     selectTab(Home)
@@ -390,6 +418,25 @@ fun XtApp(cameras: CameraRepository, settings: AppSettings) {
                 .navigationBarsPadding()
                 .padding(bottom = if (barVisible && barShown) 96.dp else 16.dp),
         )
+        if (offerLink) {
+            AlertDialog(
+                onDismissRequest = { offerLink = false },
+                title = { Text("Connect without asking?") },
+                text = {
+                    Text(
+                        "Android asks before the app joins the camera's Wi-Fi. Link the camera to this app once " +
+                            "and it stops asking. You can change this in Settings.",
+                    )
+                },
+                confirmButton = {
+                    TextButton(onClick = {
+                        offerLink = false
+                        linkWifi()
+                    }) { Text("Link camera") }
+                },
+                dismissButton = { TextButton(onClick = { offerLink = false }) { Text("Not now") } },
+            )
+        }
         FloatingNavBar(
             items = tabItems,
             selected = tabs.indexOf(currentTab).coerceAtLeast(0),

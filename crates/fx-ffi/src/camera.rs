@@ -116,6 +116,11 @@ pub(crate) fn camera_info(s: &Session) -> CameraInfo {
 const MAX_USB_PREVIEW: u32 = 40 * 1024 * 1024;
 /// Enough of a JPEG for its EXIF orientation (IFD0 follows the header).
 const ORIENTATION_HEAD: u32 = 4 * 1024;
+/// A whole file is read in pieces this big, the session free in between: about half
+/// a second each over Wi-Fi, so thumbnails keep coming and a cancel lands soon.
+const DOWNLOAD_PIECE: u32 = 1024 * 1024;
+/// Largest file read whole into memory by [`Camera::download`].
+const MAX_DOWNLOAD: u32 = 64 * 1024 * 1024;
 
 /// An open connection to a camera's gallery.
 #[derive(uniffi::Object)]
@@ -379,6 +384,45 @@ impl Camera {
         .await
     }
 
+    /// The whole file, as stored on the card (e.g. the original JPEG for zooming in).
+    /// Read in pieces with the session free in between; cancelling the coroutine
+    /// stops it after the current piece.
+    pub async fn download(&self, handle: u32) -> Result<Vec<u8>, CameraError> {
+        let real = self.real(handle)?;
+        let size = with_session(&self.session, move |s| {
+            Box::pin(async move { Ok(s.object_info(real).await?.compressed_size) })
+        })
+        .await?;
+        if size > MAX_DOWNLOAD {
+            return Err(CameraError::failed(format!(
+                "file too big to open ({} MB)",
+                size >> 20
+            )));
+        }
+        let mut data = Vec::with_capacity(size as usize);
+        while (data.len() as u32) < size {
+            let offset = data.len() as u32;
+            let max = (size - offset).min(DOWNLOAD_PIECE);
+            let piece = with_session(&self.session, move |s| {
+                Box::pin(async move {
+                    let mut piece = Vec::with_capacity(max as usize);
+                    s.download_partial(real, offset, max, &mut |c, _| piece.extend_from_slice(c))
+                        .await?;
+                    Ok(piece)
+                })
+            })
+            .await?;
+            if piece.is_empty() {
+                return Err(CameraError::failed(format!(
+                    "camera sent no data at offset {offset} of {size}"
+                )));
+            }
+            data.extend_from_slice(&piece);
+        }
+        data.truncate(size as usize);
+        Ok(data)
+    }
+
     /// Copy files into `sink` as `<YYYY-MM-DD>/<name>` (or `<name>` without
     /// `by_date`); a name already used in this import gets a number
     /// (`DSCF0001-2.JPG`). `handles`: the files to copy, or all of them. Files the sink
@@ -477,6 +521,36 @@ mod tests {
             cam.photo(1).await,
             Err(CameraError::Disconnected { .. })
         ));
+    }
+
+    #[tokio::test]
+    async fn download_reads_the_whole_file() {
+        let cam = open_simulated_usb_camera(3).await.unwrap();
+        // The oldest file is a JPEG (the RAW and the movie are newer).
+        let oldest = cam.photo_count();
+        let info = cam.photo(oldest).await.unwrap();
+        assert_eq!(info.kind, PhotoKind::Jpeg);
+        let whole = cam.download(oldest).await.unwrap();
+        assert_eq!(whole.len() as u64, info.size);
+        // Over USB a JPEG's preview is the original itself.
+        assert_eq!(whole, cam.preview(oldest).await.unwrap());
+
+        let cam = open_simulated_camera(3).await.unwrap();
+        let info = cam.photo(1).await.unwrap();
+        let whole = cam.download(1).await.unwrap();
+        assert_eq!(whole.len() as u64, info.size);
+        assert_eq!(&whole[..2], &[0xFF, 0xD8]);
+    }
+
+    /// Swiping away drops a download part-way: the session must stay in step.
+    #[tokio::test]
+    async fn a_dropped_download_leaves_the_session_usable() {
+        let cam = open_simulated_camera(3).await.unwrap();
+        for _ in 0..5 {
+            let _ = tokio::time::timeout(Duration::ZERO, cam.download(1)).await;
+        }
+        assert_eq!(&cam.thumbnail(2).await.unwrap()[..2], &[0xFF, 0xD8]);
+        assert_eq!(cam.download(3).await.unwrap().len() as u64, cam.photo(3).await.unwrap().size);
     }
 
     #[tokio::test]

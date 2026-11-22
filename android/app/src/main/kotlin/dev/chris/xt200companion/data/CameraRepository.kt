@@ -29,6 +29,7 @@ import dev.chris.xt200companion.core.SavedCamera
 import dev.chris.xt200companion.link.AndroidBleCentral
 import dev.chris.xt200companion.link.AndroidUsb
 import dev.chris.xt200companion.link.AndroidWifiJoiner
+import dev.chris.xt200companion.link.CameraWifiAccess
 import dev.chris.xt200companion.link.UsbCamera
 import dev.chris.xt200companion.link.UsbLink
 import dev.chris.xt200companion.core.ImportSinkFfi
@@ -138,9 +139,12 @@ class CameraRepository(
         CompanionCore.simulated(storeDir("simulator")).also { it.setClockOnConnect(_clockOnConnect.value) }
     }
 
+    /** The real camera's access point and its link to the app (joins without Android asking). */
+    val wifiAccess = CameraWifiAccess(context)
+
     /** The real camera over the phone's Bluetooth and Wi-Fi; registers as the phone's model. */
     private val phoneCore: CompanionCore by lazy {
-        CompanionCore(AndroidBleCentral(context), AndroidWifiJoiner(context), storeDir("phone"), Build.MODEL)
+        CompanionCore(AndroidBleCentral(context), AndroidWifiJoiner(context, wifiAccess), storeDir("phone"), Build.MODEL)
             .also { it.setClockOnConnect(_clockOnConnect.value) }
     }
 
@@ -210,6 +214,8 @@ class CameraRepository(
     private val thumbs = LruCache<Int, ImageBitmap>(600)
     private val infos = LruCache<Int, PhotoInfo>(4000)
     private val turns = LruCache<Int, Int>(4000)
+    /** Original JPEGs for zooming in: 3–8 MB each, so only the latest two. */
+    private val originals = LruCache<Int, ByteArray>(2)
 
     init {
         refreshSaved()
@@ -279,6 +285,7 @@ class CameraRepository(
         savedJob?.cancel()
         _saved.value = null
         _pairing.value = PairingState.Ready
+        if (!_simulated.value) wifiAccess.forgetAll()
         savedJob = scope.launch {
             withContext(Dispatchers.IO) {
                 runCatching { c.savedCameras().forEach { c.forget(it.address) } }
@@ -368,6 +375,7 @@ class CameraRepository(
         thumbs.evictAll()
         infos.evictAll()
         turns.evictAll()
+        originals.evictAll()
     }
 
     // USB (USB CARD READER)
@@ -887,6 +895,25 @@ class CameraRepository(
         val turn = guarded(cam) { cam.orientation(handle.toUInt()) }?.toInt() ?: return 1
         turns.put(handle, turn)
         return turn
+    }
+
+    /**
+     * The photo's original JPEG, whole, for showing it at full resolution. Null for
+     * videos, RAW and other files. Cancelling stops the download after the current piece.
+     */
+    suspend fun original(handle: Int): ByteArray? {
+        originals.get(handle)?.let { return it }
+        val cam = camera ?: return null
+        if (photo(handle)?.kind != PhotoKind.JPEG) return null
+        val bytes = guarded(cam) { cam.download(handle.toUInt()) } ?: return null
+        if (camera === cam) originals.put(handle, bytes)
+        return bytes
+    }
+
+    /** The photo's EXIF orientation (1–8), as [preview] turned it. 1 if unknown. */
+    suspend fun orientation(handle: Int): Int {
+        val cam = camera ?: return turns.get(handle) ?: 1
+        return orientation(cam, handle)
     }
 
     private val details = LruCache<Int, PhotoDetails>(200)
