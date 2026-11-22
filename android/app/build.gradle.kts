@@ -20,8 +20,8 @@ android {
         applicationId = "dev.chris.xt200companion"
         minSdk = 36
         targetSdk = 37
-        versionCode = 4
-        versionName = "0.4.0"
+        versionCode = 5
+        versionName = "0.5.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         ndk { abiFilters += rustAbis }
     }
@@ -36,7 +36,10 @@ android {
         }
     }
 
-    buildFeatures { compose = true }
+    buildFeatures {
+        compose = true
+        buildConfig = true
+    }
 
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
@@ -73,6 +76,8 @@ dependencies {
     implementation(libs.compose.material3)
     implementation(libs.compose.material.icons.extended)
     implementation(libs.kotlinx.serialization.core)
+    // Colour schemes from a seed colour (a photo's), and picking that colour from pixels.
+    implementation(libs.material.color.utilities)
     implementation(libs.kotlinx.coroutines.android)
     // UniFFI's Kotlin bindings call into libfx_ffi.so through JNA.
     implementation("${libs.jna.get()}@aar")

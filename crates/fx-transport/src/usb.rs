@@ -103,15 +103,56 @@ impl UsbTransport {
             ));
         }
         let device = camera.info.open().wait().map_err(open_err)?;
-        let iface_info = camera
+        let number = camera
             .info
             .interfaces()
             .find(|i| i.class() == CLASS_STILL_IMAGE)
-            .ok_or_else(|| TransportError::Usb("no still-image interface".into()))?;
-        let interface = device
-            .detach_and_claim_interface(iface_info.interface_number())
-            .wait()
-            .map_err(open_err)?;
+            .ok_or_else(|| TransportError::Usb("no still-image interface".into()))?
+            .interface_number();
+        Self::claim(&device, number, true, camera.label())
+    }
+
+    /// Open the camera from a usbfs file descriptor the platform handed us
+    /// (Android: `UsbDeviceConnection.getFileDescriptor()`, duplicated). The
+    /// device must be in USB CARD READER mode.
+    #[cfg(any(target_os = "android", target_os = "linux"))]
+    pub fn from_fd(fd: std::os::fd::OwnedFd, label: &str) -> Result<Self, TransportError> {
+        let device = nusb::Device::from_fd(fd).wait().map_err(open_err)?;
+        let config = device.active_configuration().map_err(|e| {
+            TransportError::Usb(format!("camera has no active USB configuration: {e}"))
+        })?;
+        let mut still = None;
+        let mut video = false;
+        for alt in config.interface_alt_settings() {
+            match alt.class() {
+                CLASS_STILL_IMAGE => still = still.or(Some(alt.interface_number())),
+                CLASS_VIDEO => video = true,
+                _ => {}
+            }
+        }
+        let Some(number) = still else {
+            return Err(TransportError::Usb(if video {
+                "the camera is in USB WEBCAM mode; set USB MODE to USB CARD READER".into()
+            } else {
+                "the device has no camera (PTP) interface".into()
+            }));
+        };
+        // Android has no kernel driver on the interface; detaching would fail there.
+        Self::claim(&device, number, false, label.to_string())
+    }
+
+    fn claim(
+        device: &nusb::Device,
+        number: u8,
+        detach: bool,
+        label: String,
+    ) -> Result<Self, TransportError> {
+        let interface = if detach {
+            device.detach_and_claim_interface(number).wait()
+        } else {
+            device.claim_interface(number).wait()
+        }
+        .map_err(open_err)?;
 
         let (mut bulk_in, mut bulk_out) = (None, None);
         let desc = interface
@@ -140,7 +181,7 @@ impl UsbTransport {
             ep_out,
             read_size,
             timeout: Duration::from_secs(15),
-            label: camera.label(),
+            label,
         })
     }
 

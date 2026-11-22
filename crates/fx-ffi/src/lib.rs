@@ -32,7 +32,10 @@ mod wifi;
 pub use ble::{
     BleCentralFfi, BleConnection, BleDevice, BleLinkFfi, NotificationSink, normalize_uuid,
 };
-pub use camera::{Camera, CameraInfo, PhotoInfo, PhotoKind, open_simulated_camera};
+pub use camera::{
+    Camera, CameraInfo, PhotoInfo, PhotoKind, open_simulated_camera, open_simulated_usb_camera,
+    open_usb_camera,
+};
 pub use companion::{
     CompanionCore, GeoLocation, LocationFeed, SavedCamera, ShareEvent, ShareListener, SyncReport,
 };

@@ -112,6 +112,9 @@ pub(crate) fn camera_info(s: &Session) -> CameraInfo {
     }
 }
 
+/// Largest JPEG sent whole as a USB preview.
+const MAX_USB_PREVIEW: u32 = 40 * 1024 * 1024;
+
 /// An open connection to a camera's gallery.
 #[derive(uniffi::Object)]
 pub struct Camera {
@@ -120,6 +123,9 @@ pub struct Camera {
     count: AtomicU32,
     /// The camera's Wi-Fi, held while the session lives (none for the simulator).
     lease: std::sync::Mutex<Option<NetworkLease>>,
+    /// Over USB: the PTP handle of each file, newest first (`index[0]` is the
+    /// app's handle 1). Over Wi-Fi the camera already numbers files 1..=count.
+    index: Option<Vec<u32>>,
 }
 
 impl Camera {
@@ -151,7 +157,53 @@ impl Camera {
             session: Arc::new(Mutex::new(Some(s))),
             count: AtomicU32::new(count),
             lease: std::sync::Mutex::new(lease),
+            index: None,
         })
+    }
+
+    /// A standard PTP session (USB CARD READER): list the card, newest first, and
+    /// number the files 1..=count like the Wi-Fi gallery does.
+    pub(crate) async fn open_listed(mut s: Session) -> Result<Arc<Self>, CameraError> {
+        let listed = async {
+            s.open().await?;
+            s.list_files().await
+        }
+        .await;
+        let mut files = match listed {
+            Ok(f) => f,
+            Err(e) => {
+                s.close().await.ok();
+                return Err(e.into());
+            }
+        };
+        // Newest first: by capture time (ISO basic form sorts as text), then handle.
+        files.sort_by(|a, b| {
+            (b.info.capture_date.as_str(), b.handle).cmp(&(a.info.capture_date.as_str(), a.handle))
+        });
+        let index: Vec<u32> = files.iter().map(|f| f.handle).collect();
+        Ok(Arc::new(Self {
+            info: camera_info(&s),
+            count: AtomicU32::new(index.len() as u32),
+            session: Arc::new(Mutex::new(Some(s))),
+            lease: std::sync::Mutex::new(None),
+            index: Some(index),
+        }))
+    }
+
+    /// The camera's handle for the app's `handle` (1 = newest).
+    fn real(&self, handle: u32) -> Result<u32, CameraError> {
+        match &self.index {
+            None => Ok(handle),
+            Some(index) => handle
+                .checked_sub(1)
+                .and_then(|i| index.get(i as usize))
+                .copied()
+                .ok_or_else(|| CameraError::failed(format!("no photo {handle} on the card"))),
+        }
+    }
+
+    fn over_usb(&self) -> bool {
+        self.index.is_some()
     }
 
     /// Open a simulated camera's session and gallery.
@@ -187,6 +239,38 @@ impl Drop for Camera {
     }
 }
 
+/// Open the camera over USB from a usbfs file descriptor (Android:
+/// `UsbDeviceConnection.getFileDescriptor()`, duplicated; the core owns and
+/// closes it). The camera must be in USB CARD READER mode. `label` names the
+/// connection in [`CameraInfo::link`].
+#[uniffi::export(async_runtime = "tokio")]
+pub async fn open_usb_camera(fd: i32, label: String) -> Result<Arc<Camera>, CameraError> {
+    if fd < 0 {
+        return Err(CameraError::failed("No USB connection to the camera."));
+    }
+    // SAFETY: the caller hands over a file descriptor it no longer uses.
+    let fd = unsafe { <std::os::fd::OwnedFd as std::os::fd::FromRawFd>::from_raw_fd(fd) };
+    shielded(async move {
+        let t = fx_transport::usb::UsbTransport::from_fd(fd, &label)?;
+        Camera::open_listed(PtpSession::new(AnyTransport::Usb(t), Policy::default())).await
+    })
+    .await
+}
+
+/// A simulated X-T200 on a USB cable (USB CARD READER): `photos` JPEGs plus a RAW
+/// and a movie, in DCIM folders, listed like a real card.
+#[uniffi::export(async_runtime = "tokio")]
+pub async fn open_simulated_usb_camera(photos: u32) -> Result<Arc<Camera>, CameraError> {
+    shielded(async move {
+        let s = PtpSession::new(
+            AnyTransport::Sim(fx_transport::sim::SimCamera::new(photos)),
+            Policy::default(),
+        );
+        Camera::open_listed(s).await
+    })
+    .await
+}
+
 /// A simulated X-T200 with `photos` JPEGs: the whole gallery works without a camera.
 #[uniffi::export(async_runtime = "tokio")]
 pub async fn open_simulated_camera(photos: u32) -> Result<Arc<Camera>, CameraError> {
@@ -206,6 +290,10 @@ impl Camera {
 
     /// Ask the camera for its file count again (e.g. after remote shots).
     pub async fn refresh(&self) -> Result<u32, CameraError> {
+        if self.over_usb() {
+            // The listing was taken when the cable was connected; reconnect to re-read.
+            return Ok(self.photo_count());
+        }
         let n = with_session(&self.session, |s| {
             Box::pin(async move {
                 let ev = s.fuji_events().await?;
@@ -224,24 +312,46 @@ impl Camera {
 
     /// Details of one file. Cheap enough to call as a grid scrolls.
     pub async fn photo(&self, handle: u32) -> Result<PhotoInfo, CameraError> {
+        let real = self.real(handle)?;
         with_session(&self.session, move |s| {
-            Box::pin(async move { Ok(photo_info(handle, &s.object_info(handle).await?)) })
+            Box::pin(async move { Ok(photo_info(handle, &s.object_info(real).await?)) })
         })
         .await
     }
 
     /// The camera's thumbnail (JPEG, about 160×120).
     pub async fn thumbnail(&self, handle: u32) -> Result<Vec<u8>, CameraError> {
+        let real = self.real(handle)?;
         with_session(&self.session, move |s| {
-            Box::pin(async move { Ok(s.thumbnail(handle).await?) })
+            Box::pin(async move { Ok(s.thumbnail(real).await?) })
         })
         .await
     }
 
-    /// A phone-sized copy of a photo (JPEG), much faster than the original.
+    /// A phone-sized copy of a photo (JPEG), much faster than the original. Over
+    /// USB, where the camera has no resized download, the original JPEG itself
+    /// (fast on a cable; decode it scaled down), or the thumbnail for other files.
     pub async fn preview(&self, handle: u32) -> Result<Vec<u8>, CameraError> {
+        let real = self.real(handle)?;
+        let usb = self.over_usb();
         with_session(&self.session, move |s| {
-            Box::pin(async move { Ok(s.fuji_download_resized(handle).await?) })
+            Box::pin(async move {
+                if !usb {
+                    return Ok(s.fuji_download_resized(real).await?);
+                }
+                let info = s.object_info(real).await?;
+                let jpeg = matches!(
+                    photo_info(real, &info).kind,
+                    PhotoKind::Jpeg
+                );
+                if !jpeg || info.compressed_size > MAX_USB_PREVIEW {
+                    return Ok(s.thumbnail(real).await?);
+                }
+                let mut data = Vec::with_capacity(info.compressed_size as usize);
+                s.download(real, &mut |chunk, _| data.extend_from_slice(chunk))
+                    .await?;
+                Ok(data)
+            })
         })
         .await
     }
@@ -260,6 +370,10 @@ impl Camera {
         cancel: Arc<ImportCancel>,
     ) -> Result<ImportSummary, CameraError> {
         let handles = handles.unwrap_or_else(|| (1..=self.photo_count()).collect());
+        let handles = handles
+            .into_iter()
+            .map(|h| self.real(h))
+            .collect::<Result<Vec<_>, _>>()?;
         let stop_on_drop = cancel.guard();
         let shared = self.session.clone();
         let r = shielded(async move {
@@ -293,6 +407,28 @@ impl Camera {
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    #[tokio::test]
+    async fn usb_camera_numbers_files_newest_first() {
+        let cam = open_simulated_usb_camera(20).await.unwrap();
+        // 20 JPEGs, one RAF and one MOV.
+        assert_eq!(cam.photo_count(), 22);
+        let newest = cam.photo(1).await.unwrap();
+        let oldest = cam.photo(22).await.unwrap();
+        assert_eq!(newest.handle, 1);
+        assert!(newest.captured > oldest.captured, "{newest:?} vs {oldest:?}");
+        assert_eq!(oldest.name, "DSCF0001.JPG");
+        assert!(cam.thumbnail(22).await.unwrap().starts_with(&[0xFF, 0xD8]));
+        // Over USB a preview is the original JPEG.
+        let preview = cam.preview(22).await.unwrap();
+        assert!(preview.starts_with(&[0xFF, 0xD8]));
+        assert_eq!(preview.len() as u64, oldest.size);
+        assert!(matches!(
+            cam.photo(23).await,
+            Err(CameraError::Failed { .. })
+        ));
+        cam.end_session().await;
+    }
 
     #[tokio::test]
     async fn simulated_gallery_end_to_end() {

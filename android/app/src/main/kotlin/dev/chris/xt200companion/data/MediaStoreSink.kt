@@ -13,7 +13,9 @@ import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Imports land in the phone's shared media, where Photos and every gallery app see
- * them: pictures under `Pictures/X-T200/<date>/`, movies under `Movies/X-T200/<date>/`.
+ * them: pictures under `Pictures/X-T200/<date>/` and movies under
+ * `Movies/X-T200/<date>/` ([MediaRoot.Pictures]), or both under `DCIM/X-T200/`
+ * ([MediaRoot.Camera]). The date folder follows [layout].
  *
  * Each file is written as a pending (invisible) entry and only published once the
  * core has every byte, so a cancelled or broken transfer never leaves half a photo
@@ -21,30 +23,31 @@ import java.util.concurrent.ConcurrentHashMap
  *
  * The core calls this from a worker thread; MediaStore calls block briefly.
  */
-class MediaStoreSink(context: Context, private val folder: String = "X-T200") : ImportSinkFfi {
+class MediaStoreSink(
+    context: Context,
+    private val root: MediaRoot = MediaRoot.Pictures,
+    private val layout: FolderLayout = FolderLayout.ByDay,
+    private val folder: String = "X-T200",
+) : ImportSinkFfi {
     private val resolver: ContentResolver = context.contentResolver
     private val pending = ConcurrentHashMap<String, Uri>()
 
-    private enum class Kind(val collection: Uri, val root: String) {
-        Picture(MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY), "Pictures"),
-        Movie(MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY), "Movies"),
+    private enum class Kind(val collection: Uri) {
+        Picture(MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)),
+        Movie(MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)),
     }
+
+    private fun Kind.root(): String = if (this == Kind.Movie) root.movies else root.pictures
 
     private class Target(val kind: Kind, val dir: String, val name: String, val mime: String)
 
     /** `2026-10-17/DSCF0001.JPG` → where and how MediaStore stores it. */
     private fun target(relativePath: String): Target {
         val name = relativePath.substringAfterLast('/')
-        val sub = relativePath.substringBeforeLast('/', "")
-        val ext = name.substringAfterLast('.', "").lowercase()
-        val mime = when (ext) {
-            "raf" -> "image/x-fuji-raf"
-            "jpg", "jpeg" -> "image/jpeg"
-            "heif", "hif", "heic" -> "image/heif"
-            else -> MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) ?: "image/jpeg"
-        }
+        val sub = layout.subfolder(relativePath)
+        val mime = mimeOf(name)
         val kind = if (mime.startsWith("video/")) Kind.Movie else Kind.Picture
-        val dir = listOf(kind.root, folder, sub).filter { it.isNotEmpty() }.joinToString("/") + "/"
+        val dir = listOf(kind.root(), folder, sub).filter { it.isNotEmpty() }.joinToString("/") + "/"
         return Target(kind, dir, name, mime)
     }
 
@@ -106,7 +109,7 @@ class MediaStoreSink(context: Context, private val folder: String = "X-T200") : 
                     ContentResolver.QUERY_ARG_SQL_SELECTION,
                     "${MediaStore.MediaColumns.IS_PENDING} = 1 AND ${MediaStore.MediaColumns.RELATIVE_PATH} LIKE ?",
                 )
-                putStringArray(ContentResolver.QUERY_ARG_SQL_SELECTION_ARGS, arrayOf("${kind.root}/$folder/%"))
+                putStringArray(ContentResolver.QUERY_ARG_SQL_SELECTION_ARGS, arrayOf("${kind.root()}/$folder/%"))
                 putInt(MediaStore.QUERY_ARG_MATCH_PENDING, MediaStore.MATCH_INCLUDE)
             }
             runCatching {
@@ -120,12 +123,31 @@ class MediaStoreSink(context: Context, private val folder: String = "X-T200") : 
         }
     }
 
-    /** Anything the platform throws becomes a [PlatformException] the core reports per file. */
-    private inline fun <T> platform(block: () -> T): T = try {
-        block()
-    } catch (e: PlatformException) {
-        throw e
-    } catch (e: Exception) {
-        throw PlatformException.Failed(e.message ?: e.javaClass.simpleName)
+}
+
+/** MIME type from a camera file name (`.RAF` is Fujifilm's RAW). */
+fun mimeOf(name: String): String = when (val ext = name.substringAfterLast('.', "").lowercase()) {
+    "raf" -> "image/x-fuji-raf"
+    "jpg", "jpeg" -> "image/jpeg"
+    "heif", "hif", "heic" -> "image/heif"
+    else -> MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) ?: "image/jpeg"
+}
+
+/** The subfolder for the core's `2026-10-17/DSCF0001.JPG`: `2026-10-17`, `2026-10` or none. */
+fun FolderLayout.subfolder(relativePath: String): String {
+    val day = relativePath.substringBeforeLast('/', "")
+    return when (this) {
+        FolderLayout.ByDay -> day
+        FolderLayout.ByMonth -> day.take(7)
+        FolderLayout.Flat -> ""
     }
+}
+
+/** Anything the platform throws becomes a [PlatformException] the core reports per file. */
+internal inline fun <T> platform(block: () -> T): T = try {
+    block()
+} catch (e: PlatformException) {
+    throw e
+} catch (e: Exception) {
+    throw PlatformException.Failed(e.message ?: e.javaClass.simpleName)
 }

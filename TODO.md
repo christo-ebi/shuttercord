@@ -35,13 +35,17 @@ the App Store listing and FUJIFILM's wireless guide on 2026-11-21.
 
 ## Our own plans (docs/android-plan.md)
 
-- [ ] Viewer: details sheet (EXIF: exposure, lens, film simulation, size).
-- [ ] Gallery: grouped by day with sticky headers; "new since last import" filter.
-- [ ] Settings screen: import folder and naming, auto time sync, location
-  sharing, forget camera, about / licences.
+- [x] Viewer details card (EXIF from the preview, when the camera keeps it) (0.5.0). Film simulation not shown yet.
+- [x] Gallery grouped by day, filters (0.5.0). Still to do: sticky headers, "new since last import".
+- [x] Settings screen: theme (System/Light/Dark/Black), colours, save location for
+  photos and videos (Pictures, DCIM, or any folder), folder layout, clock, location,
+  simulator, forget camera, licences (0.5.0).
 - [ ] Skip Android's Wi-Fi approval dialog on later connects
   (CompanionDeviceManager association).
-- [ ] USB connection (phases A7/A8).
+- [x] USB import (A7, 0.5.0): USB CARD READER over the cable, permission, unplug
+  handling; tested with the simulator only. **Check on the real camera and phone.**
+- [ ] USB webcam (A8): first check whether the phone supports external UVC cameras.
+- [ ] Motion polish (D7): baseline profile, Macrobenchmark for gallery scrolling.
 - [ ] Imports: avoid duplicates after a reinstall (an "already imported" index).
 - [ ] Zoom to full resolution in the viewer (now limited to the phone-sized
   preview).

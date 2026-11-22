@@ -1,89 +1,105 @@
 package dev.chris.xt200companion.ui.home
 
-import android.text.format.DateUtils
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.keyframes
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.selection.toggleable
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.semantics.Role
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Bluetooth
-import androidx.compose.material.icons.rounded.LocationOff
-import androidx.compose.material.icons.rounded.LocationOn
 import androidx.compose.material.icons.rounded.CameraAlt
+import androidx.compose.material.icons.rounded.Circle
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.LinkOff
-import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.PhotoLibrary
-import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Science
+import androidx.compose.material.icons.rounded.Usb
 import androidx.compose.material.icons.rounded.Videocam
-import androidx.compose.material3.AlertDialog
+import androidx.compose.material.icons.rounded.Wifi
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.ContainedLoadingIndicator
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.LargeFlexibleTopAppBar
+import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.LoadingIndicator
 import androidx.compose.material3.MaterialShapes
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.Scaffold
-import androidx.compose.material3.SnackbarHost
-import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBarDefaults
-import androidx.compose.material3.toShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.chris.xt200companion.core.SavedCamera
+import dev.chris.xt200companion.data.CameraRepository
 import dev.chris.xt200companion.data.ConnectionState
 import dev.chris.xt200companion.data.ImportState
-import dev.chris.xt200companion.data.LocationShare
 import dev.chris.xt200companion.data.modelName
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.Flow
+import dev.chris.xt200companion.link.UsbCamera
+import dev.chris.xt200companion.ui.NavBarClearance
+import dev.chris.xt200companion.ui.components.PhotoBackdrop
+import dev.chris.xt200companion.ui.components.ShapeBadge
 
-/** Everything Home can ask for. */
+/** Everything Home (and Settings) can ask for. */
 class HomeActions(
     val onPair: () -> Unit,
     val onExploreSimulated: () -> Unit,
+    val onConnect: () -> Unit,
+    val onConnectUsb: () -> Unit,
     val onGallery: () -> Unit,
     val onRemote: () -> Unit,
     val onImport: () -> Unit,
@@ -93,440 +109,398 @@ class HomeActions(
     val onShareLocation: (Boolean) -> Unit,
     val onAllowLocation: () -> Unit,
     val onLocationSettings: () -> Unit,
-    val onForget: () -> Unit,
-    val onLeaveSimulator: () -> Unit,
+    val onOpenPhoto: (Int) -> Unit,
 )
 
 @Composable
 fun HomeScreen(
+    cameras: CameraRepository,
     saved: SavedCamera?,
     state: ConnectionState,
     simulated: Boolean,
     importing: ImportState,
+    usb: UsbCamera,
     clock: ClockState,
     location: LocationState,
-    messages: Flow<String>,
     actions: HomeActions,
 ) {
-    val scroll = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
-    val snackbar = remember { SnackbarHostState() }
-    var confirmForget by rememberSaveable { mutableStateOf(false) }
-    LaunchedEffect(messages) { messages.collect { snackbar.showSnackbar(it) } }
+    val hero by cameras.hero.collectAsStateWithLifecycle()
+    val caption by cameras.heroCaption.collectAsStateWithLifecycle()
+    Column(
+        Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState()),
+    ) {
+        Hero(hero, caption, saved, state, simulated, usb, actions)
+        if (saved == null && state !is ConnectionState.Connected) {
+            SetupActions(actions, usb)
+        } else {
+            Column(
+                Modifier.padding(horizontal = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Bento(state, importing, actions)
+                AnimatedVisibility(
+                    state is ConnectionState.Connected,
+                    enter = expandVertically() + fadeIn(),
+                    exit = shrinkVertically() + fadeOut(),
+                ) {
+                    Recent(cameras, (state as? ConnectionState.Connected)?.photoCount ?: 0, actions.onOpenPhoto)
+                }
+                ClockCard(clock, connected = state is ConnectionState.Connected, busy = state is ConnectionState.Connecting, actions)
+                LocationCard(location, actions)
+            }
+        }
+        Spacer(Modifier.height(NavBarClearance))
+    }
+}
 
-    Scaffold(
-        modifier = Modifier.nestedScroll(scroll.nestedScrollConnection),
-        snackbarHost = { SnackbarHost(snackbar) },
-        topBar = {
-            LargeFlexibleTopAppBar(
-                title = { Text(saved?.let { displayModel(it.model) } ?: "Companion") },
-                subtitle = { Text(subtitle(saved, state, simulated)) },
-                actions = {
-                    HomeMenu(
-                        paired = saved != null,
-                        simulated = simulated,
-                        onForget = { confirmForget = true },
-                        onLeaveSimulator = actions.onLeaveSimulator,
-                    )
-                },
-                scrollBehavior = scroll,
+/** The latest photo as a backdrop, the camera's status, and the main action. */
+@Composable
+private fun Hero(
+    image: ImageBitmap?,
+    caption: String?,
+    saved: SavedCamera?,
+    state: ConnectionState,
+    simulated: Boolean,
+    usb: UsbCamera,
+    actions: HomeActions,
+) {
+    Box(Modifier.fillMaxWidth()) {
+        // No photo yet: a soft wash of the theme's colours instead.
+        if (image == null) {
+            Box(
+                Modifier.matchParentSize().background(
+                    Brush.verticalGradient(
+                        listOf(MaterialTheme.colorScheme.primaryContainer, MaterialTheme.colorScheme.background),
+                    ),
+                ),
             )
-        },
-    ) { padding ->
+        } else {
+            PhotoBackdrop(image, Modifier.matchParentSize(), alpha = 0.85f)
+        }
         Column(
             Modifier
-                .fillMaxSize()
-                .verticalScroll(rememberScrollState())
-                .padding(padding)
-                .padding(horizontal = 16.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
+                .statusBarsPadding()
+                .padding(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 20.dp),
         ) {
-            CameraCard(saved, state)
-            AnimatedContent(targetState = saved != null, label = "actions") { paired ->
-                if (paired) {
-                    CameraActions(state, importing, clock, location, actions)
-                } else {
-                    SetupActions(actions)
-                }
-            }
-        }
-    }
-
-    if (confirmForget) {
-        AlertDialog(
-            onDismissRequest = { confirmForget = false },
-            title = { Text("Forget this camera?") },
-            text = {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                ShapeBadge(Icons.Rounded.CameraAlt, MaterialShapes.Cookie9Sided, size = 42.dp)
                 Text(
-                    "This phone stops connecting to it. To use it again, pair it again from the camera's " +
-                        "PAIRING REGISTRATION screen.",
-                )
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    confirmForget = false
-                    actions.onForget()
-                }) { Text("Forget") }
-            },
-            dismissButton = { TextButton(onClick = { confirmForget = false }) { Text("Cancel") } },
-        )
-    }
-}
-
-private fun subtitle(saved: SavedCamera?, state: ConnectionState, simulated: Boolean): String {
-    val text = when {
-        saved == null -> "No camera paired"
-        state is ConnectionState.Connecting -> "Connecting…"
-        state is ConnectionState.Connected -> "Connected over Wi-Fi"
-        state is ConnectionState.Failed -> "Connection lost"
-        else -> "Paired"
-    }
-    return if (simulated) "Simulated camera · $text" else text
-}
-
-@Composable
-private fun HomeMenu(
-    paired: Boolean,
-    simulated: Boolean,
-    onForget: () -> Unit,
-    onLeaveSimulator: () -> Unit,
-) {
-    if (!paired && !simulated) return
-    var open by remember { mutableStateOf(false) }
-    Box {
-        IconButton(onClick = { open = true }) {
-            Icon(Icons.Rounded.MoreVert, contentDescription = "More")
-        }
-        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
-            if (paired) {
-                DropdownMenuItem(
-                    text = { Text("Forget this camera") },
-                    onClick = {
-                        open = false
-                        onForget()
-                    },
+                    saved?.let { modelName(it.model) } ?: "Companion",
+                    style = MaterialTheme.typography.titleLarge,
+                    modifier = Modifier.weight(1f),
                 )
             }
-            if (simulated) {
-                DropdownMenuItem(
-                    text = { Text("Leave the simulator") },
-                    onClick = {
-                        open = false
-                        onLeaveSimulator()
-                    },
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun CameraCard(saved: SavedCamera?, state: ConnectionState) {
-    Card(
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer),
-        shape = MaterialTheme.shapes.extraLarge,
-        modifier = Modifier.fillMaxWidth().animateContentSize(),
-    ) {
-        Row(
-            Modifier.padding(20.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(20.dp),
-        ) {
-            Box(Modifier.size(72.dp), contentAlignment = Alignment.Center) {
-                if (state is ConnectionState.Connecting) {
-                    ContainedLoadingIndicator(Modifier.size(72.dp))
-                } else {
-                    Surface(
-                        shape = MaterialShapes.Cookie9Sided.toShape(),
-                        color = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(72.dp),
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                Icons.Rounded.CameraAlt,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onPrimary,
-                                modifier = Modifier.size(32.dp),
-                            )
-                        }
+            Spacer(Modifier.height(if (saved == null) 72.dp else 120.dp))
+            StatusPill(saved, state, simulated)
+            Spacer(Modifier.height(12.dp))
+            AnimatedContent(
+                targetState = headline(saved, state, caption),
+                transitionSpec = { (fadeIn(tween(300)) + scaleIn(initialScale = 0.96f)) togetherWith fadeOut(tween(150)) },
+                label = "headline",
+            ) { (title, body) ->
+                Column {
+                    Text(title, style = MaterialTheme.typography.displaySmallEmphasized, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    if (body != null) {
+                        Spacer(Modifier.height(6.dp))
+                        Text(body, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
             }
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                val title = saved?.let { displayModel(it.model) } ?: "No camera paired"
-                val body = when {
-                    saved == null -> "Pair your X-T200 once; after that the app connects by itself."
-                    state is ConnectionState.Connecting && state.awaitingOk ->
-                        "Press OK on the camera to allow the connection"
-                    state is ConnectionState.Connecting -> state.step
-                    state is ConnectionState.Connected ->
-                        "${state.photoCount} photos · firmware ${state.info.firmware}"
-                    state is ConnectionState.Failed -> state.message
-                    else -> "Firmware ${saved.firmware} · ${saved.wifiSsid}"
-                }
-                Text(
-                    title,
-                    style = MaterialTheme.typography.titleLarge,
-                    color = MaterialTheme.colorScheme.onPrimaryContainer,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Text(
-                    body,
-                    style = MaterialTheme.typography.bodyMedium,
-                    fontWeight = if (state is ConnectionState.Connecting && state.awaitingOk) FontWeight.Bold else null,
-                    color = MaterialTheme.colorScheme.onPrimaryContainer,
-                )
+            if (saved != null || state is ConnectionState.Connected) {
+                Spacer(Modifier.height(20.dp))
+                MainAction(state, usb, simulated, actions)
             }
         }
     }
 }
 
+private fun headline(saved: SavedCamera?, state: ConnectionState, caption: String?): Pair<String, String?> = when {
+    saved == null && state !is ConnectionState.Connected && state !is ConnectionState.Connecting -> "Your X-T200,\non your phone" to "Browse, import and shoot remotely. Pair once; after that the app connects by itself."
+    state is ConnectionState.Connecting && state.awaitingOk -> "Press OK\non the camera" to "The camera asks to allow the connection."
+    state is ConnectionState.Connecting -> "Connecting…" to state.step
+    state is ConnectionState.Connected -> "${state.photoCount} photos\non the card" to
+        (if (state.usb) "Connected by USB" else "Connected over Wi-Fi") + " · firmware ${state.info.firmware}"
+    state is ConnectionState.Failed -> "Couldn't connect" to state.message
+    caption != null -> "Latest shot" to caption
+    else -> "Ready when\nyou are" to "Turn the camera on, then connect."
+}
+
+/** "Paired · Bluetooth ready", with a pulsing dot while connecting. */
 @Composable
-private fun SetupActions(actions: HomeActions) {
-    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        BigButton("Pair a camera", Icons.Rounded.Bluetooth, enabled = true, tonal = false, onClick = actions.onPair)
-        BigButton(
-            "Explore with a simulated camera",
-            Icons.Rounded.Science,
-            enabled = true,
-            tonal = true,
+private fun StatusPill(saved: SavedCamera?, state: ConnectionState, simulated: Boolean) {
+    val (text, color) = when {
+        saved == null -> "No camera paired" to MaterialTheme.colorScheme.outline
+        state is ConnectionState.Connecting -> "Connecting" to MaterialTheme.colorScheme.tertiary
+        state is ConnectionState.Connected -> (if (state.usb) "Connected · USB" else "Connected · Wi-Fi") to Color(0xFF5BD46A)
+        state is ConnectionState.Failed -> "Connection lost" to MaterialTheme.colorScheme.error
+        else -> "Paired · ready" to Color(0xFF5BD46A)
+    }
+    val pulse = rememberInfiniteTransition(label = "pulse")
+    val alpha by pulse.animateFloat(
+        initialValue = 1f,
+        targetValue = if (state is ConnectionState.Connecting) 0.25f else 1f,
+        animationSpec = infiniteRepeatable(tween(700, easing = FastOutSlowInEasing), RepeatMode.Reverse),
+        label = "dot",
+    )
+    Surface(shape = CircleShape, color = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.8f)) {
+        Row(
+            Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Icon(Icons.Rounded.Circle, null, tint = color, modifier = Modifier.size(10.dp).graphicsLayer { this.alpha = alpha })
+            Text(
+                if (simulated) "Simulated · $text" else text,
+                style = MaterialTheme.typography.labelLarge,
+            )
+        }
+    }
+}
+
+/**
+ * Connect → (progress) → Open gallery. The pill keeps its place and morphs: while
+ * connecting it carries the loading indicator and turns into Cancel; on failure it
+ * shakes.
+ */
+@Composable
+private fun MainAction(state: ConnectionState, usb: UsbCamera, simulated: Boolean, actions: HomeActions) {
+    val shake = remember { Animatable(0f) }
+    LaunchedEffect(state is ConnectionState.Failed) {
+        if (state is ConnectionState.Failed) {
+            shake.animateTo(0f, keyframes {
+                durationMillis = 420
+                -14f at 60
+                12f at 130
+                -8f at 200
+                5f at 270
+                0f at 420
+            })
+        }
+    }
+    val height = ButtonDefaults.MediumContainerHeight
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Row(
+            Modifier.offset(x = shake.value.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            val connecting = state is ConnectionState.Connecting
+            val connected = state is ConnectionState.Connected
+            Button(
+                onClick = when {
+                    connecting -> actions.onDisconnect
+                    connected -> actions.onGallery
+                    else -> actions.onConnect
+                },
+                modifier = Modifier.weight(1f).height(height).animateContentSize(spring()).testTag("main-action"),
+                contentPadding = ButtonDefaults.contentPaddingFor(height),
+                shapes = ButtonDefaults.shapesFor(height),
+            ) {
+                AnimatedContent(
+                    targetState = when {
+                        connecting -> 1
+                        connected -> 2
+                        else -> 0
+                    },
+                    label = "main",
+                ) { phase ->
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        when (phase) {
+                            1 -> LoadingIndicator(Modifier.size(28.dp), color = MaterialTheme.colorScheme.onPrimary)
+                            2 -> Icon(Icons.Rounded.PhotoLibrary, null)
+                            else -> Icon(Icons.Rounded.Wifi, null)
+                        }
+                        Spacer(Modifier.width(10.dp))
+                        Text(
+                            when (phase) {
+                                1 -> "Cancel"
+                                2 -> "Open gallery"
+                                else -> "Connect"
+                            },
+                            style = ButtonDefaults.textStyleFor(height),
+                        )
+                    }
+                }
+            }
+            val showUsb = (usb !is UsbCamera.None || simulated) && !(state is ConnectionState.Connected && state.usb)
+            if (showUsb) {
+                FilledTonalIconButton(
+                    onClick = actions.onConnectUsb,
+                    modifier = Modifier.size(height).testTag("connect-usb"),
+                    shapes = IconButtonDefaults.shapes(),
+                ) { Icon(Icons.Rounded.Usb, contentDescription = "Connect by USB") }
+            }
+        }
+        if (state is ConnectionState.Connected) {
+            OutlinedButton(onClick = actions.onDisconnect, modifier = Modifier.fillMaxWidth()) {
+                Icon(Icons.Rounded.LinkOff, contentDescription = null)
+                Spacer(Modifier.size(8.dp))
+                Text("Disconnect")
+            }
+        }
+        when {
+            usb is UsbCamera.CardReader && !(state is ConnectionState.Connected && state.usb) ->
+                Hint("Camera on USB — tap the USB button to import over the cable.")
+            usb is UsbCamera.Webcam ->
+                Hint("Camera on USB in webcam mode. For photos, set USB MODE to USB CARD READER.")
+        }
+    }
+}
+
+@Composable
+private fun Hint(text: String) {
+    Text(text, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+}
+
+/** Gallery (large), Remote and Import tiles. */
+@Composable
+private fun Bento(state: ConnectionState, importing: ImportState, actions: HomeActions) {
+    val idle = state !is ConnectionState.Connecting
+    val count = (state as? ConnectionState.Connected)?.photoCount
+    Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.height(212.dp)) {
+        Card(
+            onClick = actions.onGallery,
+            enabled = idle,
+            shape = RoundedCornerShape(28.dp),
+            colors = CardDefaults.cardColors(
+                containerColor = MaterialTheme.colorScheme.primaryContainer,
+                contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+            ),
+            modifier = Modifier.weight(1f).fillMaxSize().testTag("tile-gallery"),
+        ) {
+            Column(Modifier.fillMaxSize().padding(20.dp), verticalArrangement = Arrangement.SpaceBetween) {
+                Icon(Icons.Rounded.PhotoLibrary, null, modifier = Modifier.size(40.dp))
+                Column {
+                    Text(count?.toString() ?: "Browse", style = MaterialTheme.typography.headlineLargeEmphasized)
+                    Text(if (count != null) "Photos on card" else "the camera's card", style = MaterialTheme.typography.bodyLarge)
+                }
+            }
+        }
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            SmallTile("Remote", "Live view", Icons.Rounded.Videocam, MaterialShapes.Cookie9Sided, idle, actions.onRemote, Modifier.weight(1f))
+            val importLabel = when (importing) {
+                is ImportState.Running -> "Importing"
+                else -> "Import new photos"
+            }
+            val importSub = when (importing) {
+                is ImportState.Running -> "${importing.done.coerceAtMost(importing.count)} of ${importing.count}"
+                else -> "Skips what you have"
+            }
+            SmallTile(
+                importLabel, importSub, Icons.Rounded.Download, MaterialShapes.Clover4Leaf,
+                idle || importing is ImportState.Running, actions.onImport, Modifier.weight(1f),
+            )
+        }
+    }
+}
+
+@Composable
+private fun SmallTile(
+    title: String,
+    subtitle: String,
+    icon: ImageVector,
+    shape: androidx.graphics.shapes.RoundedPolygon,
+    enabled: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier,
+) {
+    Card(
+        onClick = onClick,
+        enabled = enabled,
+        shape = RoundedCornerShape(28.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
+        modifier = modifier.fillMaxWidth(),
+    ) {
+        Row(
+            Modifier.fillMaxSize().padding(horizontal = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            ShapeBadge(icon, shape, size = 42.dp)
+            Column {
+                Text(title, style = MaterialTheme.typography.titleSmall, maxLines = 2)
+                Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+            }
+        }
+    }
+}
+
+/** The newest photos on the card, as a strip. */
+@Composable
+private fun Recent(cameras: CameraRepository, count: Int, onOpen: (Int) -> Unit) {
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            ShapeBadge(Icons.Rounded.PhotoLibrary, MaterialShapes.Flower, size = 36.dp)
+            Text("Recent", style = MaterialTheme.typography.titleLarge)
+        }
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp), contentPadding = PaddingValues(end = 8.dp)) {
+            items((1..minOf(count, 12)).toList(), key = { it }) { handle ->
+                val image by produceState(cameras.cachedThumbnail(handle), handle) {
+                    if (value == null) value = cameras.thumbnail(handle)
+                }
+                Card(
+                    onClick = { onOpen(handle) },
+                    shape = RoundedCornerShape(22.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
+                    modifier = Modifier.size(116.dp),
+                ) {
+                    image?.let {
+                        Image(it, contentDescription = "Recent photo $handle", contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** No camera yet: pair one, or try the simulator. */
+@Composable
+private fun SetupActions(actions: HomeActions, usb: UsbCamera) {
+    val height = ButtonDefaults.MediumContainerHeight
+    Column(
+        Modifier.padding(horizontal = 20.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Button(
+            onClick = actions.onPair,
+            modifier = Modifier.fillMaxWidth().height(height),
+            contentPadding = ButtonDefaults.contentPaddingFor(height),
+        ) {
+            Icon(Icons.Rounded.Bluetooth, null)
+            Spacer(Modifier.width(ButtonDefaults.iconSpacingFor(height)))
+            Text("Pair a camera", style = ButtonDefaults.textStyleFor(height))
+        }
+        FilledTonalButton(
             onClick = actions.onExploreSimulated,
-        )
+            modifier = Modifier.fillMaxWidth().height(height),
+            contentPadding = ButtonDefaults.contentPaddingFor(height),
+        ) {
+            Icon(Icons.Rounded.Science, null)
+            Spacer(Modifier.width(ButtonDefaults.iconSpacingFor(height)))
+            Text("Explore with a simulated camera", style = ButtonDefaults.textStyleFor(height))
+        }
+        if (usb is UsbCamera.CardReader) {
+            FilledTonalButton(
+                onClick = actions.onConnectUsb,
+                modifier = Modifier.fillMaxWidth().height(height).testTag("connect-usb"),
+                contentPadding = ButtonDefaults.contentPaddingFor(height),
+            ) {
+                Icon(Icons.Rounded.Usb, null)
+                Spacer(Modifier.width(ButtonDefaults.iconSpacingFor(height)))
+                Text("Import over USB", style = ButtonDefaults.textStyleFor(height))
+            }
+        }
         Text(
             "No camera at hand? The simulated one behaves like an X-T200, so you can try everything.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(horizontal = 4.dp),
         )
+        Spacer(Modifier.aspectRatio(4f))
     }
 }
 
-@Composable
-private fun BigButton(label: String, icon: ImageVector, enabled: Boolean, tonal: Boolean, onClick: () -> Unit) {
-    val height = ButtonDefaults.MediumContainerHeight
-    val modifier = Modifier.fillMaxWidth().height(height)
-    val padding = ButtonDefaults.contentPaddingFor(height)
-    val content: @Composable () -> Unit = {
-        Icon(icon, contentDescription = null)
-        Spacer(Modifier.size(ButtonDefaults.iconSpacingFor(height)))
-        Text(label, style = ButtonDefaults.textStyleFor(height))
-    }
-    if (tonal) {
-        FilledTonalButton(onClick, modifier, enabled, contentPadding = padding) { content() }
-    } else {
-        Button(onClick, modifier, enabled, contentPadding = padding) { content() }
-    }
-}
-
-@Composable
-private fun CameraActions(
-    state: ConnectionState,
-    importing: ImportState,
-    clock: ClockState,
-    location: LocationState,
-    actions: HomeActions,
-) {
-    val idle = state !is ConnectionState.Connecting
-    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            ActionTile("Gallery", Icons.Rounded.PhotoLibrary, enabled = idle, onClick = actions.onGallery, Modifier.weight(1f))
-            ActionTile("Remote", Icons.Rounded.Videocam, enabled = idle, onClick = actions.onRemote, Modifier.weight(1f))
-        }
-        val importLabel = when (importing) {
-            is ImportState.Running -> "Importing · ${importing.done.coerceAtMost(importing.count)} of ${importing.count}"
-            else -> "Import new photos"
-        }
-        ActionTile(importLabel, Icons.Rounded.Download, enabled = idle || importing is ImportState.Running, onClick = actions.onImport, Modifier.fillMaxWidth())
-        ClockCard(clock, connected = state is ConnectionState.Connected, busy = !idle, actions)
-        LocationCard(location, actions)
-        AnimatedContent(targetState = state is ConnectionState.Idle || state is ConnectionState.Failed, label = "link") { off ->
-            if (!off) {
-                OutlinedButton(onClick = actions.onDisconnect, modifier = Modifier.fillMaxWidth()) {
-                    Icon(Icons.Rounded.LinkOff, contentDescription = null)
-                    Spacer(Modifier.size(8.dp))
-                    Text(if (state is ConnectionState.Connecting) "Cancel" else "Disconnect")
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun ActionTile(
-    label: String,
-    icon: ImageVector,
-    enabled: Boolean,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    Card(
-        onClick = onClick,
-        enabled = enabled,
-        shape = MaterialTheme.shapes.large,
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer),
-        modifier = modifier.height(112.dp),
-    ) {
-        Column(
-            Modifier.fillMaxSize().padding(PaddingValues(16.dp)),
-            verticalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Icon(icon, contentDescription = null, tint = MaterialTheme.colorScheme.onSecondaryContainer)
-            Text(
-                label,
-                style = MaterialTheme.typography.titleMedium,
-                color = MaterialTheme.colorScheme.onSecondaryContainer,
-            )
-        }
-    }
-}
-
-/** The camera's clock as Home shows it. */
-data class ClockState(
-    /** When this phone last set it (epoch ms). */
-    val setAt: Long?,
-    val syncing: Boolean,
-    /** Set it on every connection. */
-    val onConnect: Boolean,
-)
-
-@Composable
-private fun ClockCard(clock: ClockState, connected: Boolean, busy: Boolean, actions: HomeActions) {
-    // Re-read "5 minutes ago" once a minute.
-    val now by produceState(System.currentTimeMillis()) {
-        while (true) {
-            delay(60_000)
-            value = System.currentTimeMillis()
-        }
-    }
-    Card(
-        shape = MaterialTheme.shapes.large,
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
-        modifier = Modifier.fillMaxWidth(),
-    ) {
-        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                Icon(Icons.Rounded.Schedule, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                Column(Modifier.weight(1f)) {
-                    Text("Camera clock", style = MaterialTheme.typography.titleMedium)
-                    Text(
-                        when {
-                            clock.syncing -> "Setting it from this phone…"
-                            connected -> "Disconnect to set it now"
-                            clock.setAt == null -> "Not set from this phone yet"
-                            // `now` ticks once a minute, so it can trail a fresh setAt.
-                            maxOf(now, clock.setAt) - clock.setAt < 60_000 -> "Set just now"
-                            else -> "Set " + DateUtils.getRelativeTimeSpanString(clock.setAt, maxOf(now, clock.setAt), DateUtils.MINUTE_IN_MILLIS)
-                        },
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                if (clock.syncing) {
-                    LoadingIndicator(Modifier.size(40.dp))
-                } else {
-                    FilledTonalButton(onClick = actions.onSyncClock, enabled = !connected && !busy) { Text("Sync now") }
-                }
-            }
-            SwitchRow("Set it every time the app connects", clock.onConnect, actions.onClockOnConnect, "clock-on-connect")
-        }
-    }
-}
-
-/** A label and a switch; the whole row toggles. */
-@Composable
-private fun SwitchRow(label: String, checked: Boolean, onChange: (Boolean) -> Unit, tag: String) {
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(MaterialTheme.shapes.small)
-            .toggleable(value = checked, role = Role.Switch, onValueChange = onChange)
-            .testTag(tag),
-    ) {
-        Text(label, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
-        Switch(checked = checked, onCheckedChange = null)
-    }
-}
-
-/** Location sharing as Home shows it. */
-data class LocationState(
-    val on: Boolean,
-    val share: LocationShare,
-    /** When a location last went to the camera (epoch ms). */
-    val sentAt: Long?,
-)
-
-/** "5 minutes ago", or "just now" within the first minute (`now` ticks once a minute). */
-private fun ago(at: Long, now: Long): String {
-    val n = maxOf(now, at)
-    return if (n - at < 60_000) "just now" else DateUtils.getRelativeTimeSpanString(at, n, DateUtils.MINUTE_IN_MILLIS).toString()
-}
-
-@Composable
-private fun LocationCard(location: LocationState, actions: HomeActions) {
-    val now by produceState(System.currentTimeMillis()) {
-        while (true) {
-            delay(60_000)
-            value = System.currentTimeMillis()
-        }
-    }
-    val share = location.share
-    val status = when (share) {
-        LocationShare.Off -> "Tag new photos with where you took them"
-        LocationShare.NeedsPermission -> "Allow location access to share it"
-        LocationShare.PhoneLocationOff -> "Location is off on this phone"
-        LocationShare.Paused -> "Paused while the camera is busy"
-        LocationShare.Connecting -> "Connecting to the camera…"
-        is LocationShare.Retrying -> "Camera off or out of reach · trying again"
-        is LocationShare.Sharing -> when {
-            location.sentAt != null -> "Sharing · sent " + ago(location.sentAt, now)
-            !share.haveFix -> "Waiting for this phone's location…"
-            else -> "Connected · waiting for the camera to ask"
-        }
-    }
-    Card(
-        shape = MaterialTheme.shapes.large,
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
-        modifier = Modifier.fillMaxWidth().animateContentSize(),
-    ) {
-        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                Icon(
-                    if (share is LocationShare.Sharing) Icons.Rounded.LocationOn else Icons.Rounded.LocationOff,
-                    contentDescription = null,
-                    tint = if (share is LocationShare.Sharing) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Column(Modifier.weight(1f)) {
-                    Text("Location for photos", style = MaterialTheme.typography.titleMedium)
-                    Text(
-                        status,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.testTag("location-status"),
-                    )
-                }
-                when (share) {
-                    LocationShare.Connecting -> LoadingIndicator(Modifier.size(40.dp))
-                    LocationShare.NeedsPermission ->
-                        FilledTonalButton(onClick = actions.onAllowLocation) { Text("Allow") }
-                    LocationShare.PhoneLocationOff ->
-                        FilledTonalButton(onClick = actions.onLocationSettings) { Text("Turn on") }
-                    else -> {}
-                }
-            }
-            SwitchRow("Share this phone's location with the camera", location.on, actions.onShareLocation, "share-location")
-            if (location.on) {
-                Text(
-                    "Stays connected over Bluetooth while the app runs, and pauses while you use Wi-Fi. " +
-                        "If photos don't get a location, check the camera's Bluetooth settings: " +
-                        "SMARTPHONE SYNC. SETTING should include LOCATION.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-        }
-    }
-}
-
-/** "FUJIFILM X-T200 (simulated)" → "X-T200": the maker is implied, and the subtitle already says simulated. */
+/** "FUJIFILM X-T200 (simulated)" → "X-T200". */
 internal fun displayModel(model: String): String = modelName(model)

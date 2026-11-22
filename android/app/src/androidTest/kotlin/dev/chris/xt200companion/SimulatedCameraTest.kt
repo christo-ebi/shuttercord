@@ -3,6 +3,7 @@ package dev.chris.xt200companion
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -13,11 +14,15 @@ import androidx.compose.ui.test.center
 import androidx.compose.ui.test.doubleClick
 import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.assertTextEquals
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsNotDisplayed
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.pinch
 import androidx.compose.ui.test.swipeLeft
+import androidx.compose.ui.test.swipeDown
+import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performScrollToIndex
 import android.provider.MediaStore
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -51,6 +56,9 @@ class SimulatedCameraTest {
             cameras.useSimulator(true)
             cameras.setShareLocation(false)
             cameras.forget()
+            val app = rule.activity.application as XtApplication
+            app.settings.update { it.copy(mode = dev.chris.xt200companion.data.ThemeMode.System) }
+            app.settings.updateSaving { dev.chris.xt200companion.data.Saving() }
         }
         rule.waitUntilExactlyOneExists(hasText("Explore with a simulated camera"), timeoutMillis = 10_000)
     }
@@ -62,14 +70,33 @@ class SimulatedCameraTest {
         rule.onNodeWithText("Start").performClick()
         rule.waitUntilExactlyOneExists(hasText("Paired with X-T200"), timeoutMillis = 20_000)
         rule.onNodeWithText("Done").performClick()
-        rule.waitUntilExactlyOneExists(hasText("Gallery"), timeoutMillis = 5_000)
+        rule.waitUntilExactlyOneExists(hasTestTag("main-action"), timeoutMillis = 5_000)
+    }
+
+    /** A destination in the floating navigation bar. */
+    private fun tab(label: String) {
+        // The bar hides while scrolling down; a swipe back up brings it back.
+        if (rule.onAllNodes(hasTestTag("nav-bar")).fetchSemanticsNodes().isEmpty()) {
+            rule.onRoot().performTouchInput { swipeDown() }
+            rule.waitUntilExactlyOneExists(hasTestTag("nav-bar"), timeoutMillis = 3_000)
+        }
+        rule.onNode(hasText(label) and hasAnyAncestor(hasTestTag("nav-bar"))).performClick()
+    }
+
+    /** The Gallery tab, connecting over (simulated) Wi-Fi if needed. */
+    private fun openGallery() {
+        tab("Gallery")
+        rule.waitUntilAtLeastOneExists(hasTestTag("gallery-connect") or hasContentDescription("Photo 1"), timeoutMillis = 5_000)
+        if (rule.onAllNodes(hasTestTag("gallery-connect")).fetchSemanticsNodes().isNotEmpty()) {
+            rule.onNodeWithTag("gallery-connect").performClick()
+        }
+        rule.waitUntilExactlyOneExists(hasContentDescription("Photo 1"), timeoutMillis = 15_000)
     }
 
     @Test
     fun pairConnectBrowseAndView() {
         pairSimulated()
-        rule.onNodeWithText("Gallery").performClick()
-        rule.waitUntilExactlyOneExists(hasContentDescription("Photo 1"), timeoutMillis = 10_000)
+        openGallery()
 
         // Scroll to the end and back: cancelled thumbnail loads must not break the session.
         rule.onNodeWithTag("gallery-grid").performScrollToIndex(47)
@@ -87,6 +114,9 @@ class SimulatedCameraTest {
         InstrumentationRegistry.getInstrumentation().uiAutomation.executeShellCommand(
             "content delete --uri $pictures --where substr(relative_path,1,16)='Pictures/X-T200/'",
         ).close()
+        InstrumentationRegistry.getInstrumentation().uiAutomation.executeShellCommand(
+            "content delete --uri $pictures --where substr(relative_path,1,12)='DCIM/X-T200/'",
+        ).close()
         Thread.sleep(1_000)
     }
 
@@ -94,8 +124,7 @@ class SimulatedCameraTest {
     fun selectAndDownload() {
         clearImported()
         pairSimulated()
-        rule.onNodeWithText("Gallery").performClick()
-        rule.waitUntilExactlyOneExists(hasContentDescription("Photo 2"), timeoutMillis = 10_000)
+        openGallery()
         rule.onNodeWithTag("thumb-1").performTouchInput { longClick() }
         rule.onNodeWithTag("thumb-2").performClick()
         rule.waitUntilExactlyOneExists(hasText("2 selected"), timeoutMillis = 2_000)
@@ -103,23 +132,24 @@ class SimulatedCameraTest {
         rule.waitUntilExactlyOneExists(hasText("2 photos imported"), timeoutMillis = 30_000)
         rule.onNodeWithText("Done").performClick()
         // Back in the gallery, selection cleared.
-        rule.waitUntilExactlyOneExists(hasText("Gallery"), timeoutMillis = 5_000)
+        rule.waitUntilExactlyOneExists(hasTestTag("gallery-grid"), timeoutMillis = 5_000)
+        assert(rule.onAllNodes(hasText("2 selected")).fetchSemanticsNodes().isEmpty())
     }
 
     @Test
     fun zoomHoldsThePage() {
         pairSimulated()
-        rule.onNodeWithText("Gallery").performClick()
-        rule.waitUntilExactlyOneExists(hasContentDescription("Photo 1"), timeoutMillis = 10_000)
+        openGallery()
         rule.onNodeWithTag("thumb-1").performClick()
         rule.waitUntilExactlyOneExists(hasText("DSCF0048.JPG"), timeoutMillis = 10_000)
 
-        // Zoomed in, a swipe pans the photo instead of turning the page.
+        // Zoomed in (the details hide), a swipe pans the photo instead of turning the page.
         rule.onNodeWithTag("photo-1").performTouchInput { doubleClick() }
         rule.mainClock.advanceTimeBy(1_000)
         rule.onNodeWithTag("photo-1").performTouchInput { swipeLeft() }
         rule.waitForIdle()
-        rule.waitUntilExactlyOneExists(hasText("DSCF0048.JPG"), timeoutMillis = 2_000)
+        rule.onNodeWithTag("photo-1").assertIsDisplayed()
+        rule.onNodeWithTag("photo-2").assertIsNotDisplayed()
 
         // Back to 1×, the swipe turns the page.
         rule.onNodeWithTag("photo-1").performTouchInput { doubleClick() }
@@ -133,13 +163,14 @@ class SimulatedCameraTest {
         }
         rule.onNodeWithTag("photo-2").performTouchInput { swipeLeft() }
         rule.waitForIdle()
-        rule.waitUntilExactlyOneExists(hasText("DSCF0047.JPG"), timeoutMillis = 2_000)
+        rule.onNodeWithTag("photo-2").assertIsDisplayed()
+        rule.onNodeWithTag("photo-3").assertIsNotDisplayed()
     }
 
     @Test
     fun syncTheClock() {
         pairSimulated()
-        rule.onNodeWithText("Sync now").performClick()
+        rule.onNodeWithText("Sync now").performScrollTo().performClick()
         rule.waitUntilExactlyOneExists(hasText("Camera clock set from this phone"), timeoutMillis = 30_000)
         rule.waitUntilExactlyOneExists(hasText("Set just now"), timeoutMillis = 2_000)
     }
@@ -154,9 +185,8 @@ class SimulatedCameraTest {
         rule.onNodeWithTag("share-location").performScrollTo().performClick()
         rule.waitUntilExactlyOneExists(hasText("Sharing · sent just now"), timeoutMillis = 30_000)
 
-        rule.onNodeWithText("Gallery").performScrollTo().performClick()
-        rule.waitUntilExactlyOneExists(hasContentDescription("Photo 1"), timeoutMillis = 15_000)
-        rule.onNodeWithContentDescription("Back").performClick()
+        openGallery()
+        tab("Home")
         rule.onNodeWithTag("location-status").performScrollTo().assertTextEquals("Paused while the camera is busy")
         rule.onNodeWithText("Disconnect").performScrollTo().performClick()
         rule.waitUntilExactlyOneExists(hasText("Sharing · sent just now"), timeoutMillis = 30_000)
@@ -179,7 +209,7 @@ class SimulatedCameraTest {
         Thread.sleep(1_000)
 
         pairSimulated()
-        rule.onNodeWithText("Import new photos").performClick()
+        rule.onNodeWithText("Import new photos").performScrollTo().performClick()
         rule.waitUntilExactlyOneExists(hasText("48 photos imported"), timeoutMillis = 60_000)
         val saved = resolver.query(
             pictures, null, "${MediaStore.MediaColumns.RELATIVE_PATH} LIKE ?", arrayOf("Pictures/X-T200/%"), null,
@@ -188,7 +218,7 @@ class SimulatedCameraTest {
         rule.onNodeWithText("Done").performClick()
 
         rule.waitUntilExactlyOneExists(hasText("Import new photos"), timeoutMillis = 5_000)
-        rule.onNodeWithText("Import new photos").performClick()
+        rule.onNodeWithText("Import new photos").performScrollTo().performClick()
         rule.waitUntilExactlyOneExists(hasText("Nothing new to import"), timeoutMillis = 60_000)
         rule.waitUntilExactlyOneExists(hasText("48 photos were already on this phone."), timeoutMillis = 1_000)
     }
@@ -196,12 +226,12 @@ class SimulatedCameraTest {
     @Test
     fun remoteFocusShootAndSet() {
         pairSimulated()
-        rule.onNodeWithText("Remote").performClick()
+        tab("Remote")
         rule.waitUntilExactlyOneExists(hasText("PROVIA", substring = true), timeoutMillis = 15_000)
 
         rule.onNodeWithTag("shutter").performClick()
         rule.waitUntilExactlyOneExists(hasText("Photo saved on the card"), timeoutMillis = 15_000)
-        rule.waitUntilExactlyOneExists(hasText("1375"), timeoutMillis = 5_000)
+        rule.waitUntilExactlyOneExists(hasText("1375 left"), timeoutMillis = 5_000)
 
         rule.onNodeWithContentDescription("Settings").performClick()
         rule.waitUntilAtLeastOneExists(hasText("Velvia / Vivid"), timeoutMillis = 5_000)
@@ -214,7 +244,46 @@ class SimulatedCameraTest {
         // Leaving keeps the connection, switched to the gallery.
         rule.onNodeWithContentDescription("Back").performClick()
         rule.waitUntilExactlyOneExists(hasText("Disconnect"), timeoutMillis = 10_000)
-        rule.onNodeWithText("Gallery").performClick()
+        tab("Gallery")
         rule.waitUntilExactlyOneExists(hasContentDescription("Photo 1"), timeoutMillis = 10_000)
+    }
+
+    /** Over the (simulated) USB cable: the card is listed newest first, and imports work. */
+    @Test
+    fun usbImport() {
+        clearImported()
+        pairSimulated()
+        rule.onNodeWithTag("connect-usb").performClick()
+        // Connecting by USB opens the gallery.
+        rule.waitUntilExactlyOneExists(hasContentDescription("Photo 1"), timeoutMillis = 15_000)
+        rule.waitUntilExactlyOneExists(hasText("USB", substring = true) and hasText("files", substring = true), timeoutMillis = 5_000)
+        rule.onNodeWithTag("thumb-1").performTouchInput { longClick() }
+        rule.onNodeWithTag("download-selected").performClick()
+        rule.waitUntilExactlyOneExists(hasText("1 photo imported"), timeoutMillis = 30_000)
+    }
+
+    /** The Black theme for OLED screens, and saving to the camera folder (DCIM). */
+    @Test
+    fun blackThemeAndCameraFolder() {
+        clearImported()
+        pairSimulated()
+        tab("Settings")
+        rule.onNodeWithTag("theme-black").performClick()
+        val app = rule.activity.application as XtApplication
+        rule.waitUntil(2_000) { app.settings.appearance.value.mode == dev.chris.xt200companion.data.ThemeMode.Black }
+
+        rule.onNodeWithTag("save-photos").performScrollTo().performClick()
+        rule.onNodeWithTag("choice-Camera folder").performClick()
+        rule.waitUntilAtLeastOneExists(hasText("DCIM/X-T200/2026-11-21", substring = true), timeoutMillis = 3_000)
+
+        openGallery()
+        rule.onNodeWithTag("thumb-1").performTouchInput { longClick() }
+        rule.onNodeWithTag("download-selected").performClick()
+        rule.waitUntilExactlyOneExists(hasText("1 photo imported"), timeoutMillis = 30_000)
+        val pictures = MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+        val inDcim = rule.activity.contentResolver.query(
+            pictures, null, "${MediaStore.MediaColumns.RELATIVE_PATH} LIKE ?", arrayOf("DCIM/X-T200/%"), null,
+        )!!.use { it.count }
+        assertEquals(1, inDcim)
     }
 }

@@ -4,23 +4,59 @@ import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.provider.Settings
-import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.ExperimentalSharedTransitionApi
+import androidx.compose.animation.SharedTransitionLayout
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Home
+import androidx.compose.material.icons.outlined.PhotoLibrary
+import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.outlined.Videocam
+import androidx.compose.material.icons.rounded.Home
+import androidx.compose.material.icons.rounded.PhotoLibrary
+import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.runtime.Composable
-import androidx.compose.ui.platform.LocalContext
-import androidx.core.content.ContextCompat
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation3.runtime.NavKey
 import androidx.navigation3.runtime.entryProvider
 import androidx.navigation3.runtime.rememberNavBackStack
 import androidx.navigation3.ui.NavDisplay
+import dev.chris.xt200companion.data.AppSettings
 import dev.chris.xt200companion.data.CameraRepository
 import dev.chris.xt200companion.data.ConnectionState
 import dev.chris.xt200companion.data.ImportState
@@ -28,29 +64,41 @@ import dev.chris.xt200companion.link.BLUETOOTH_PERMISSIONS
 import dev.chris.xt200companion.link.LOCATION_PERMISSIONS
 import dev.chris.xt200companion.link.hasBluetoothPermissions
 import dev.chris.xt200companion.link.hasLocationPermission
-import dev.chris.xt200companion.ui.home.LocationState
+import dev.chris.xt200companion.ui.components.FloatingNavBar
+import dev.chris.xt200companion.ui.components.LocalSharedTransitionScope
+import dev.chris.xt200companion.ui.components.NavItem
 import dev.chris.xt200companion.ui.gallery.GalleryScreen
 import dev.chris.xt200companion.ui.home.ClockState
 import dev.chris.xt200companion.ui.home.HomeActions
 import dev.chris.xt200companion.ui.home.HomeScreen
+import dev.chris.xt200companion.ui.home.LocationState
 import dev.chris.xt200companion.ui.importing.ImportScreen
 import dev.chris.xt200companion.ui.pairing.PairingScreen
 import dev.chris.xt200companion.ui.remote.RemoteScreen
+import dev.chris.xt200companion.ui.settings.SettingsScreen
 import dev.chris.xt200companion.ui.viewer.ViewerScreen
 import kotlinx.serialization.Serializable
 
 @Serializable data object Home : NavKey
-@Serializable data object Pairing : NavKey
 @Serializable data object Gallery : NavKey
-@Serializable data class Viewer(val handle: Int) : NavKey
 @Serializable data object Remote : NavKey
+@Serializable data object SettingsTab : NavKey
+@Serializable data object Pairing : NavKey
+@Serializable data class Viewer(val handle: Int) : NavKey
 @Serializable data object Import : NavKey
 
-/** Screens that show the gallery connection and close when it goes away. */
-private fun NavKey.needsGallery() = this is Gallery || this is Viewer
+/** The floating bar's destinations, in order. */
+private val tabs = listOf<NavKey>(Home, Gallery, Remote, SettingsTab)
+private val tabItems = listOf(
+    NavItem("Home", Icons.Outlined.Home, Icons.Rounded.Home),
+    NavItem("Gallery", Icons.Outlined.PhotoLibrary, Icons.Rounded.PhotoLibrary),
+    NavItem("Remote", Icons.Outlined.Videocam, Icons.Rounded.Videocam),
+    NavItem("Settings", Icons.Outlined.Settings, Icons.Rounded.Settings),
+)
 
+@OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
-fun XtApp(cameras: CameraRepository) {
+fun XtApp(cameras: CameraRepository, settings: AppSettings) {
     val backStack = rememberNavBackStack(Home)
     val state by cameras.state.collectAsStateWithLifecycle()
     val saved by cameras.saved.collectAsStateWithLifecycle()
@@ -63,6 +111,7 @@ fun XtApp(cameras: CameraRepository) {
     val shareOn by cameras.shareLocationOn.collectAsStateWithLifecycle()
     val share by cameras.locationShare.collectAsStateWithLifecycle()
     val locationSentAt by cameras.locationSentAt.collectAsStateWithLifecycle()
+    val usbCamera by cameras.usb.camera.collectAsStateWithLifecycle()
 
     // Permissions are asked right before the first action that needs them, in one
     // dialog: "Nearby devices" (the real camera needs it; the simulator doesn't) and
@@ -103,14 +152,31 @@ fun XtApp(cameras: CameraRepository) {
         val nearby = if (cameras.simulated.value) emptyList() else BLUETOOTH_PERMISSIONS.filterNot(::granted)
         locationPermission.launch((LOCATION_PERMISSIONS.toList() + nearby + notify).toTypedArray())
     }
-    // Permissions and the location setting can change in Settings while we're away.
+    // Permissions, the location setting and the USB port can change while we're away.
     LifecycleResumeEffect(Unit) {
         cameras.refreshPermissions()
+        cameras.usb.refresh()
         onPauseOrDispose {}
     }
 
     /** What to open once the connection started from Home is up: "gallery" or "import". */
     var afterConnect by rememberSaveable { mutableStateOf<String?>(null) }
+
+    val currentTab = backStack.lastOrNull { it in tabs } ?: Home
+
+    /** Show a top-level destination: the stack becomes Home (+ that tab). */
+    fun selectTab(tab: NavKey) {
+        if (currentTab == Remote && tab != Remote) cameras.leaveRemote()
+        if (tab == Remote) {
+            withPermissions {
+                backStack.retainAll { it == Home }
+                backStack.add(Remote)
+            }
+            return
+        }
+        backStack.retainAll { it == Home }
+        if (tab != Home) backStack.add(tab)
+    }
 
     fun startImport(handles: List<Int>? = null) {
         if (importing !is ImportState.Running) {
@@ -123,22 +189,25 @@ fun XtApp(cameras: CameraRepository) {
         if (backStack.last() != Import) backStack.add(Import)
     }
 
+    fun connectThen(next: String?) = withPermissions {
+        afterConnect = next
+        cameras.connect()
+    }
+
     LaunchedEffect(state) {
         when (state) {
             is ConnectionState.Connected -> {
                 val next = afterConnect
                 afterConnect = null
-                if (backStack.last() == Home) {
-                    when (next) {
-                        "gallery" -> backStack.add(Gallery)
-                        "import" -> startImport()
-                    }
+                when (next) {
+                    "gallery" -> if (backStack.last() != Gallery) selectTab(Gallery)
+                    "import" -> startImport()
                 }
             }
             is ConnectionState.Connecting -> {}
             else -> {
                 afterConnect = null
-                backStack.removeAll { it.needsGallery() }
+                backStack.removeAll { it is Viewer }
             }
         }
     }
@@ -153,99 +222,175 @@ fun XtApp(cameras: CameraRepository) {
         }
     }
 
-    NavDisplay(
-        backStack = backStack,
-        onBack = { pop() },
-        entryProvider = entryProvider {
-            entry<Home> {
-                HomeScreen(
-                    saved = saved,
-                    state = state,
-                    simulated = simulated,
-                    importing = importing,
-                    clock = ClockState(clockSetAt, syncingClock, clockOnConnect),
-                    location = LocationState(shareOn, share, locationSentAt),
-                    messages = cameras.messages,
-                    actions = HomeActions(
-                        onPair = {
-                            cameras.useSimulator(false)
-                            withPermissions { backStack.add(Pairing) }
-                        },
-                        onExploreSimulated = {
-                            cameras.useSimulator(true)
-                            if (cameras.saved.value == null) backStack.add(Pairing)
-                        },
-                        onGallery = {
-                            if (state is ConnectionState.Connected) {
-                                backStack.add(Gallery)
-                            } else {
-                                withPermissions {
-                                    afterConnect = "gallery"
-                                    cameras.connect()
-                                }
-                            }
-                        },
-                        onRemote = { withPermissions { backStack.add(Remote) } },
-                        onImport = {
-                            if (state is ConnectionState.Connected || importing is ImportState.Running) {
-                                startImport()
-                            } else {
-                                withPermissions {
-                                    afterConnect = "import"
-                                    cameras.connect()
-                                }
-                            }
-                        },
-                        onDisconnect = { cameras.disconnect() },
-                        onSyncClock = { withPermissions { cameras.syncClock() } },
-                        onClockOnConnect = { cameras.setClockOnConnect(it) },
-                        onShareLocation = { on ->
-                            cameras.setShareLocation(on)
-                            if (on && !context.hasLocationPermission()) allowLocation()
-                        },
-                        onAllowLocation = { allowLocation() },
-                        onLocationSettings = {
-                            context.startActivity(Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS))
-                        },
-                        onForget = { cameras.forget() },
-                        onLeaveSimulator = { cameras.useSimulator(false) },
-                    ),
-                )
+    // One-off messages from anywhere in the app.
+    val snackbar = remember { SnackbarHostState() }
+    LaunchedEffect(Unit) { cameras.messages.collect { snackbar.showSnackbar(it) } }
+
+    // The bar slides away while content scrolls down, and comes back on the way up.
+    var barShown by remember { mutableStateOf(true) }
+    val hideOnScroll = remember {
+        object : NestedScrollConnection {
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                if (available.y < -6f) barShown = false else if (available.y > 6f) barShown = true
+                return Offset.Zero
             }
-            entry<Pairing> {
-                PairingScreen(
-                    state = pairing,
-                    simulated = simulated,
-                    onStart = { cameras.pair() },
-                    onRetry = { cameras.pair() },
-                    onDone = { pop() },
-                    onBack = { pop() },
-                )
-            }
-            entry<Gallery> {
-                GalleryScreen(
-                    cameras = cameras,
-                    state = state,
-                    onBack = { pop() },
-                    onOpen = { backStack.add(Viewer(it)) },
-                    onDownload = { startImport(it) },
-                )
-            }
-            entry<Import> {
-                ImportScreen(state = importing, onStop = { cameras.stopImport() }, onDone = { pop() }, onBack = { pop() })
-            }
-            entry<Remote> {
-                RemoteScreen(cameras = cameras, onBack = { pop() })
-            }
-            entry<Viewer> { key ->
-                ViewerScreen(
-                    cameras = cameras,
-                    state = state,
-                    start = key.handle,
-                    onDownload = { startImport(it) },
-                    onBack = { pop() },
-                )
-            }
+        }
+    }
+    val top = backStack.lastOrNull()
+    val barVisible = top in tabs && top != Remote
+
+    val homeActions = HomeActions(
+        onPair = {
+            cameras.useSimulator(false)
+            withPermissions { backStack.add(Pairing) }
         },
+        onExploreSimulated = {
+            cameras.useSimulator(true)
+            if (cameras.saved.value == null) backStack.add(Pairing)
+        },
+        onConnect = { connectThen(null) },
+        onConnectUsb = {
+            afterConnect = "gallery"
+            cameras.connectUsb()
+        },
+        onGallery = {
+            if (state is ConnectionState.Connected) selectTab(Gallery) else connectThen("gallery")
+        },
+        onRemote = { selectTab(Remote) },
+        onImport = {
+            if (state is ConnectionState.Connected || importing is ImportState.Running) startImport() else connectThen("import")
+        },
+        onDisconnect = { cameras.disconnect() },
+        onSyncClock = { withPermissions { cameras.syncClock() } },
+        onClockOnConnect = { cameras.setClockOnConnect(it) },
+        onShareLocation = { on ->
+            cameras.setShareLocation(on)
+            if (on && !context.hasLocationPermission()) allowLocation()
+        },
+        onAllowLocation = { allowLocation() },
+        onLocationSettings = { context.startActivity(Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS)) },
+        onOpenPhoto = { backStack.add(Viewer(it)) },
     )
+
+    // The surface sets the default text colour (onBackground) for every screen.
+    Surface(color = MaterialTheme.colorScheme.background, modifier = Modifier.fillMaxSize()) {
+    Box(Modifier.fillMaxSize().nestedScroll(hideOnScroll)) {
+        SharedTransitionLayout {
+            CompositionLocalProvider(LocalSharedTransitionScope provides this) {
+                NavDisplay(
+                    backStack = backStack,
+                    onBack = { pop() },
+                    transitionSpec = {
+                        (fadeIn(tween(260, delayMillis = 60)) + slideInHorizontally(tween(320)) { it / 12 }) togetherWith
+                            fadeOut(tween(160))
+                    },
+                    popTransitionSpec = {
+                        (fadeIn(tween(260, delayMillis = 60)) + slideInHorizontally(tween(320)) { -it / 12 }) togetherWith
+                            fadeOut(tween(160))
+                    },
+                    predictivePopTransitionSpec = {
+                        fadeIn(tween(220)) togetherWith (fadeOut(tween(220)) + scaleOut(targetScale = 0.9f) +
+                            slideOutHorizontally { it / 10 })
+                    },
+                    entryProvider = entryProvider {
+                        entry<Home> {
+                            HomeScreen(
+                                cameras = cameras,
+                                saved = saved,
+                                state = state,
+                                simulated = simulated,
+                                importing = importing,
+                                usb = usbCamera,
+                                clock = ClockState(clockSetAt, syncingClock, clockOnConnect),
+                                location = LocationState(shareOn, share, locationSentAt),
+                                actions = homeActions,
+                            )
+                        }
+                        entry<Gallery> {
+                            GalleryScreen(
+                                cameras = cameras,
+                                state = state,
+                                paired = saved != null,
+                                usb = usbCamera,
+                                onConnect = { connectThen(null) },
+                                onConnectUsb = { cameras.connectUsb() },
+                                onOpen = { backStack.add(Viewer(it)) },
+                                onDownload = { startImport(it) },
+                            )
+                        }
+                        entry<Remote> {
+                            RemoteScreen(cameras = cameras, onBack = { selectTab(Home) })
+                        }
+                        entry<SettingsTab> {
+                            SettingsScreen(
+                                cameras = cameras,
+                                settings = settings,
+                                saved = saved,
+                                simulated = simulated,
+                                clock = ClockState(clockSetAt, syncingClock, clockOnConnect),
+                                location = LocationState(shareOn, share, locationSentAt),
+                                actions = homeActions,
+                                onForget = {
+                                    cameras.forget()
+                                    selectTab(Home)
+                                },
+                                onUseSimulator = { on ->
+                                    cameras.useSimulator(on)
+                                    selectTab(Home)
+                                },
+                            )
+                        }
+                        entry<Pairing> {
+                            PairingScreen(
+                                state = pairing,
+                                simulated = simulated,
+                                onStart = { cameras.pair() },
+                                onRetry = { cameras.pair() },
+                                onDone = { pop() },
+                                onBack = { pop() },
+                            )
+                        }
+                        entry<Import> {
+                            ImportScreen(
+                                state = importing,
+                                cameras = cameras,
+                                onStop = { cameras.stopImport() },
+                                onDone = { pop() },
+                                onBack = { pop() },
+                            )
+                        }
+                        entry<Viewer> { key ->
+                            ViewerScreen(
+                                cameras = cameras,
+                                state = state,
+                                start = key.handle,
+                                onDownload = { startImport(it) },
+                                onBack = { pop() },
+                            )
+                        }
+                    },
+                )
+            }
+        }
+        SnackbarHost(
+            snackbar,
+            Modifier
+                .align(Alignment.BottomCenter)
+                .navigationBarsPadding()
+                .padding(bottom = if (barVisible && barShown) 96.dp else 16.dp),
+        )
+        FloatingNavBar(
+            items = tabItems,
+            selected = tabs.indexOf(currentTab).coerceAtLeast(0),
+            visible = barVisible && barShown,
+            onSelect = { i ->
+                barShown = true
+                selectTab(tabs[i])
+            },
+        )
+    }
+    }
 }
+
+/** Bottom padding that keeps content clear of the floating bar. */
+val NavBarClearance = 112.dp

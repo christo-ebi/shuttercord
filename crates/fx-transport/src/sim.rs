@@ -82,7 +82,8 @@ impl SimCamera {
         };
         objects.push(folder(1, "DCIM", 0));
         objects.push(folder(2, "100_FUJI", 1));
-        let date = |i: u32| format!("20261017T{:02}{:02}00", 9 + i / 60, i % 60);
+        // 16 photos a day from 2026-10-17, so galleries have several days.
+        let date = |i: u32| format!("202610{:02}T{:02}{:02}00", 17 + i / 16, 9 + i % 12, i % 60);
         for i in 0..n_jpeg {
             let data = jpeg(600, 400, i);
             let thumb = jpeg(160, 120, i);

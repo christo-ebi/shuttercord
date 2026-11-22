@@ -37,3 +37,9 @@ When logic from libfuji (MIT) or libpict (Apache-2.0) is ported (plan §2), add 
 copyright notice and licence text here, and keep libpict's NOTICE.
 
 Rust crate dependencies keep their own licences (see `cargo tree`).
+
+## Android app: bundled fonts and libraries
+
+- **Poppins** (Indian Type Foundry), SIL Open Font License 1.1: `android/app/src/main/res/font/poppins_*.ttf`.
+- **material-color-utilities** (Kotlin port by MaterialKolor, of Google's Material Color Utilities), Apache License 2.0: colour schemes from a photo's colour.
+- The app's look is inspired by the general style of ArchiveTune (GPL-3.0). No code, assets or branding from it are used.

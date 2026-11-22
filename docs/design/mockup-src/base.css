@@ -1,0 +1,58 @@
+@font-face{font-family:P;src:url(fonts/Poppins-Regular.ttf);font-weight:400}
+@font-face{font-family:P;src:url(fonts/Poppins-Medium.ttf);font-weight:500}
+@font-face{font-family:P;src:url(fonts/Poppins-SemiBold.ttf);font-weight:600}
+@font-face{font-family:MS;src:url(fonts/MaterialSymbolsRounded.woff2)}
+*{box-sizing:border-box;margin:0;padding:0}
+body{font-family:P;background:#0e0b0b;color:var(--on);padding:40px 40px 30px;width:max-content}
+.i{font-family:MS;font-weight:normal;font-style:normal;font-size:24px;line-height:1;letter-spacing:normal;text-transform:none;display:inline-block;white-space:nowrap;font-variation-settings:'FILL' 1,'wght' 500,'opsz' 24;-webkit-font-feature-settings:'liga'}
+.o{font-variation-settings:'FILL' 0,'wght' 400,'opsz' 24}
+h1.board{font-weight:600;font-size:34px;color:#f5e6e2;margin-bottom:4px}
+p.sub{color:#bba9a4;font-size:16px;margin-bottom:28px}
+.row{display:flex;gap:36px;align-items:flex-start}
+.cap{color:#d8c2bd;font-size:15px;margin-top:14px;width:412px;line-height:1.45}
+.cap b{color:#ffb4a6;font-weight:600}
+/* dark tonal palette seeded from a warm sunset photo */
+.dark{--bg:#1a1110;--s1:#231918;--s2:#2b201e;--s3:#362a28;--on:#f1dfdb;--onv:#d8c2bd;--pri:#ffb4a6;--onpri:#561e15;--pc:#73342a;--onpc:#ffdad3;--sec:#e7bdb5;--sc:#5d3f3a;--ter:#dbc58f;--tc:#544519;--out:#a08c88}
+.black{--bg:#000;--s1:#0f0b0a;--s2:#171110;--s3:#221a18}
+.light{--bg:#fff8f6;--s1:#fceae6;--s2:#f6e4e0;--s3:#f0dfdb;--on:#231918;--onv:#534341;--pri:#904b3f;--onpri:#fff;--pc:#ffdad3;--onpc:#3a0905;--sec:#775651;--sc:#ffdad3;--ter:#6f5d2e;--tc:#fae1a6;--out:#857370}
+.blue{--bg:#0f1417;--s1:#171d21;--s2:#1f262b;--s3:#293136;--on:#dee3e8;--onv:#bfc8cf;--pri:#8fcdf0;--onpri:#003549;--pc:#004d68;--onpc:#c3e8ff;--sec:#b5c9d6;--sc:#36495a;--ter:#cdc0e8;--tc:#4b4164}
+.phone{width:412px;height:880px;border-radius:44px;background:var(--bg);color:var(--on);position:relative;overflow:hidden;box-shadow:0 0 0 10px #1d1d1f,0 0 0 11px #3a3a3c,0 30px 60px rgba(0,0,0,.6)}
+.status{height:36px;display:flex;justify-content:space-between;align-items:center;padding:0 26px;font-size:13px;font-weight:500;position:relative;z-index:5}
+.status .i{font-size:16px;margin-left:4px}
+.pad{padding:0 20px}
+.top{display:flex;align-items:center;gap:12px;padding:10px 20px 6px}
+.logo{width:42px;height:42px;display:grid;place-items:center;background:var(--pc);color:var(--onpc);clip-path:url(#cookie)}
+.title{font-size:22px;font-weight:500;flex:1}
+.ib{width:42px;height:42px;border-radius:50%;background:var(--s3);display:grid;place-items:center;color:var(--on)}
+.ib .i{font-size:22px}
+.card{background:var(--s2);border-radius:28px;padding:18px}
+.chip{display:inline-flex;align-items:center;gap:6px;height:34px;padding:0 14px;border-radius:17px;background:var(--s3);font-size:13px;font-weight:500;color:var(--onv)}
+.chip.on{background:var(--pri);color:var(--onpri)}
+.chip .i{font-size:18px}
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:8px;height:52px;padding:0 26px;border-radius:26px;background:var(--pri);color:var(--onpri);font-weight:500;font-size:15px}
+.btn.t{background:var(--pc);color:var(--onpc)}
+.btn.g{background:var(--s3);color:var(--on)}
+.shape{width:48px;height:48px;display:grid;place-items:center;background:var(--pc);color:var(--onpc)}
+.shape.alt{background:var(--pri);color:var(--onpri)}
+.cookie{clip-path:url(#cookie)}.clover{clip-path:url(#clover)}.flower{clip-path:url(#flower)}.pent{clip-path:url(#pent)}.puffy{clip-path:url(#puffy)}
+.nav{position:absolute;left:14px;right:14px;bottom:14px;height:76px;border-radius:38px;background:color-mix(in srgb,var(--s3) 82%,transparent);backdrop-filter:blur(20px);display:flex;justify-content:space-around;align-items:center;box-shadow:0 10px 30px rgba(0,0,0,.35)}
+.nav div{display:flex;flex-direction:column;align-items:center;gap:3px;font-size:12px;color:var(--onv);width:80px}
+.nav div span.pill{width:64px;height:34px;border-radius:17px;display:grid;place-items:center}
+.nav div.on{color:var(--pri)} .nav div.on span.pill{background:var(--pc);color:var(--onpc)}
+.small{font-size:13px;color:var(--onv)}
+.label{font-size:12px;letter-spacing:.8px;text-transform:uppercase;font-weight:500;color:var(--pri)}
+/* "photos" */
+.ph{background-size:cover;position:relative}
+.p1{background:radial-gradient(circle at 70% 62%,#ffd27a 0 6%,#ff9a52 13%,transparent 32%),linear-gradient(180deg,#3b2a5a 0%,#b5476a 38%,#f08a4b 58%,#3a1d1b 60%,#1a0f10 100%)}
+.p2{background:radial-gradient(ellipse at 30% 20%,#fff6 0 8%,transparent 30%),linear-gradient(180deg,#9fd3f0 0%,#5aa7d4 45%,#1e6b8c 55%,#0d3f57 100%)}
+.p3{background:radial-gradient(ellipse at 50% 110%,#0b2a17 0 40%,transparent 41%),radial-gradient(ellipse at 20% 100%,#14402a 0 45%,transparent 46%),linear-gradient(180deg,#c9e3d2 0%,#7fb08f 40%,#2f6b47 70%,#123321 100%)}
+.p4{background:radial-gradient(circle at 20% 70%,#ffcc6680 0 3%,transparent 6%),radial-gradient(circle at 60% 55%,#66ccff80 0 2%,transparent 5%),radial-gradient(circle at 80% 75%,#ff669980 0 3%,transparent 6%),linear-gradient(180deg,#0a0d1f 0%,#1b2147 55%,#2a1a3a 70%,#0b0a12 100%)}
+.p5{background:radial-gradient(ellipse at 50% 45%,#e8b59a 0 14%,#b97a5f 22%,transparent 38%),radial-gradient(ellipse at 50% 95%,#5a3a35 0 30%,transparent 31%),linear-gradient(160deg,#d9c2a8,#8a6a58)}
+.p6{background:radial-gradient(ellipse at 40% 100%,#fff 0 35%,transparent 36%),linear-gradient(180deg,#cfe0ee 0%,#e9f1f7 50%,#a5b8c8 60%,#f7fbff 100%)}
+.p7{background:radial-gradient(circle at 30% 30%,#ffe08a 0 10%,transparent 30%),linear-gradient(135deg,#f6c453,#d9822b 50%,#7a3b1d)}
+.p8{background:linear-gradient(180deg,#2c3e50 0%,#4a6d7c 40%,#c9b79c 41%,#8c7a61 70%,#4b3f30 100%)}
+.p9{background:radial-gradient(circle at 50% 40%,#ff7a90 0 12%,#c2185b 25%,transparent 45%),linear-gradient(180deg,#2b0f1f,#5a1838)}
+.p10{background:linear-gradient(120deg,#e0d6c3 0%,#b9a98c 30%,#5c6b4a 31%,#3d4a30 60%,#a8b8c9 61%,#dbe4ee 100%)}
+.p11{background:radial-gradient(ellipse at 50% 30%,#fff3 0,transparent 40%),linear-gradient(180deg,#5b7fa6,#a7c1d9 50%,#e3b97f 51%,#b07d47)}
+.p12{background:linear-gradient(200deg,#1f1c2c,#928dab)}
+.vid::after{content:'';position:absolute}

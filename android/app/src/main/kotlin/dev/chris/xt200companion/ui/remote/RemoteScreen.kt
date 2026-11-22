@@ -1,5 +1,25 @@
 package dev.chris.xt200companion.ui.remote
 
+import androidx.compose.ui.draw.clip
+
+import androidx.compose.material.icons.rounded.CenterFocusStrong
+
+import androidx.compose.foundation.shape.RoundedCornerShape
+
+import androidx.compose.foundation.layout.height
+
+import androidx.compose.animation.core.tween
+
+import androidx.compose.animation.core.spring
+
+import androidx.compose.animation.core.rememberInfiniteTransition
+
+import androidx.compose.animation.core.infiniteRepeatable
+
+import androidx.compose.animation.core.animateFloat
+
+import androidx.compose.animation.core.RepeatMode
+
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.fadeIn
@@ -99,10 +119,17 @@ fun RemoteScreen(cameras: CameraRepository, onBack: () -> Unit) {
         }
     }
 
-    Box(Modifier.fillMaxSize().background(Color.Black)) {
+    Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surfaceContainerLowest)) {
         // Live view, centred; taps focus there.
         Box(
-            Modifier.align(Alignment.Center).fillMaxWidth().aspectRatio(FRAME_ASPECT).testTag("live-view"),
+            Modifier
+                .align(Alignment.Center)
+                .padding(bottom = 96.dp)
+                .fillMaxWidth()
+                .aspectRatio(FRAME_ASPECT)
+                .clip(RoundedCornerShape(20.dp))
+                .background(Color.Black)
+                .testTag("live-view"),
         ) {
             frame?.let {
                 Image(it, contentDescription = "Live view", contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize())
@@ -133,47 +160,69 @@ fun RemoteScreen(cameras: CameraRepository, onBack: () -> Unit) {
         }
 
         // Top: back and the camera's readout.
+        Column(Modifier.fillMaxWidth().statusBarsPadding().padding(8.dp)) {
         Row(
-            Modifier.fillMaxWidth().statusBarsPadding().padding(8.dp),
+            Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            IconButton(onClick = onBack) {
-                Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back", tint = Color.White)
+            FilledTonalIconButton(onClick = onBack) {
+                Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back")
             }
-            Text(
-                state?.readout ?: "",
-                color = Color.White,
-                style = MaterialTheme.typography.titleMedium,
-                modifier = Modifier.weight(1f).testTag("readout"),
-            )
+            Spacer(Modifier.size(10.dp))
+            LivePill(status == LiveStatus.Live)
+            Spacer(Modifier.weight(1f))
             state?.shotsLeft?.let {
-                Text("$it", color = Color.White.copy(alpha = 0.7f), style = MaterialTheme.typography.labelLarge)
+                Text("$it left", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.labelLarge)
                 Spacer(Modifier.size(12.dp))
             }
         }
+        Text(
+            state?.readout ?: "",
+            style = MaterialTheme.typography.bodyLarge,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 2,
+            modifier = Modifier.padding(start = 8.dp, top = 8.dp, end = 8.dp).testTag("readout"),
+        )
+        }
 
-        // Bottom: settings and the shutter.
-        Row(
-            Modifier.align(Alignment.BottomCenter).fillMaxWidth().navigationBarsPadding().padding(bottom = 32.dp),
-            horizontalArrangement = Arrangement.SpaceEvenly,
-            verticalAlignment = Alignment.CenterVertically,
+        // Bottom: a floating toolbar with settings, the shutter and focus.
+        Surface(
+            shape = CircleShape,
+            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+            shadowElevation = 8.dp,
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .navigationBarsPadding()
+                .padding(horizontal = 20.dp, vertical = 20.dp)
+                .fillMaxWidth()
+                .height(120.dp),
         ) {
-            FilledTonalIconButton(
-                onClick = { showSettings = true },
-                enabled = status == LiveStatus.Live,
-                modifier = Modifier.size(56.dp),
-            ) { Icon(Icons.Rounded.Tune, contentDescription = "Settings") }
-            Shutter(
-                enabled = status == LiveStatus.Live && state?.shooting != true,
-                busy = state?.shooting == true,
-                onClick = { session.shoot() },
-            )
-            Spacer(Modifier.size(56.dp))
+            Row(
+                Modifier.padding(horizontal = 18.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                FilledTonalIconButton(
+                    onClick = { showSettings = true },
+                    enabled = status == LiveStatus.Live,
+                    modifier = Modifier.size(64.dp),
+                ) { Icon(Icons.Rounded.Tune, contentDescription = "Settings") }
+                Shutter(
+                    enabled = status == LiveStatus.Live && state?.shooting != true,
+                    busy = state?.shooting == true,
+                    onClick = { session.shoot() },
+                )
+                FilledTonalIconButton(
+                    onClick = { session.focusAt(0.5f, 0.5f) },
+                    enabled = status == LiveStatus.Live,
+                    modifier = Modifier.size(64.dp),
+                ) { Icon(Icons.Rounded.CenterFocusStrong, contentDescription = "Focus in the centre") }
+            }
         }
 
         SnackbarHost(
             snackbar,
-            Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 140.dp),
+            Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 150.dp),
         ) { Snackbar(it) }
     }
 
@@ -184,22 +233,51 @@ fun RemoteScreen(cameras: CameraRepository, onBack: () -> Unit) {
     }
 }
 
-/** Big round shutter that squishes into a cookie shape while pressed or shooting. */
+/** "● LIVE", pulsing while the stream runs. */
+@Composable
+private fun LivePill(live: Boolean) {
+    val pulse = rememberInfiniteTransition(label = "live")
+    val a by pulse.animateFloat(1f, 0.3f, infiniteRepeatable(tween(800), RepeatMode.Reverse), label = "dot")
+    Surface(shape = CircleShape, color = MaterialTheme.colorScheme.errorContainer) {
+        Row(Modifier.padding(horizontal = 12.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+            Box(
+                Modifier.size(8.dp).graphicsLayer { alpha = if (live) a else 0.4f }.clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.error),
+            )
+            Spacer(Modifier.size(6.dp))
+            Text("LIVE", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onErrorContainer)
+        }
+    }
+}
+
+/**
+ * The shutter: a large cookie that squashes into a circle while pressed (haptic
+ * tick), and spins back a little after each shot.
+ */
 @Composable
 private fun Shutter(enabled: Boolean, busy: Boolean, onClick: () -> Unit) {
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
-    val scale by animateFloatAsState(if (pressed || busy) 0.88f else 1f, label = "shutter")
+    val haptics = LocalHapticFeedback.current
+    LaunchedEffect(pressed) { if (pressed) haptics.performHapticFeedback(HapticFeedbackType.SegmentTick) }
+    val scale by animateFloatAsState(if (pressed || busy) 0.85f else 1f, spring(dampingRatio = 0.45f, stiffness = 500f), label = "shutter")
+    var shots by remember { mutableStateOf(0) }
+    LaunchedEffect(busy) { if (!busy) shots++ }
+    val turn by animateFloatAsState(shots * 40f, spring(dampingRatio = 0.6f, stiffness = 120f), label = "turn")
     Surface(
         onClick = onClick,
         enabled = enabled,
-        shape = if (pressed || busy) MaterialShapes.Cookie9Sided.toShape() else CircleShape,
-        color = Color.White,
+        shape = if (pressed || busy) CircleShape else MaterialShapes.Cookie9Sided.toShape(),
+        color = MaterialTheme.colorScheme.primary,
         interactionSource = interaction,
-        modifier = Modifier.size(84.dp).graphicsLayer { scaleX = scale; scaleY = scale }.testTag("shutter"),
+        modifier = Modifier.size(92.dp).graphicsLayer { scaleX = scale; scaleY = scale; rotationZ = turn }.testTag("shutter"),
     ) {
         Box(contentAlignment = Alignment.Center) {
-            if (busy) LoadingIndicator(color = Color.Black)
+            if (busy) {
+                LoadingIndicator(color = MaterialTheme.colorScheme.onPrimary)
+            } else {
+                Box(Modifier.size(58.dp).clip(CircleShape).background(MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.18f)))
+            }
         }
     }
 }

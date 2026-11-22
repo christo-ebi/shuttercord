@@ -32,3 +32,15 @@ over Wi-Fi), so 4 MiB chunks cost nothing on either link.
 **GNOME:** `gvfsd-gphoto2` auto-mounts the camera when it is plugged in
 (`gio mount -l` shows `gphoto2://04cb_USB_PTP_<serial>/`) and holds the interface, so
 opening it fails with "busy" until it is unmounted (`gio mount -u <uri>`).
+
+## Android (0.5.0)
+
+The app opens the camera through `UsbManager`: the system grants permission (or the
+user opens the app from the "USB device attached" prompt, filtered on vendor 0x04CB
+class 6), `UsbDeviceConnection.getFileDescriptor()` is duplicated and handed to Rust,
+and `UsbTransport::from_fd` claims the still-image interface with `nusb`
+(`Device::from_fd`, no kernel driver to detach on Android). A device with only a video
+interface is reported as USB WEBCAM mode. Files are listed once with
+GetObjectHandles + GetObjectInfo, sorted newest first by capture date, and numbered
+1..N like the Wi-Fi gallery. Previews over USB are the original JPEGs (decoded scaled
+down), since the Wi-Fi resized download is not available. Untested on hardware.

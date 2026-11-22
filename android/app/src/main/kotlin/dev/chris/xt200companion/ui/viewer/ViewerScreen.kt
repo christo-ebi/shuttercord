@@ -1,40 +1,80 @@
 package dev.chris.xt200companion.ui.viewer
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.Fullscreen
+import androidx.compose.material.icons.rounded.FullscreenExit
+import androidx.compose.material.icons.rounded.LocationOn
+import androidx.compose.material3.AssistChip
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.LoadingIndicator
-import androidx.compose.material3.Scaffold
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
-import androidx.compose.ui.draw.clipToBounds
-import androidx.compose.ui.platform.testTag
 import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import dev.chris.xt200companion.core.PhotoInfo
 import dev.chris.xt200companion.data.CameraRepository
 import dev.chris.xt200companion.data.ConnectionState
-import dev.chris.xt200companion.core.PhotoInfo
+import dev.chris.xt200companion.data.PhotoDetails
+import dev.chris.xt200companion.ui.components.PhotoBackdrop
+import dev.chris.xt200companion.ui.components.sharedPhoto
+import java.time.LocalDateTime
+import java.time.format.DateTimeFormatter
+import java.util.Locale
 
+/**
+ * One photo at a time on a blurred, colour-matched backdrop. Swipe between photos,
+ * pinch or double-tap to zoom, tap the full-screen button (or zoom) to hide the
+ * details.
+ */
 @Composable
 fun ViewerScreen(
     cameras: CameraRepository,
@@ -49,61 +89,174 @@ fun ViewerScreen(
     val info by produceState<PhotoInfo?>(null, handle) { value = cameras.photo(handle) }
     // While a photo is zoomed, one-finger drags pan it instead of turning the page.
     var zoomed by remember { mutableStateOf(false) }
-    Scaffold(
-        containerColor = Color.Black,
-        topBar = {
-            TopAppBar(
-                title = { Text(info?.name ?: "") },
-                navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back")
-                    }
-                },
-                actions = {
-                    IconButton(onClick = { onDownload(listOf(handle)) }) {
-                        Icon(Icons.Rounded.Download, contentDescription = "Download to phone")
-                    }
-                },
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = Color.Black.copy(alpha = 0.4f),
-                    titleContentColor = Color.White,
-                    navigationIconContentColor = Color.White,
-                    actionIconContentColor = Color.White,
-                ),
-            )
-        },
-    ) { _ ->
-        HorizontalPager(
-            pager,
-            beyondViewportPageCount = 1,
-            userScrollEnabled = !zoomed,
-            modifier = Modifier.fillMaxSize(),
-        ) { page ->
-            val current = page == pager.currentPage
-            Page(cameras, page + 1, current, onZoomed = { if (current) zoomed = it })
+    var fullScreen by rememberSaveable { mutableStateOf(false) }
+    val immersive = fullScreen || zoomed
+    val backdrop by produceState(cameras.cachedThumbnail(handle), handle) {
+        value = cameras.cachedThumbnail(handle) ?: cameras.thumbnail(handle)
+    }
+
+    Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
+        Crossfade(backdrop, label = "backdrop") { PhotoBackdrop(it, Modifier.fillMaxSize(), blur = 48.dp, alpha = 0.75f) }
+        Column(Modifier.fillMaxSize()) {
+            Row(
+                Modifier.statusBarsPadding().padding(horizontal = 12.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                FilledTonalIconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Back") }
+                Spacer(Modifier.weight(1f))
+                FilledTonalIconButton(onClick = { fullScreen = !fullScreen }) {
+                    Icon(if (fullScreen) Icons.Rounded.FullscreenExit else Icons.Rounded.Fullscreen, "Full screen")
+                }
+            }
+            val pad by animateDpAsState(if (immersive) 0.dp else 14.dp, label = "pad")
+            val corner by animateDpAsState(if (immersive) 0.dp else 28.dp, label = "corner")
+            HorizontalPager(
+                pager,
+                beyondViewportPageCount = 1,
+                userScrollEnabled = !zoomed,
+                pageSpacing = 12.dp,
+                modifier = Modifier.weight(1f).fillMaxWidth().padding(horizontal = pad),
+            ) { page ->
+                val current = page == pager.currentPage
+                Page(cameras, page + 1, current, shared = page + 1 == start, corner = corner, onZoomed = { if (current) zoomed = it })
+            }
+            Dots(pager.currentPage, count)
+            AnimatedVisibility(!immersive, enter = expandVertically() + fadeIn(), exit = shrinkVertically() + fadeOut()) {
+                Details(cameras, handle, info, onDownload)
+            }
+            Spacer(Modifier.navigationBarsPadding().height(8.dp))
         }
     }
 }
 
 @Composable
-private fun Page(cameras: CameraRepository, handle: Int, current: Boolean, onZoomed: (Boolean) -> Unit) {
+private fun Page(
+    cameras: CameraRepository,
+    handle: Int,
+    current: Boolean,
+    shared: Boolean,
+    corner: androidx.compose.ui.unit.Dp,
+    onZoomed: (Boolean) -> Unit,
+) {
     val zoom = rememberZoomState()
     ResetWhenInactive(zoom, current)
     LaunchedEffect(zoom.zoomed, current) { if (current) onZoomed(zoom.zoomed) }
     // The cached thumbnail shows at once; the phone-sized copy replaces it when it arrives.
     val preview by produceState<ImageBitmap?>(null, handle) { value = cameras.preview(handle) }
     val shown = preview ?: cameras.cachedThumbnail(handle)
-    Box(Modifier.fillMaxSize().background(Color.Black).clipToBounds(), contentAlignment = Alignment.Center) {
+    Box(
+        Modifier
+            .fillMaxSize()
+            .then(if (shared) Modifier.sharedPhoto(handle, corner = 28.dp) else Modifier)
+            .clipToBounds(),
+        contentAlignment = Alignment.Center,
+    ) {
         Crossfade(shown, label = "photo", modifier = Modifier.fillMaxSize().zoomable(zoom).testTag("photo-$handle")) { image ->
             if (image != null) {
-                Image(
-                    image,
-                    contentDescription = "Photo $handle",
-                    contentScale = ContentScale.Fit,
-                    modifier = Modifier.fillMaxSize(),
-                )
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Image(
+                        image,
+                        contentDescription = "Photo $handle",
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier
+                            .aspectRatio(image.width.toFloat() / image.height.coerceAtLeast(1))
+                            .clip(RoundedCornerShape(corner)),
+                    )
+                }
             }
         }
         if (preview == null) LoadingIndicator()
     }
 }
+
+/** Where you are in the card: the current dot stretches into a pill. */
+@Composable
+private fun Dots(current: Int, count: Int) {
+    if (count < 2) return
+    val window = 7
+    val first = (current - window / 2).coerceIn(0, (count - window).coerceAtLeast(0))
+    Row(
+        Modifier.fillMaxWidth().padding(vertical = 12.dp),
+        horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally),
+    ) {
+        for (i in first until minOf(count, first + window)) {
+            val on = i == current
+            val w by animateDpAsState(if (on) 20.dp else 6.dp, label = "dot")
+            val a by animateFloatAsState(if (on) 1f else 0.45f, label = "dot-alpha")
+            Box(
+                Modifier.size(w, 6.dp).clip(CircleShape).background(
+                    if (on) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = a),
+                ),
+            )
+        }
+    }
+}
+
+@Composable
+private fun Details(cameras: CameraRepository, handle: Int, info: PhotoInfo?, onDownload: (List<Int>) -> Unit) {
+    // EXIF arrives with the preview; look again shortly after the page settles.
+    val details by produceState<PhotoDetails?>(cameras.details(handle), handle) {
+        repeat(20) {
+            cameras.details(handle)?.let { value = it; return@produceState }
+            kotlinx.coroutines.delay(250)
+        }
+    }
+    Column(Modifier.padding(horizontal = 20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Column {
+            Text(info?.name ?: " ", style = MaterialTheme.typography.headlineSmallEmphasized, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(
+                info?.let(::summary) ?: " ",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        Button(
+            onClick = { onDownload(listOf(handle)) },
+            modifier = Modifier.fillMaxWidth().height(ButtonDefaults.MediumContainerHeight),
+        ) {
+            Icon(Icons.Rounded.Download, contentDescription = "Download to phone")
+            Spacer(Modifier.width(8.dp))
+            Text("Save to phone", style = MaterialTheme.typography.titleMedium)
+        }
+        val d = details
+        if (d != null) {
+            Surface(shape = RoundedCornerShape(24.dp), color = MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.92f)) {
+                Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("SHOT WITH", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceAround) {
+                        Stat(d.aperture, "Aperture")
+                        Stat(d.shutter, "Shutter")
+                        Stat(d.iso, "ISO")
+                        Stat(d.focal, "Focal")
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        d.lens?.let { AssistChip(onClick = {}, label = { Text(it, maxLines = 1) }) }
+                        if (d.latitude != null && d.longitude != null) {
+                            AssistChip(
+                                onClick = {},
+                                label = { Text(String.format(Locale.ROOT, "%.4f, %.4f", d.latitude, d.longitude)) },
+                                leadingIcon = { Icon(Icons.Rounded.LocationOn, null, Modifier.size(18.dp)) },
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun Stat(value: String?, label: String) {
+    if (value == null) return
+    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+        Text(value, style = MaterialTheme.typography.titleMedium)
+        Text(label, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}
+
+/** "Sat 17 Oct 2026 · 09:00 · 6000 × 4000 · 11.2 MB". */
+private fun summary(i: PhotoInfo): String = buildList {
+    i.captured?.let { runCatching { LocalDateTime.parse(it).format(DateTimeFormatter.ofPattern("EEE d MMM yyyy · HH:mm")) }.getOrNull() }?.let(::add)
+    if (i.width > 0u && i.height > 0u) add("${i.width} × ${i.height}")
+    add(if (i.size >= 1_000_000u) String.format(Locale.ROOT, "%.1f MB", i.size.toDouble() / 1_000_000) else "${(i.size.toLong() + 999) / 1000} kB")
+}.joinToString(" · ")

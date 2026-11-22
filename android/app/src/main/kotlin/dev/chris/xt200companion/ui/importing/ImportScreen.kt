@@ -53,10 +53,33 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.net.toUri
+import dev.chris.xt200companion.data.CameraRepository
 import dev.chris.xt200companion.data.ImportState
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.runtime.remember
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.ContentScale
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 
 @Composable
-fun ImportScreen(state: ImportState, onStop: () -> Unit, onDone: () -> Unit, onBack: () -> Unit) {
+fun ImportScreen(
+    state: ImportState,
+    cameras: CameraRepository,
+    onStop: () -> Unit,
+    onDone: () -> Unit,
+    onBack: () -> Unit,
+) {
+    val destination = remember { cameras.destination() }
+    val hero by cameras.hero.collectAsStateWithLifecycle()
     // Keep the screen (and with it the Wi-Fi link) awake while copying.
     val view = LocalView.current
     val running = state is ImportState.Running
@@ -69,7 +92,7 @@ fun ImportScreen(state: ImportState, onStop: () -> Unit, onDone: () -> Unit, onB
         topBar = {
             MediumFlexibleTopAppBar(
                 title = { Text("Import") },
-                subtitle = { Text("To Pictures/X-T200 on this phone") },
+                subtitle = { Text("To $destination") },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
                         Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back")
@@ -92,8 +115,8 @@ fun ImportScreen(state: ImportState, onStop: () -> Unit, onDone: () -> Unit, onB
             ) {
                 when (s) {
                     ImportState.Idle -> {}
-                    is ImportState.Running -> Running(s, onStop)
-                    is ImportState.Done -> Finished(s, onDone)
+                    is ImportState.Running -> Running(s, hero, onStop)
+                    is ImportState.Done -> Finished(s, destination, onDone)
                     is ImportState.Failed -> Outcome(
                         MaterialShapes.Clover4Leaf.toShape(),
                         Icons.Rounded.ErrorOutline,
@@ -111,15 +134,32 @@ fun ImportScreen(state: ImportState, onStop: () -> Unit, onDone: () -> Unit, onB
 }
 
 @Composable
-private fun Running(s: ImportState.Running, onStop: () -> Unit) {
+private fun Running(s: ImportState.Running, hero: ImageBitmap?, onStop: () -> Unit) {
     val progress by animateFloatAsState(s.progress, label = "progress")
-    Spacer(Modifier.height(16.dp))
-    Box(contentAlignment = Alignment.Center, modifier = Modifier.size(220.dp)) {
-        CircularWavyProgressIndicator(progress = { progress }, modifier = Modifier.size(220.dp).testTag("import-progress"))
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Text("${s.done.coerceAtMost(s.count)}", style = MaterialTheme.typography.displayMedium)
-            Text("of ${s.count}", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    // The cookie turns slowly while files copy.
+    val spin = rememberInfiniteTransition(label = "spin")
+    val angle by spin.animateFloat(0f, 360f, infiniteRepeatable(tween(20_000, easing = LinearEasing)), label = "angle")
+    Spacer(Modifier.height(8.dp))
+    Box(contentAlignment = Alignment.Center, modifier = Modifier.size(240.dp)) {
+        CircularWavyProgressIndicator(progress = { progress }, modifier = Modifier.size(240.dp).testTag("import-progress"))
+        Box(
+            Modifier
+                .size(176.dp)
+                .graphicsLayer { rotationZ = angle }
+                .clip(MaterialShapes.Cookie9Sided.toShape())
+                .background(MaterialTheme.colorScheme.primaryContainer),
+        ) {
+            if (hero != null) {
+                Image(
+                    hero, null, contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize().graphicsLayer { rotationZ = -angle; scaleX = 1.45f; scaleY = 1.45f },
+                )
+            }
         }
+    }
+    Row(verticalAlignment = Alignment.Bottom) {
+        Text("${s.done.coerceAtMost(s.count)}", style = MaterialTheme.typography.displayMediumEmphasized)
+        Text(" of ${s.count}", style = MaterialTheme.typography.titleLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
     Text(
         when {
@@ -156,7 +196,7 @@ private fun Count(value: String, label: String) {
 }
 
 @Composable
-private fun Finished(s: ImportState.Done, onDone: () -> Unit) {
+private fun Finished(s: ImportState.Done, destination: String, onDone: () -> Unit) {
     val context = LocalContext.current
     val title = when {
         s.stopped -> "Import stopped"
@@ -164,7 +204,7 @@ private fun Finished(s: ImportState.Done, onDone: () -> Unit) {
         else -> "${photos(s.copied)} imported"
     }
     val body = buildList {
-        if (s.copied > 0) add("${Formatter.formatShortFileSize(context, s.bytes)} saved to Pictures/X-T200.")
+        if (s.copied > 0) add("${Formatter.formatShortFileSize(context, s.bytes)} saved to $destination.")
         if (s.skipped > 0) add("${photos(s.skipped)} were already on this phone.")
         if (s.failures.isNotEmpty()) {
             add("${s.failures.size} could not be copied:")

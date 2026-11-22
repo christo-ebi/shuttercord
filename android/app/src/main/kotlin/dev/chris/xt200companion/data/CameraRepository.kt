@@ -24,7 +24,19 @@ import dev.chris.xt200companion.core.ShareListener
 import dev.chris.xt200companion.core.PhotoInfo
 import dev.chris.xt200companion.core.SavedCamera
 import dev.chris.xt200companion.link.AndroidBleCentral
+import dev.chris.xt200companion.link.AndroidUsb
 import dev.chris.xt200companion.link.AndroidWifiJoiner
+import dev.chris.xt200companion.link.UsbCamera
+import dev.chris.xt200companion.link.UsbLink
+import dev.chris.xt200companion.core.ImportSinkFfi
+import dev.chris.xt200companion.core.openSimulatedUsbCamera
+import dev.chris.xt200companion.core.openUsbCamera
+import android.graphics.Bitmap
+import android.net.Uri
+import com.materialkolor.quantize.QuantizerCelebi
+import com.materialkolor.score.Score
+import java.time.LocalDateTime
+import java.time.format.DateTimeFormatter
 import dev.chris.xt200companion.link.PhoneLocation
 import dev.chris.xt200companion.link.hasLocationPermission
 import dev.chris.xt200companion.link.toGeo
@@ -79,7 +91,8 @@ sealed interface ConnectionState {
 
     /** [awaitingOk]: the camera may be asking the user to allow the connection. */
     data class Connecting(val step: String, val awaitingOk: Boolean = false) : ConnectionState
-    data class Connected(val info: CameraInfo, val photoCount: Int) : ConnectionState
+    /** [usb]: over the cable (USB CARD READER) rather than the camera's Wi-Fi. */
+    data class Connected(val info: CameraInfo, val photoCount: Int, val usb: Boolean = false) : ConnectionState
     data class Failed(val message: String) : ConnectionState
 }
 
@@ -113,6 +126,7 @@ sealed interface PairingState {
  */
 class CameraRepository(
     private val context: Context,
+    val settings: AppSettings,
     private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate),
 ) {
     private val prefs = context.getSharedPreferences("app", Context.MODE_PRIVATE)
@@ -323,9 +337,11 @@ class CameraRepository(
         }
     }
 
-    private suspend fun attach(cam: Camera) {
+    private suspend fun attach(cam: Camera, usb: Boolean = false) {
         replace(cam)
-        _state.value = ConnectionState.Connected(cam.info(), cam.photoCount().toInt())
+        _state.value = ConnectionState.Connected(cam.info(), cam.photoCount().toInt(), usb)
+        catalogJob = scope.launch { loadCatalog(cam) }
+        scope.launch { refreshHero(cam) }
     }
 
     private suspend fun replace(next: Camera?) {
@@ -334,8 +350,166 @@ class CameraRepository(
             old.destroy()
         }
         camera = next
+        catalogJob?.cancel()
+        catalogJob = null
+        _catalog.value = emptyMap()
+        if (next == null) {
+            usbLink?.close()
+            usbLink = null
+        }
         thumbs.evictAll()
         infos.evictAll()
+    }
+
+    // USB (USB CARD READER)
+
+    /** The camera on the phone's USB port, if any, and its USB MODE. */
+    val usb by lazy { AndroidUsb(context) }
+    private var usbLink: UsbLink? = null
+
+    /** Connect over the USB cable (the camera in USB CARD READER mode; the simulator pretends). */
+    fun connectUsb() {
+        val simulated = _simulated.value
+        val device = (usb.camera.value as? UsbCamera.CardReader)?.device
+        if (!simulated && device == null) {
+            say(
+                if (usb.camera.value is UsbCamera.Webcam) {
+                    "The camera is in USB WEBCAM mode. Set USB MODE to USB CARD READER on the camera."
+                } else {
+                    "Connect the camera with a USB-C cable and set its USB MODE to USB CARD READER."
+                },
+            )
+            return
+        }
+        val current = _state.value
+        if (current is ConnectionState.Connecting || current is ConnectionState.Connected && current.usb) return
+        stopRemote()
+        importCancel?.cancel()
+        connectJob?.cancel()
+        _state.value = ConnectionState.Connecting("Opening the camera on USB…")
+        connectJob = scope.launch {
+            try {
+                replace(null)
+                val cam = if (simulated) {
+                    openSimulatedUsbCamera(SIM_USB_PHOTOS)
+                } else {
+                    val link = usb.open(device!!)
+                    usbLink = link
+                    try {
+                        openUsbCamera(link.fd, link.label)
+                    } catch (e: CameraException) {
+                        link.close()
+                        usbLink = null
+                        throw e
+                    }
+                }
+                attach(cam, usb = true)
+            } catch (e: CameraException) {
+                _state.value = ConnectionState.Failed(e.sentence)
+            }
+        }
+    }
+
+    // What's on the card
+
+    private val _catalog = MutableStateFlow<Map<Int, PhotoInfo>>(emptyMap())
+
+    /** Details of the files on the card (handle → info), filled in the background after connecting. */
+    val catalog: StateFlow<Map<Int, PhotoInfo>> = _catalog.asStateFlow()
+    private var catalogJob: Job? = null
+
+    private suspend fun loadCatalog(cam: Camera) {
+        val count = cam.photoCount().toInt()
+        val found = HashMap<Int, PhotoInfo>()
+        for (h in 1..count) {
+            val info = infos.get(h) ?: guarded { cam.photo(h.toUInt()) } ?: continue
+            infos.put(h, info)
+            found[h] = info
+            if (h % 8 == 0 || h == count) _catalog.value = HashMap(found)
+        }
+    }
+
+    // The latest photo: Home's backdrop and the app's colours
+
+    private val heroFile get() = File(context.filesDir, "hero.jpg")
+    private val _hero = MutableStateFlow<ImageBitmap?>(null)
+
+    /** The newest photo seen on the camera (kept between runs). */
+    val hero: StateFlow<ImageBitmap?> = _hero.asStateFlow()
+    private val _heroCaption = MutableStateFlow(prefs.getString(KEY_HERO_CAPTION, null))
+
+    /** When the [hero] photo was taken, e.g. "Sat 21 Nov · 18:42". */
+    val heroCaption: StateFlow<String?> = _heroCaption.asStateFlow()
+
+    init {
+        loadHero()
+        // Unplugged (or switched to webcam mode) while connected over USB.
+        scope.launch {
+            usb.camera.collect { cam ->
+                val s = _state.value
+                if (cam !is UsbCamera.CardReader && s is ConnectionState.Connected && s.usb && !_simulated.value) {
+                    importCancel?.cancel()
+                    replace(null)
+                    _state.value = ConnectionState.Idle
+                    say("The camera was unplugged.")
+                }
+            }
+        }
+    }
+
+    private fun loadHero() {
+        scope.launch {
+            _hero.value = withContext(Dispatchers.IO) {
+                heroFile.takeIf { it.exists() }?.let { BitmapFactory.decodeFile(it.path) }?.asImageBitmap()
+            }
+        }
+    }
+
+    private suspend fun refreshHero(cam: Camera) {
+        if (cam.photoCount() == 0u) return
+        val info = guarded { cam.photo(1u) } ?: return
+        val bytes = guarded { cam.preview(1u) } ?: return
+        val bitmap = withContext(Dispatchers.Default) { decodeBitmap(bytes, HERO_MAX) } ?: return
+        val seed = withContext(Dispatchers.Default) { themeColor(bitmap) }
+        withContext(Dispatchers.IO) {
+            runCatching { heroFile.outputStream().use { bitmap.compress(Bitmap.CompressFormat.JPEG, 88, it) } }
+        }
+        _hero.value = bitmap.asImageBitmap()
+        val caption = info.captured?.let(::captionOf)
+        _heroCaption.value = caption
+        prefs.edit { putString(KEY_HERO_CAPTION, caption) }
+        if (seed != null) settings.update { it.copy(photoSeed = seed) }
+    }
+
+    /** The photo's most suitable theme colour (Material Color Utilities' quantizer + score). */
+    private fun themeColor(bitmap: Bitmap): Int? {
+        val small = Bitmap.createScaledBitmap(bitmap, 112, (112f * bitmap.height / bitmap.width).toInt().coerceAtLeast(1), true)
+        val pixels = IntArray(small.width * small.height)
+        small.getPixels(pixels, 0, small.width, 0, 0, small.width, small.height)
+        val colors = QuantizerCelebi.quantize(pixels, 128)
+        return Score.score(colors, 1, null, true).firstOrNull()
+    }
+
+    private fun captionOf(iso: String): String? = runCatching {
+        LocalDateTime.parse(iso).format(DateTimeFormatter.ofPattern("EEE d MMM · HH:mm"))
+    }.getOrNull()
+
+    /** Where imports are going, e.g. `Pictures/X-T200, by day`. */
+    fun destination(): String = settings.saving.value.let {
+        it.photos.describe(FolderLayout.Flat) + when (it.layout) {
+            FolderLayout.ByDay -> ", by day"
+            FolderLayout.ByMonth -> ", by month"
+            FolderLayout.Flat -> ""
+        }
+    }
+
+    private fun sinkFor(s: Saving): ImportSinkFfi {
+        fun one(t: SaveTarget): ImportSinkFfi = when (t) {
+            is SaveTarget.Media -> MediaStoreSink(context, t.root, s.layout)
+            is SaveTarget.Folder -> FolderSink(context, Uri.parse(t.uri), s.layout)
+        }
+        val photos = one(s.photos)
+        return s.videos?.let { RoutingSink(photos, one(it)) } ?: photos
     }
 
     // Import
@@ -355,11 +529,15 @@ class CameraRepository(
         val cancel = ImportCancel().also { importCancel = it }
         _import.value = ImportState.Running(done = 0, count = count)
         scope.launch {
-            val sink = MediaStoreSink(context)
-            withContext(Dispatchers.IO) { sink.sweep() }
+            val saving = settings.saving.value
+            val sink = sinkFor(saving)
+            withContext(Dispatchers.IO) {
+                for (root in MediaRoot.entries) MediaStoreSink(context, root).sweep()
+            }
             val tracker = ImportTracker(_import)
             _import.value = try {
-                ImportState.Done(cam.import(handles?.map { it.toUInt() }, true, sink, tracker, cancel))
+                val byDate = saving.layout != FolderLayout.Flat
+                ImportState.Done(cam.import(handles?.map { it.toUInt() }, byDate, sink, tracker, cancel))
             } catch (e: CameraException) {
                 val copied = (_import.value as? ImportState.Running)?.copied ?: 0
                 if (e is CameraException.Disconnected) {
@@ -546,7 +724,7 @@ class CameraRepository(
             }
         }
         val busy = combine(_state, remoteActive, _syncingClock, _pairing) { state, remote, clock, pairing ->
-            state is ConnectionState.Connecting || state is ConnectionState.Connected || remote || clock ||
+            state is ConnectionState.Connecting || state is ConnectionState.Connected && !state.usb || remote || clock ||
                 pairing is PairingState.Searching
         }
         scope.launch {
@@ -638,12 +816,18 @@ class CameraRepository(
         return guarded { cam.photo(handle.toUInt()) }?.also { infos.put(handle, it) }
     }
 
-    /** A phone-sized JPEG of the photo, decoded. */
+    /** A phone-sized JPEG of the photo, decoded. Its EXIF goes to [details]. */
     suspend fun preview(handle: Int): ImageBitmap? {
         val cam = camera ?: return null
         val bytes = guarded { cam.preview(handle.toUInt()) } ?: return null
+        withContext(Dispatchers.Default) { PhotoDetails.read(bytes) }?.let { details.put(handle, it) }
         return decode(bytes)
     }
+
+    private val details = LruCache<Int, PhotoDetails>(200)
+
+    /** Exposure details from the photo's EXIF, once its [preview] has loaded (if the camera kept them). */
+    fun details(handle: Int): PhotoDetails? = details.get(handle)
 
     /** Camera refusals come back as null; a lost link moves the app to Failed. */
     private suspend fun <T> guarded(call: suspend () -> T): T? = try {
@@ -657,7 +841,16 @@ class CameraRepository(
     }
 
     private suspend fun decode(bytes: ByteArray): ImageBitmap? = withContext(Dispatchers.Default) {
-        BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
+        decodeBitmap(bytes, PREVIEW_MAX)?.asImageBitmap()
+    }
+
+    /** Decode a JPEG no larger than [max] px on its long side (USB previews are full-size originals). */
+    private fun decodeBitmap(bytes: ByteArray, max: Int): Bitmap? {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+        var sample = 1
+        while (maxOf(bounds.outWidth, bounds.outHeight) / (sample * 2) >= max) sample *= 2
+        return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = sample })
     }
 
     private companion object {
@@ -665,6 +858,10 @@ class CameraRepository(
         const val KEY_CLOCK_ON_CONNECT = "clock_on_connect"
         const val KEY_CLOCK_SET_AT = "clock_set_at"
         const val KEY_SHARE_LOCATION = "share_location"
+        const val KEY_HERO_CAPTION = "hero_caption"
+        const val HERO_MAX = 1440
+        const val PREVIEW_MAX = 2560
+        val SIM_USB_PHOTOS = 40u
         const val SHARE_RETRY_MIN_MS = 5_000L
         const val SHARE_RETRY_MAX_MS = 60_000L
         const val BLUETOOTH_HANDOVER_MS = 800L
