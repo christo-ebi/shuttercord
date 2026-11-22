@@ -50,6 +50,7 @@ import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Science
 import androidx.compose.material.icons.rounded.Wallpaper
+import androidx.compose.material.icons.rounded.Wifi
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonGroupDefaults
@@ -96,6 +97,7 @@ import dev.chris.xt200companion.data.SaveTarget
 import dev.chris.xt200companion.data.ThemeMode
 import dev.chris.xt200companion.data.describe
 import dev.chris.xt200companion.data.modelName
+import dev.chris.xt200companion.link.staysOnHomeWifi
 import dev.chris.xt200companion.ui.NavBarClearance
 import dev.chris.xt200companion.ui.RefreshRate
 import dev.chris.xt200companion.ui.components.GroupCard
@@ -231,6 +233,13 @@ fun SettingsScreen(
                 saved?.let { "Firmware ${it.firmware} · ${it.wifiSsid}" } ?: "Pair from Home",
             )
             GroupDivider()
+            val homeWifi = remember { staysOnHomeWifi(context) }
+            SettingRow(
+                Icons.Rounded.Wifi, MaterialShapes.Burst, "Home Wi-Fi while connected",
+                homeWifiNote(homeWifi),
+                modifier = Modifier.testTag("home-wifi"),
+            )
+            GroupDivider()
             SwitchSettingRow(
                 Icons.Rounded.Schedule, MaterialShapes.Clover4Leaf, "Set the clock on connect",
                 "Uses this phone's time", clock.onConnect, actions.onClockOnConnect, "settings-clock",
@@ -341,12 +350,19 @@ private fun shareDiagnostics(context: Context, cameras: CameraRepository, saved:
         "Camera: " + (saved?.let { "${it.model}, firmware ${it.firmware}" } ?: "none paired") + if (simulated) " (simulator)" else "",
         "Connection: ${cameras.state.value::class.simpleName}",
         "USB: ${cameras.usb.camera.value::class.simpleName}",
+        "Dual Wi-Fi (home + camera): ${staysOnHomeWifi(context) ?: "unknown"}",
         "Location sharing: ${cameras.locationShare.value::class.simpleName}",
         "Theme: ${a.mode}, colours ${a.source}",
         "Saving: photos ${s.photos.describe(s.layout)}, videos ${s.videos?.describe(s.layout, video = true) ?: "with photos"}",
     )
     runCatching { Diagnostics.share(context, Diagnostics.report(context, summary)) }
         .onFailure { cameras.say("Couldn't create the diagnostics file: ${it.message}") }
+}
+
+private fun homeWifiNote(stays: Boolean?) = when (stays) {
+    true -> "Stays connected · this phone can be on two Wi-Fi networks at once"
+    false -> "Drops while the camera is connected · the phone uses mobile data meanwhile, then rejoins"
+    null -> "This phone doesn't say whether it can stay connected"
 }
 
 private fun ThemeMode.label() = when (this) {

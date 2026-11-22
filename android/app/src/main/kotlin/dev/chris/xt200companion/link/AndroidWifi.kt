@@ -5,6 +5,7 @@ import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
+import android.net.wifi.WifiManager
 import android.net.wifi.WifiNetworkSpecifier
 import android.os.ParcelFileDescriptor
 import dev.chris.xt200companion.data.Diagnostics
@@ -19,11 +20,22 @@ import kotlin.coroutines.resumeWithException
 import kotlinx.coroutines.suspendCancellableCoroutine
 
 /**
+ * Whether this phone's Wi-Fi can stay on its normal network (home Wi-Fi) while
+ * also joined to the camera. Needs hardware that can be on two networks at once;
+ * without it Android drops home Wi-Fi for as long as the camera is joined, and
+ * the rest of the phone uses mobile data. Null if the phone won't say.
+ */
+fun staysOnHomeWifi(context: Context): Boolean? =
+    runCatching {
+        context.getSystemService(WifiManager::class.java)?.isStaConcurrencyForLocalOnlyConnectionsSupported
+    }.getOrNull()
+
+/**
  * Joins the camera's access point as a local-only network. The phone keeps its
  * normal connection (mobile data or home Wi-Fi) for everything else; only the
  * core's sockets to the camera are bound to this network.
  */
-class AndroidWifiJoiner(context: Context) : WifiJoinerFfi {
+class AndroidWifiJoiner(private val context: Context) : WifiJoinerFfi {
     private val cm = context.getSystemService(ConnectivityManager::class.java)
 
     override suspend fun join(ssid: String): CameraNetwork = suspendCancellableCoroutine { cont ->
@@ -62,7 +74,14 @@ class AndroidWifiJoiner(context: Context) : WifiJoinerFfi {
             }
         }
         joined = Joined(cm, ssid, callback)
-        Diagnostics.info("wifi", "requesting the camera's network")
+        Diagnostics.info(
+            "wifi",
+            "requesting the camera's network · home Wi-Fi " + when (staysOnHomeWifi(context)) {
+                true -> "stays connected"
+                false -> "drops while joined (no dual Wi-Fi)"
+                null -> "unknown"
+            },
+        )
         try {
             cm.requestNetwork(request, callback, JOIN_TIMEOUT_MS)
         } catch (e: SecurityException) {
