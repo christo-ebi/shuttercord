@@ -51,11 +51,19 @@ sealed interface SaveTarget {
 /** Subfolders inside the destination. */
 enum class FolderLayout { ByDay, ByMonth, Flat }
 
+/**
+ * How big imported JPEGs are. [PhoneSized]: the camera's own resized copy (about
+ * 2 MP), over Wi-Fi only, saved as `DSCF0001_S.JPG`; RAW files, videos and
+ * anything over USB are always the originals.
+ */
+enum class PhotoSize(val label: String) { Original("Original"), PhoneSized("Phone-sized") }
+
 data class Saving(
     val photos: SaveTarget = SaveTarget.Media(MediaRoot.Pictures),
     /** Null: videos go where photos go. */
     val videos: SaveTarget? = null,
     val layout: FolderLayout = FolderLayout.ByDay,
+    val photoSize: PhotoSize = PhotoSize.Original,
 )
 
 /** App preferences that outlive the process. Thread-safe; read as state flows. */
@@ -81,6 +89,7 @@ class AppSettings(context: Context) {
         photos = decode(prefs.getString(KEY_PHOTOS, null)) ?: SaveTarget.Media(MediaRoot.Pictures),
         videos = decode(prefs.getString(KEY_VIDEOS, null)),
         layout = enumOr(prefs.getString(KEY_LAYOUT, null), FolderLayout.ByDay),
+        photoSize = enumOr(prefs.getString(KEY_PHOTO_SIZE, null), PhotoSize.Original),
     )
 
     fun update(change: (Appearance) -> Appearance) {
@@ -103,6 +112,7 @@ class AppSettings(context: Context) {
             putString(KEY_PHOTOS, encode(s.photos))
             if (s.videos != null) putString(KEY_VIDEOS, encode(s.videos)) else remove(KEY_VIDEOS)
             putString(KEY_LAYOUT, s.layout.name)
+            putString(KEY_PHOTO_SIZE, s.photoSize.name)
         }
     }
 
@@ -116,6 +126,7 @@ class AppSettings(context: Context) {
         const val KEY_PHOTOS = "save_photos"
         const val KEY_VIDEOS = "save_videos"
         const val KEY_LAYOUT = "save_layout"
+        const val KEY_PHOTO_SIZE = "save_photo_size"
 
         inline fun <reified E : Enum<E>> enumOr(name: String?, default: E): E =
             enumValues<E>().firstOrNull { it.name == name } ?: default

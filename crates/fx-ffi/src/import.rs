@@ -22,6 +22,8 @@ use crate::{CameraError, PlatformError, camera::SharedSession, camera::photo_inf
 #[uniffi::export(with_foreign)]
 pub trait ImportSinkFfi: Send + Sync {
     /// Is `relative_path` (`2026-10-17/DSCF0001.JPG`) already there with `size` bytes?
+    /// Without `exact_size` any size counts: a phone-sized copy (`DSCF0001_S.JPG`),
+    /// whose size is only known once fetched; `size` is then the original's.
     /// `captured` is the file's capture time as in `PhotoInfo` (null when the camera
     /// doesn't say), so an import history can tell apart two photos with one name
     /// and size from different cards.
@@ -29,9 +31,11 @@ pub trait ImportSinkFfi: Send + Sync {
         &self,
         relative_path: String,
         size: u64,
+        exact_size: bool,
         captured: Option<String>,
     ) -> Result<bool, PlatformError>;
-    /// Create a pending, invisible entry for `relative_path` and return a writable
+    /// Create a pending, invisible entry for `relative_path`, a copy of a camera file
+    /// of `size` bytes (a phone-sized copy is smaller), and return a writable
     /// file descriptor for it. Ownership of the fd passes to Rust
     /// (`ParcelFileDescriptor.detachFd()`); Rust closes it before `commit`/`abort`.
     /// `captured` as for `exists`.
@@ -174,8 +178,8 @@ fn rel(p: &Path) -> String {
 impl ImportSink for FfiSink {
     type Part = FdPart;
 
-    fn exists(&mut self, path: &Path, size: u64) -> io::Result<bool> {
-        Ok(self.0.exists(rel(path), size, self.1.clone())?)
+    fn exists(&mut self, path: &Path, size: u64, exact_size: bool) -> io::Result<bool> {
+        Ok(self.0.exists(rel(path), size, exact_size, self.1.clone())?)
     }
 
     fn begin(&mut self, path: &Path, size: u64) -> io::Result<FdPart> {
@@ -248,11 +252,13 @@ fn event(p: ImportProgress, index: u32, count: u32) -> ImportEvent {
 }
 
 /// Import `handles` one file at a time, taking the session lock per file so
-/// thumbnails and previews can interleave.
+/// thumbnails and previews can interleave. `phone_sized`: JPEGs as the camera's
+/// resized copies (Wi-Fi only).
 pub(crate) async fn run(
     shared: &SharedSession,
     handles: Vec<u32>,
     by_date: bool,
+    phone_sized: bool,
     sink: Arc<dyn ImportSinkFfi>,
     listener: Arc<dyn ImportListener>,
     cancel: &ImportCancel,
@@ -300,6 +306,7 @@ pub(crate) async fn run(
             std::slice::from_ref(&entry),
             &mut sink,
             by_date,
+            phone_sized,
             Some(&cancel.flag),
             &mut |p| listener.on_event(event(p, index, count)),
         )
@@ -382,9 +389,16 @@ pub(crate) mod tests {
     }
 
     impl ImportSinkFfi for FileStore {
-        fn exists(&self, r: String, size: u64, at: Option<String>) -> Result<bool, PlatformError> {
+        fn exists(
+            &self,
+            r: String,
+            size: u64,
+            exact: bool,
+            at: Option<String>,
+        ) -> Result<bool, PlatformError> {
             self.captured.lock().unwrap().insert(r.clone(), at);
-            Ok(self.published.lock().unwrap().get(&r) == Some(&size))
+            let published = self.published.lock().unwrap();
+            Ok(published.get(&r).is_some_and(|&n| !exact || n == size))
         }
         fn begin(&self, r: String, _size: u64, at: Option<String>) -> Result<i32, PlatformError> {
             assert_eq!(self.captured.lock().unwrap().get(&r), Some(&at));
@@ -423,6 +437,7 @@ pub(crate) mod tests {
             .import(
                 None,
                 true,
+                false,
                 store.clone(),
                 events.clone(),
                 ImportCancel::new(),
@@ -458,6 +473,7 @@ pub(crate) mod tests {
             .import(
                 None,
                 true,
+                false,
                 store.clone(),
                 events.clone(),
                 ImportCancel::new(),
@@ -478,6 +494,7 @@ pub(crate) mod tests {
             .import(
                 None,
                 false,
+                false,
                 s.clone(),
                 Arc::new(Events::default()),
                 ImportCancel::new(),
@@ -493,6 +510,7 @@ pub(crate) mod tests {
         let r = cam
             .import(
                 None,
+                false,
                 false,
                 FileStore::new("cancel"),
                 Arc::new(Events::default()),
@@ -533,6 +551,7 @@ pub(crate) mod tests {
             .import(
                 None,
                 false,
+                false,
                 store.clone(),
                 Arc::new(Events::default()),
                 ImportCancel::new(),
@@ -559,6 +578,7 @@ pub(crate) mod tests {
             std::time::Duration::from_secs(30),
             cam.import(
                 None,
+                false,
                 false,
                 store.clone(),
                 Arc::new(Events::default()),

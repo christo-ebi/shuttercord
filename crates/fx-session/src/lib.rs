@@ -10,6 +10,7 @@ pub mod remote;
 pub use ble::{BleSessionError, CameraBle, CameraEvents, Served};
 pub use import::{
     CHUNK, FsPart, FsSink, ImportOptions, ImportProgress, ImportReport, ImportSink,
-    destination_for, download_chunked, import, import_into, relative_for,
+    destination_for, download_chunked, import, import_into, is_jpeg, phone_sized_name,
+    relative_for,
 };
 pub use ptp::{CameraEntry, PtpSession, Response, SessionError};

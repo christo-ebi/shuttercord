@@ -427,12 +427,15 @@ impl Camera {
     /// `by_date`); a name already used in this import gets a number
     /// (`DSCF0001-2.JPG`). `handles`: the files to copy, or all of them. Files the sink
     /// already has at the same size are skipped, so "import all" fetches only
-    /// what is new. Stop with `cancel`; cancelling the coroutine stops it too,
-    /// after the current chunk.
+    /// what is new. With `phone_sized`, over Wi-Fi, JPEGs come as the camera's
+    /// resized copy (about 2 MP, ~0.5 MB) named `DSCF0001_S.JPG`; RAF and video files,
+    /// and everything over USB, are always copied whole. Stop with `cancel`;
+    /// cancelling the coroutine stops it too, after the current chunk.
     pub async fn import(
         &self,
         handles: Option<Vec<u32>>,
         by_date: bool,
+        phone_sized: bool,
         sink: Arc<dyn ImportSinkFfi>,
         listener: Arc<dyn ImportListener>,
         cancel: Arc<ImportCancel>,
@@ -446,8 +449,18 @@ impl Camera {
             .collect::<Result<Vec<_>, _>>()?;
         let stop_on_drop = cancel.guard();
         let shared = self.session.clone();
+        let phone_sized = phone_sized && !self.over_usb();
         let r = shielded(async move {
-            import::run(&shared, handles, by_date, sink, listener, &cancel).await
+            import::run(
+                &shared,
+                handles,
+                by_date,
+                phone_sized,
+                sink,
+                listener,
+                &cancel,
+            )
+            .await
         })
         .await;
         stop_on_drop.disarm();

@@ -51,16 +51,17 @@ class MediaStoreSink(
         return Target(kind, dir, name, mime)
     }
 
-    override fun exists(relativePath: String, size: ULong, captured: String?): Boolean = platform {
+    override fun exists(relativePath: String, size: ULong, exactSize: Boolean, captured: String?): Boolean = platform {
         val t = target(relativePath)
-        resolver.query(
-            t.kind.collection,
-            arrayOf(MediaStore.MediaColumns._ID),
-            "${MediaStore.MediaColumns.RELATIVE_PATH} = ? AND ${MediaStore.MediaColumns.DISPLAY_NAME} = ? " +
-                "AND ${MediaStore.MediaColumns.SIZE} = ?",
-            arrayOf(t.dir, t.name, size.toString()),
-            null,
-        )?.use { it.count > 0 } ?: false
+        val byName = "${MediaStore.MediaColumns.RELATIVE_PATH} = ? AND ${MediaStore.MediaColumns.DISPLAY_NAME} = ?"
+        // A phone-sized copy counts at any size: only complete files are ever published.
+        val (selection, args) = if (exactSize) {
+            "$byName AND ${MediaStore.MediaColumns.SIZE} = ?" to arrayOf(t.dir, t.name, size.toString())
+        } else {
+            byName to arrayOf(t.dir, t.name)
+        }
+        resolver.query(t.kind.collection, arrayOf(MediaStore.MediaColumns._ID), selection, args, null)
+            ?.use { it.count > 0 } ?: false
     }
 
     override fun begin(relativePath: String, size: ULong, captured: String?): Int = platform {

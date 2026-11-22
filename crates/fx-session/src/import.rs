@@ -6,6 +6,13 @@
 //! sink publishes a pending entry.
 //! Files are read with GetPartialObject in [`CHUNK`] pieces so an import can be
 //! cancelled between chunks without leaving the session mid-transaction.
+//!
+//! Over Wi-Fi a JPEG can instead be fetched as the camera's phone-sized copy
+//! ([`PtpSession::fuji_download_resized`], about 2 MP) under its own name,
+//! `DSCF0001_S.JPG` ([`phone_sized_name`]), so it never stands in for the original
+//! or the other way round. Its size is only known once fetched, so the sink is asked
+//! whether the name exists at any size; that is sound because a sink only ever
+//! publishes complete files.
 
 use std::{
     fs::{self, File},
@@ -110,6 +117,30 @@ pub fn relative_for(entry: &CameraEntry, by_date: bool) -> PathBuf {
     dir.join(name)
 }
 
+/// `2026-10-17/DSCF0001.JPG` → `2026-10-17/DSCF0001_S.JPG`: where a phone-sized
+/// copy goes.
+pub fn phone_sized_name(rel: &Path) -> PathBuf {
+    let Some(name) = rel.file_name().map(|n| n.to_string_lossy().into_owned()) else {
+        return rel.to_path_buf();
+    };
+    let name = match name.rsplit_once('.') {
+        Some((stem, ext)) if !stem.is_empty() => format!("{stem}_S.{ext}"),
+        _ => format!("{name}_S"),
+    };
+    rel.with_file_name(name)
+}
+
+/// Whether the camera can send a phone-sized copy of this file: JPEGs only.
+pub fn is_jpeg(info: &fx_proto::dataset::ObjectInfo) -> bool {
+    use fx_proto::codes::object_formats as fmt;
+    let ext = info
+        .filename
+        .rsplit_once('.')
+        .map(|(_, e)| e.to_ascii_uppercase());
+    matches!(info.object_format, fmt::EXIF_JPEG | fmt::JFIF)
+        || matches!(ext.as_deref(), Some("JPG" | "JPEG"))
+}
+
 /// Longest file name written, in UTF-8 bytes: phones allow 255, and the folder
 /// sink adds `.part` while a file is in flight.
 pub const MAX_NAME_BYTES: usize = 200;
@@ -139,9 +170,12 @@ fn shorten(name: &str, max: usize) -> String {
 pub trait ImportSink: Send {
     /// An open, not yet visible file.
     type Part: Write + Send;
-    /// Whether `rel` is already there with `size` bytes (then it is skipped).
-    fn exists(&mut self, rel: &Path, size: u64) -> io::Result<bool>;
-    /// Start writing `rel`, expected to be `size` bytes.
+    /// Whether `rel` is already there (then it is skipped): with `size` bytes, or
+    /// at any size unless `exact_size` (a phone-sized copy, whose size is not known
+    /// before it is fetched; `size` is then the original's).
+    fn exists(&mut self, rel: &Path, size: u64, exact_size: bool) -> io::Result<bool>;
+    /// Start writing `rel`, a copy of a camera file of `size` bytes (a phone-sized
+    /// copy is smaller).
     fn begin(&mut self, rel: &Path, size: u64) -> io::Result<Self::Part>;
     /// Make a complete file visible under its final name. Returns where it is: a
     /// filesystem path, or on Android a `content://` URI.
@@ -180,8 +214,8 @@ fn part_path(target: &Path) -> PathBuf {
 impl ImportSink for FsSink {
     type Part = FsPart;
 
-    fn exists(&mut self, rel: &Path, size: u64) -> io::Result<bool> {
-        Ok(fs::metadata(self.root.join(rel)).is_ok_and(|m| m.len() == size))
+    fn exists(&mut self, rel: &Path, size: u64, exact_size: bool) -> io::Result<bool> {
+        Ok(fs::metadata(self.root.join(rel)).is_ok_and(|m| !exact_size || m.len() == size))
     }
 
     fn begin(&mut self, rel: &Path, _size: u64) -> io::Result<FsPart> {
@@ -227,16 +261,28 @@ pub async fn import<T: PtpTransport>(
     let mut sink = FsSink {
         root: opts.dest.clone(),
     };
-    import_into(session, entries, &mut sink, opts.by_date, cancel, progress).await
+    import_into(
+        session,
+        entries,
+        &mut sink,
+        opts.by_date,
+        false,
+        cancel,
+        progress,
+    )
+    .await
 }
 
-/// Copy `entries` into `sink`, by day if `by_date`. Setting `cancel` stops after the
-/// current chunk; the session stays usable.
+/// Copy `entries` into `sink`, by day if `by_date`. With `phone_sized` (Wi-Fi only:
+/// the camera has no resized download over USB) JPEGs are fetched as the camera's
+/// phone-sized copy, named by [`phone_sized_name`]; other files are always copied
+/// whole. Setting `cancel` stops after the current chunk; the session stays usable.
 pub async fn import_into<T: PtpTransport, S: ImportSink>(
     session: &mut PtpSession<T>,
     entries: &[CameraEntry],
     sink: &mut S,
     by_date: bool,
+    phone_sized: bool,
     cancel: Option<&AtomicBool>,
     progress: &mut (dyn FnMut(ImportProgress) + Send),
 ) -> ImportReport {
@@ -251,9 +297,11 @@ pub async fn import_into<T: PtpTransport, S: ImportSink>(
             });
             break;
         }
+        let small = phone_sized && is_jpeg(&entry.info);
         let rel = relative_for(entry, by_date);
+        let rel = if small { phone_sized_name(&rel) } else { rel };
         let size = entry.info.compressed_size as u64;
-        if sink.exists(&rel, size).unwrap_or(false) {
+        if sink.exists(&rel, size, !small).unwrap_or(false) {
             report.skipped += 1;
             progress(ImportProgress::Skipped {
                 index,
@@ -267,7 +315,12 @@ pub async fn import_into<T: PtpTransport, S: ImportSink>(
             path: entry.path.clone(),
             size,
         });
-        match fetch_one(session, entry, sink, &rel, index, cancel, progress).await {
+        let fetched = if small {
+            fetch_small(session, entry, sink, &rel, index, progress).await
+        } else {
+            fetch_one(session, entry, sink, &rel, index, cancel, progress).await
+        };
+        match fetched {
             Ok(None) => {
                 report.cancelled = true;
                 progress(ImportProgress::Cancelled {
@@ -344,6 +397,37 @@ async fn fetch_one<T: PtpTransport, S: ImportSink>(
             Err(e)
         }
         (Ok(_), Some(e)) => {
+            sink.abort(out, rel);
+            Err(e.into())
+        }
+    }
+}
+
+/// A JPEG's phone-sized copy, fetched whole (about 0.5 MB, one transaction) and then
+/// written to `sink`. A copy that arrived is kept even if cancelled meanwhile, as a
+/// file whose last chunk arrived is.
+async fn fetch_small<T: PtpTransport, S: ImportSink>(
+    session: &mut PtpSession<T>,
+    entry: &CameraEntry,
+    sink: &mut S,
+    rel: &Path,
+    index: usize,
+    progress: &mut (dyn FnMut(ImportProgress) + Send),
+) -> Result<Option<(u64, PathBuf)>, SessionError> {
+    let data = session.fuji_download_resized(entry.handle).await?;
+    if data.is_empty() {
+        return Err(SessionError::Protocol("camera sent an empty copy".into()));
+    }
+    let n = data.len() as u64;
+    progress(ImportProgress::Bytes {
+        index,
+        done: n,
+        total: n,
+    });
+    let mut out = sink.begin(rel, entry.info.compressed_size as u64)?;
+    match out.write_all(&data).and_then(|()| out.flush()) {
+        Ok(()) => Ok(Some((n, sink.commit(out, rel)?))),
+        Err(e) => {
             sink.abort(out, rel);
             Err(e.into())
         }
@@ -456,8 +540,11 @@ mod tests {
 
     impl ImportSink for MemSink {
         type Part = MemPart;
-        fn exists(&mut self, rel: &Path, size: u64) -> io::Result<bool> {
-            Ok(self.files.get(rel).is_some_and(|d| d.len() as u64 == size))
+        fn exists(&mut self, rel: &Path, size: u64, exact_size: bool) -> io::Result<bool> {
+            Ok(self
+                .files
+                .get(rel)
+                .is_some_and(|d| !exact_size || d.len() as u64 == size))
         }
         fn begin(&mut self, rel: &Path, _size: u64) -> io::Result<MemPart> {
             let fail = self
@@ -488,7 +575,7 @@ mod tests {
             ..Default::default()
         };
 
-        let r = import_into(&mut s, &files, &mut sink, false, None, &mut |_| {}).await;
+        let r = import_into(&mut s, &files, &mut sink, false, false, None, &mut |_| {}).await;
         // A write error fails that file only; the camera link is fine, so the rest go on.
         assert_eq!(r.copied.len(), 4);
         assert_eq!(r.failed.len(), 1);
@@ -507,7 +594,7 @@ mod tests {
         assert!(r.copied.contains(&PathBuf::from("mem://DSCF0001.JPG")));
 
         sink.fail_writes_to = None;
-        let r = import_into(&mut s, &files, &mut sink, false, None, &mut |_| {}).await;
+        let r = import_into(&mut s, &files, &mut sink, false, false, None, &mut |_| {}).await;
         assert_eq!((r.copied.len(), r.skipped), (1, 4));
     }
 
@@ -622,5 +709,16 @@ mod tests {
         assert!(n.len() <= MAX_NAME_BYTES && n.ends_with("写.JPG"), "{n}");
         let p = relative_for(&named(&"x".repeat(400)), false);
         assert_eq!(p.to_str().unwrap().len(), MAX_NAME_BYTES);
+    }
+
+    #[test]
+    fn phone_sized_copies_get_their_own_name() {
+        let n = |p: &str| phone_sized_name(Path::new(p));
+        assert_eq!(
+            n("2026-10-17/DSCF0001.JPG"),
+            PathBuf::from("2026-10-17/DSCF0001_S.JPG")
+        );
+        assert_eq!(n("DSCF0001-2.JPG"), PathBuf::from("DSCF0001-2_S.JPG"));
+        assert_eq!(n("README"), PathBuf::from("README_S"));
     }
 }

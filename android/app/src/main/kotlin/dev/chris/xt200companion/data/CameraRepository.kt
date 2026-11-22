@@ -537,14 +537,16 @@ class CameraRepository(
         LocalDateTime.parse(iso).format(DateTimeFormatter.ofPattern("EEE d MMM · HH:mm"))
     }.getOrNull()
 
-    /** Where imports are going, e.g. `Pictures/X-T200, by day`. */
+    /** Where imports are going, e.g. `Pictures/X-T200, by day · phone-sized`. */
     fun destination(): String = settings.saving.value.let {
         it.photos.describe(FolderLayout.Flat) + when (it.layout) {
             FolderLayout.ByDay -> ", by day"
             FolderLayout.ByMonth -> ", by month"
             FolderLayout.Flat -> ""
-        }
+        } + if (it.photoSize == PhotoSize.PhoneSized && !connectedOverUsb()) " · phone-sized" else ""
     }
+
+    private fun connectedOverUsb() = (_state.value as? ConnectionState.Connected)?.usb == true
 
     private fun sinkFor(s: Saving): ImportSinkFfi {
         fun one(t: SaveTarget): ImportSinkFfi = when (t) {
@@ -585,7 +587,9 @@ class CameraRepository(
                 ?.apply { setReferenceCounted(false); runCatching { acquire() } }
             _import.value = try {
                 val byDate = saving.layout != FolderLayout.Flat
-                ImportState.Done(cam.import(handles?.map { it.toUInt() }, byDate, sink, tracker, cancel))
+                // The core keeps originals over USB and for RAW and video files.
+                val phoneSized = saving.photoSize == PhotoSize.PhoneSized
+                ImportState.Done(cam.import(handles?.map { it.toUInt() }, byDate, phoneSized, sink, tracker, cancel))
             } catch (e: CameraException) {
                 val copied = (_import.value as? ImportState.Running)?.copied ?: 0
                 if (e is CameraException.Disconnected) {

@@ -94,6 +94,7 @@ import androidx.compose.material.icons.rounded.BugReport
 import dev.chris.xt200companion.data.FolderLayout
 import dev.chris.xt200companion.data.MediaRoot
 import dev.chris.xt200companion.data.PRESET_SEEDS
+import dev.chris.xt200companion.data.PhotoSize
 import dev.chris.xt200companion.data.SaveTarget
 import dev.chris.xt200companion.data.ThemeMode
 import dev.chris.xt200companion.data.describe
@@ -196,6 +197,30 @@ fun SettingsScreen(
                     ?: ("Same as photos · " + saving.photos.describe(saving.layout, video = true)),
                 onClick = { sheet = "videos" },
             )
+            GroupDivider()
+            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("Photo size", style = MaterialTheme.typography.titleMedium)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    for (size in PhotoSize.entries) {
+                        FilterChip(
+                            selected = saving.photoSize == size,
+                            onClick = { settings.updateSaving { it.copy(photoSize = size) } },
+                            label = { Text(if (size == PhotoSize.PhoneSized) "Phone-sized (about 2 MP)" else size.label) },
+                            shape = CircleShape,
+                            modifier = Modifier.testTag("photo-size-${size.name}"),
+                        )
+                    }
+                }
+                Text(
+                    when (saving.photoSize) {
+                        PhotoSize.Original -> "Full-size JPEGs, as the camera took them"
+                        PhotoSize.PhoneSized -> "The camera's own smaller copy, about 0.5 MB, saved as DSCF0048_S.JPG. " +
+                            "Over Wi-Fi only; RAW files, videos and USB imports stay original."
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
             GroupDivider()
             val imported by cameras.imported.collectAsStateWithLifecycle()
             SettingRow(

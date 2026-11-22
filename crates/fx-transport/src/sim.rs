@@ -61,6 +61,8 @@ pub struct SimCamera {
     events: Vec<u8>,
     /// Transaction ID of the photo in progress.
     capture: Option<u32>,
+    /// 0xD226 = 1: GetObject sends a JPEG resized by the camera.
+    compress_small: bool,
 }
 
 impl SimCamera {
@@ -173,6 +175,7 @@ impl SimCamera {
             controls: remote_controls(),
             events: Vec::new(),
             capture: None,
+            compress_small: false,
             fault: None,
             chunks: 0,
             broken: None,
@@ -316,6 +319,9 @@ impl SimCamera {
                         return Some(());
                     }
                     c.current = PropValue::UInt(value as u128);
+                }
+                if property == prop::FUJI_COMPRESS_SMALL {
+                    self.compress_small = value == 1;
                 }
                 if property == prop::FUJI_CAMERA_STATE || self.fuji.contains_key(&property) {
                     self.fuji.insert(property, value);
@@ -501,6 +507,11 @@ impl SimCamera {
                 };
                 match code {
                     op::GET_OBJECT_INFO => self.data(code, tid, &obj.info.encode()),
+                    op::GET_OBJECT
+                        if self.compress_small && obj.info.object_format == fmt::EXIF_JPEG =>
+                    {
+                        self.data(code, tid, &resized(&obj.data))
+                    }
                     op::GET_OBJECT => self.data(code, tid, &obj.data),
                     op::GET_THUMB if obj.thumb.is_empty() => {
                         return self.respond(rc::NO_THUMBNAIL_PRESENT, tid, &[]);
@@ -684,6 +695,31 @@ pub fn with_orientation(jpeg: Vec<u8>, orientation: u16) -> Vec<u8> {
     out.extend(tiff);
     out.extend(&jpeg[2..]);
     out
+}
+
+/// The camera's resized copy of a JPEG: half the size each way, with the
+/// original's leading Exif segment kept. Anything that does not decode is sent as is.
+fn resized(original: &[u8]) -> Vec<u8> {
+    let Ok(img) = image::load_from_memory_with_format(original, image::ImageFormat::Jpeg) else {
+        return original.to_vec();
+    };
+    let small = img
+        .thumbnail((img.width() / 2).max(1), (img.height() / 2).max(1))
+        .to_rgb8();
+    let mut out = Vec::new();
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 70)
+        .encode_image(&small)
+        .expect("in-memory JPEG encode");
+    match original {
+        [0xFF, 0xD8, 0xFF, 0xE1, hi, lo, ..] => {
+            let end = 4 + u16::from_be_bytes([*hi, *lo]) as usize;
+            let mut with_exif = out[..2].to_vec();
+            with_exif.extend(&original[2..end.min(original.len())]);
+            with_exif.extend(&out[2..]);
+            with_exif
+        }
+        _ => out,
+    }
 }
 
 /// A recognisable test image: a gradient whose hue shifts with `seed`, with a frame number bar.

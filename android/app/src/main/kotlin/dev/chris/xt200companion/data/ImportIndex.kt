@@ -56,10 +56,13 @@ class IndexedSink(
     private val pending = ConcurrentHashMap<String, Pending>()
     private fun name(relativePath: String) = relativePath.substringAfterLast('/')
 
-    override fun exists(relativePath: String, size: ULong, captured: String?): Boolean {
+    /** [size] is the camera file's, also for a phone-sized copy (`DSCF0001_S.JPG`). */
+    override fun exists(relativePath: String, size: ULong, exactSize: Boolean, captured: String?): Boolean {
         val name = name(relativePath)
         if (skipImported && index.contains(name, size.toLong(), captured)) return true
-        return inner.exists(relativePath, size, captured).also {
+        // A photo imported before at either size isn't new.
+        if (skipImported && !exactSize && cameraName(name)?.let { index.contains(it, size.toLong(), captured) } == true) return true
+        return inner.exists(relativePath, size, exactSize, captured).also {
             if (it) index.add(name, size.toLong(), captured)
         }
     }
@@ -74,18 +77,21 @@ class IndexedSink(
         pending.remove(relativePath)?.let { p ->
             val name = name(relativePath)
             index.add(name, p.size, p.captured)
-            // The core numbers a name already used in the import (`DSCF0001-2.JPG`);
-            // the camera still calls the file by its own name.
+            // The core numbers a name already used in the import (`DSCF0001-2.JPG`) and
+            // marks phone-sized copies (`DSCF0001_S.JPG`); the camera still calls the
+            // file by its own name, and the size is the camera file's.
             cameraName(name)?.let { index.add(it, p.size, p.captured) }
         }
         return location
     }
 
-    private fun cameraName(name: String): String? =
-        NUMBERED.matchEntire(name)?.let { it.groupValues[1] + it.groupValues[2] }
+    private fun cameraName(name: String): String? {
+        val (stem, numbered, small, ext) = RENAMED.matchEntire(name)?.destructured ?: return null
+        return if (numbered.isEmpty() && small.isEmpty()) null else stem + ext
+    }
 
     private companion object {
-        val NUMBERED = Regex("""(.+)-\d+(\.[^.]*)?""")
+        val RENAMED = Regex("""(.+?)(-\d+)?(_S)?(\.[^.]*)?""")
     }
 
     override fun abort(relativePath: String) {

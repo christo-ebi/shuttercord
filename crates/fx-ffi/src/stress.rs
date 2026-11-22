@@ -32,6 +32,7 @@ async fn import_all(cam: &Camera, by_date: bool, store: Arc<FileStore>) -> crate
     cam.import(
         None,
         by_date,
+        false,
         store,
         Arc::new(Events::default()),
         ImportCancel::new(),
@@ -221,7 +222,7 @@ async fn cancelled_then_resumed_copies_each_file_once() {
         cancel: cancel.clone(),
     });
     let r = cam
-        .import(None, true, store.clone(), listener, cancel)
+        .import(None, true, false, store.clone(), listener, cancel)
         .await
         .unwrap();
     assert!(r.cancelled);
@@ -240,8 +241,14 @@ struct BadStore {
 }
 
 impl ImportSinkFfi for BadStore {
-    fn exists(&self, r: String, size: u64, at: Option<String>) -> Result<bool, PlatformError> {
-        self.inner.exists(r, size, at)
+    fn exists(
+        &self,
+        r: String,
+        size: u64,
+        exact: bool,
+        at: Option<String>,
+    ) -> Result<bool, PlatformError> {
+        self.inner.exists(r, size, exact, at)
     }
     fn begin(&self, r: String, size: u64, at: Option<String>) -> Result<i32, PlatformError> {
         match self.begins.fetch_add(1, Ordering::Relaxed) {
@@ -271,7 +278,7 @@ async fn failing_storage_fails_single_files_only() {
         begins: AtomicUsize::new(0),
     });
     let r = cam
-        .import(None, true, store, Arc::new(Events::default()), ImportCancel::new())
+        .import(None, true, false, store, Arc::new(Events::default()), ImportCancel::new())
         .await
         .unwrap();
     assert_eq!(r.copied, 2, "{r:?}");
@@ -336,4 +343,144 @@ async fn portrait_photos_report_their_orientation() {
         assert!(cam.orientation(cam.photo_count() + 1).await.is_err());
         cam.end_session().await;
     }
+}
+
+#[tokio::test]
+async fn phone_sized_copies_are_smaller_named_apart_and_skipped_on_rerun() {
+    let cam = open_simulated_camera(6).await.unwrap();
+    let store = FileStore::new("small");
+    let import = |phone_sized: bool| {
+        cam.import(
+            None,
+            false,
+            phone_sized,
+            store.clone(),
+            Arc::new(Events::default()),
+            ImportCancel::new(),
+        )
+    };
+    let r = import(true).await.unwrap();
+    assert_eq!((r.copied, r.skipped, r.failed.len()), (6, 0, 0), "{r:?}");
+    for h in 1..=6 {
+        let p = cam.photo(h).await.unwrap();
+        let name = p.name.replace(".JPG", "_S.JPG");
+        let size = store.published.lock().unwrap()[&name];
+        assert!(size < p.size / 2, "{name}: {size} of {}", p.size);
+        let bytes = std::fs::read(store.pending(&name)).unwrap();
+        assert_eq!(&bytes[..2], &[0xFF, 0xD8]);
+        // A portrait photo's copy keeps its Exif orientation.
+        let turned = cam.orientation(h).await.unwrap();
+        assert_eq!(
+            fx_proto::exif::orientation_from_head(&bytes).unwrap_or(1),
+            turned
+        );
+    }
+    assert_eq!(
+        r.bytes,
+        store.published.lock().unwrap().values().sum::<u64>()
+    );
+
+    // Already there at whatever size: skipped.
+    let r = import(true).await.unwrap();
+    assert_eq!((r.copied, r.skipped), (0, 6));
+    // Originals go under their own names, beside the copies.
+    let r = import(false).await.unwrap();
+    assert_eq!((r.copied, r.skipped), (6, 0));
+    assert_eq!(published(&store).len(), 12);
+    cam.end_session().await;
+    std::fs::remove_dir_all(&store.dir).unwrap();
+}
+
+#[tokio::test]
+async fn phone_sized_keeps_raw_video_and_usb_files_whole() {
+    // Over Wi-Fi, a card with a RAF and a MOV beside the JPEGs.
+    let sim = SimCamera::new(2);
+    let originals: std::collections::HashMap<String, u64> = sim
+        .objects
+        .iter()
+        .map(|o| (o.info.filename.clone(), o.data.len() as u64))
+        .collect();
+    let cam = Camera::simulated_from(sim, &crate::ProgressSink::default())
+        .await
+        .unwrap();
+    let store = FileStore::new("small-mixed");
+    let r = cam
+        .import(
+            Some(vec![100, 101, 900, 901]),
+            false,
+            true,
+            store.clone(),
+            Arc::new(Events::default()),
+            ImportCancel::new(),
+        )
+        .await
+        .unwrap();
+    assert_eq!((r.copied, r.failed.len()), (4, 0), "{r:?}");
+    assert_eq!(
+        published(&store),
+        [
+            "DSCF0001_S.JPG",
+            "DSCF0002_S.JPG",
+            "DSCF0003.RAF",
+            "DSCF0004.MOV"
+        ]
+    );
+    let sizes = store.published.lock().unwrap().clone();
+    assert_eq!(sizes["DSCF0003.RAF"], originals["DSCF0003.RAF"]);
+    assert_eq!(sizes["DSCF0004.MOV"], originals["DSCF0004.MOV"]);
+    cam.end_session().await;
+    std::fs::remove_dir_all(&store.dir).unwrap();
+
+    // Over USB the camera has no resized download: originals only.
+    let cam = open_simulated_usb_camera(3).await.unwrap();
+    let store = FileStore::new("small-usb");
+    let r = cam
+        .import(
+            None,
+            false,
+            true,
+            store.clone(),
+            Arc::new(Events::default()),
+            ImportCancel::new(),
+        )
+        .await
+        .unwrap();
+    assert_eq!((r.copied, r.failed.len()), (5, 0), "{r:?}");
+    assert!(published(&store).iter().all(|n| !n.contains("_S.")));
+    cam.end_session().await;
+    std::fs::remove_dir_all(&store.dir).unwrap();
+}
+
+#[tokio::test]
+async fn a_phone_sized_import_stops_when_cancelled() {
+    let cam = open_simulated_camera(8).await.unwrap();
+    let store = FileStore::new("small-cancel");
+    let cancel = ImportCancel::new();
+    let listener = Arc::new(CancelAfter {
+        after: 3,
+        done: AtomicUsize::new(0),
+        cancel: cancel.clone(),
+    });
+    let r = cam
+        .import(None, false, true, store.clone(), listener, cancel)
+        .await
+        .unwrap();
+    assert!(r.cancelled);
+    assert_eq!(r.copied, 3);
+    assert!(store.aborted.lock().unwrap().is_empty());
+    // The session is fine afterwards, and the rest follow.
+    let r = cam
+        .import(
+            None,
+            false,
+            true,
+            store.clone(),
+            Arc::new(Events::default()),
+            ImportCancel::new(),
+        )
+        .await
+        .unwrap();
+    assert_eq!((r.copied, r.skipped), (5, 3));
+    cam.end_session().await;
+    std::fs::remove_dir_all(&store.dir).unwrap();
 }

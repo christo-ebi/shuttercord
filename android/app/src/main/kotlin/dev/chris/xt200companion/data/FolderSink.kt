@@ -73,9 +73,10 @@ class FolderSink(
         return id
     }
 
-    override fun exists(relativePath: String, size: ULong, captured: String?): Boolean = platform {
+    override fun exists(relativePath: String, size: ULong, exactSize: Boolean, captured: String?): Boolean = platform {
         val dirId = dir(layout.subfolder(relativePath), create = false) ?: return@platform false
-        listing(dirId)[relativePath.substringAfterLast('/')] == size.toLong()
+        val found = listing(dirId)[relativePath.substringAfterLast('/')] ?: return@platform false
+        !exactSize || found == size.toLong()
     }
 
     override fun begin(relativePath: String, size: ULong, captured: String?): Int = platform {
@@ -122,8 +123,8 @@ class FolderSink(
 /** Sends videos to one sink and everything else to another. */
 class RoutingSink(private val photos: ImportSinkFfi, private val videos: ImportSinkFfi) : ImportSinkFfi {
     private fun pick(relativePath: String) = if (mimeOf(relativePath.substringAfterLast('/')).startsWith("video/")) videos else photos
-    override fun exists(relativePath: String, size: ULong, captured: String?) =
-        pick(relativePath).exists(relativePath, size, captured)
+    override fun exists(relativePath: String, size: ULong, exactSize: Boolean, captured: String?) =
+        pick(relativePath).exists(relativePath, size, exactSize, captured)
     override fun begin(relativePath: String, size: ULong, captured: String?) =
         pick(relativePath).begin(relativePath, size, captured)
     override fun commit(relativePath: String) = pick(relativePath).commit(relativePath)
