@@ -4,6 +4,7 @@ plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.compose)
     alias(libs.plugins.kotlin.serialization)
+    alias(libs.plugins.baselineprofile)
 }
 
 /** Phones (arm64) and the emulator on this machine (x86_64). */
@@ -20,10 +21,9 @@ android {
         applicationId = "dev.chris.xt200companion"
         minSdk = 36
         targetSdk = 37
-        versionCode = 6
-        versionName = "0.5.1"
+        versionCode = 7
+        versionName = "0.5.2"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
-        ndk { abiFilters += rustAbis }
     }
 
     buildTypes {
@@ -46,7 +46,34 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
 
-    packaging { jniLibs { useLegacyPackaging = false } }
+    // Native libraries stay uncompressed in the APK: Android maps them straight from it,
+    // which installs smaller and loads faster than extracting a compressed copy.
+    packaging {
+        jniLibs { useLegacyPackaging = false }
+        resources {
+            // Licence texts (see the app's About screen and THIRD_PARTY.md), version
+            // markers and Kotlin reflection data the app doesn't use.
+            excludes += listOf(
+                "META-INF/**/LICENSE*", "META-INF/LICENSE*", "META-INF/AL2.0", "META-INF/LGPL2.1",
+                "META-INF/*.version", "META-INF/**/*.kotlin_module", "kotlin/**.kotlin_builtins",
+                "DebugProbesKt.bin",
+            )
+        }
+    }
+
+    // The app is in English: drop the libraries' translations of their own strings.
+    androidResources { localeFilters += "en" }
+
+    // One APK per ABI (phones: arm64-v8a; this machine's emulator: x86_64), each with
+    // only its own copy of the Rust core.
+    splits {
+        abi {
+            isEnable = true
+            reset()
+            include(*rustAbis.toTypedArray())
+            isUniversalApk = false
+        }
+    }
 }
 
 kotlin {
@@ -69,6 +96,8 @@ dependencies {
     implementation(libs.androidx.navigation3.ui)
     implementation(libs.androidx.splashscreen)
     implementation(libs.androidx.profileinstaller)
+    // Startup and gallery code compiled ahead of time (baselineprofile/ generates it).
+    baselineProfile(project(":baselineprofile"))
     implementation(platform(libs.compose.bom))
     implementation(libs.compose.ui)
     implementation(libs.compose.ui.graphics)
@@ -128,7 +157,7 @@ abstract class CargoNdkTask : CargoTask() {
         val targets = abis.get().flatMap { listOf("-t", it) }.toTypedArray()
         cargo(
             "ndk", *targets, "-P", "36", "-o", outputDir.get().asFile.absolutePath,
-            "build", "-p", "fx-ffi", "--release",
+            "build", "-p", "fx-ffi", "--profile", "android",
             env = mapOf("ANDROID_NDK_HOME" to ndkDir.get().asFile.absolutePath),
         )
     }

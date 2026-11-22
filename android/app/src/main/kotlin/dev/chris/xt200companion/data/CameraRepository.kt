@@ -7,6 +7,7 @@ import android.content.IntentFilter
 import android.location.LocationManager
 import android.text.format.DateFormat
 import android.graphics.BitmapFactory
+import android.os.SystemClock
 import android.os.Build
 import android.util.LruCache
 import androidx.compose.ui.graphics.ImageBitmap
@@ -441,13 +442,20 @@ class CameraRepository(
 
     private suspend fun loadCatalog(cam: Camera) {
         val count = cam.photoCount().toInt()
-        val found = HashMap<Int, PhotoInfo>()
+        val found = HashMap<Int, PhotoInfo>(count)
+        // Published in batches (the first screenful soon, then a few times a second):
+        // each update regroups the gallery, so not once per file on a full card.
+        var published = 0L
         for (h in 1..count) {
             if (camera !== cam) return // disconnected or replaced
             val info = infos.get(h) ?: guarded(cam) { cam.photo(h.toUInt()) } ?: continue
             infos.put(h, info)
             found[h] = info
-            if (h % 8 == 0 || h == count) _catalog.value = HashMap(found)
+            val now = SystemClock.uptimeMillis()
+            if (h == count || h == FIRST_SCREEN || h > FIRST_SCREEN && now - published >= CATALOG_EVERY_MS) {
+                _catalog.value = HashMap(found)
+                published = now
+            }
         }
     }
 
@@ -844,7 +852,7 @@ class CameraRepository(
         val cam = camera ?: return null
         val bytes = guarded(cam) { cam.preview(handle.toUInt()) } ?: return null
         withContext(Dispatchers.Default) { PhotoDetails.read(bytes) }?.let { details.put(handle, it) }
-        return decode(bytes)
+        return decode(bytes, hardware = true)
     }
 
     private val details = LruCache<Int, PhotoDetails>(200)
@@ -872,17 +880,32 @@ class CameraRepository(
         null
     }
 
-    private suspend fun decode(bytes: ByteArray): ImageBitmap? = withContext(Dispatchers.Default) {
-        decodeBitmap(bytes, PREVIEW_MAX)?.asImageBitmap()
+    /**
+     * For display. Big ones ([hardware]: previews, up to 2560 px) go straight into
+     * graphics memory: no 20 MB copy on the heap, no upload on first draw. The
+     * many small thumbnails stay ordinary bitmaps.
+     */
+    private suspend fun decode(bytes: ByteArray, hardware: Boolean = false): ImageBitmap? = withContext(Dispatchers.Default) {
+        decodeBitmap(bytes, PREVIEW_MAX, hardware)?.asImageBitmap()
     }
 
-    /** Decode a JPEG no larger than [max] px on its long side (USB previews are full-size originals). */
-    private fun decodeBitmap(bytes: ByteArray, max: Int): Bitmap? {
+    /**
+     * Decode a JPEG no larger than [max] px on its long side (USB previews are
+     * full-size originals). [hardware] bitmaps can be drawn but not read.
+     * Null for anything that isn't a picture.
+     */
+    private fun decodeBitmap(bytes: ByteArray, max: Int, hardware: Boolean = false): Bitmap? {
+        if (bytes.isEmpty()) return null
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
         var sample = 1
         while (maxOf(bounds.outWidth, bounds.outHeight) / (sample * 2) >= max) sample *= 2
-        return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = sample })
+        val opts = BitmapFactory.Options().apply {
+            inSampleSize = sample
+            if (hardware) inPreferredConfig = Bitmap.Config.HARDWARE
+        }
+        return runCatching { BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts) }.getOrNull()
     }
 
     private companion object {
@@ -893,6 +916,8 @@ class CameraRepository(
         const val KEY_HERO_CAPTION = "hero_caption"
         const val HERO_MAX = 1440
         const val PREVIEW_MAX = 2560
+        const val FIRST_SCREEN = 24
+        const val CATALOG_EVERY_MS = 400L
         val SIM_USB_PHOTOS = 40u
         const val SHARE_RETRY_MIN_MS = 5_000L
         const val SHARE_RETRY_MAX_MS = 60_000L

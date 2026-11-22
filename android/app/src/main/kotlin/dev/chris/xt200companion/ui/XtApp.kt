@@ -39,6 +39,8 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.testTagsAsResourceId
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.SnackbarHost
@@ -273,7 +275,11 @@ fun XtApp(cameras: CameraRepository, settings: AppSettings) {
     )
 
     // The surface sets the default text colour (onBackground) for every screen.
-    Surface(color = MaterialTheme.colorScheme.background, modifier = Modifier.fillMaxSize()) {
+    Surface(
+        color = MaterialTheme.colorScheme.background,
+        // Test tags double as view IDs, so UiAutomator (baseline profiles) can find them.
+        modifier = Modifier.fillMaxSize().semantics { testTagsAsResourceId = true },
+    ) {
     Box(Modifier.fillMaxSize().nestedScroll(hideOnScroll)) {
         SharedTransitionLayout {
             CompositionLocalProvider(LocalSharedTransitionScope provides this) {

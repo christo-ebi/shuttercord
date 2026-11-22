@@ -31,7 +31,8 @@ libc.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 tracing.workspace = true
-tracing-subscriber.workspace = true
+# Without env-filter (and its regex engine): the app's log levels are fixed.
+tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "std", "registry"] }
 uniffi = { version = "0.32", features = ["tokio"] }
 
 [dev-dependencies]

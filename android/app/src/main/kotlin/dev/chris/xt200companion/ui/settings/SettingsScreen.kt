@@ -45,6 +45,7 @@ import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material.icons.rounded.LocationOn
 import androidx.compose.material.icons.rounded.Movie
 import androidx.compose.material.icons.rounded.Palette
+import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Science
@@ -75,6 +76,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontFamily
@@ -95,6 +97,7 @@ import dev.chris.xt200companion.data.ThemeMode
 import dev.chris.xt200companion.data.describe
 import dev.chris.xt200companion.data.modelName
 import dev.chris.xt200companion.ui.NavBarClearance
+import dev.chris.xt200companion.ui.RefreshRate
 import dev.chris.xt200companion.ui.components.GroupCard
 import dev.chris.xt200companion.ui.components.GroupDivider
 import dev.chris.xt200companion.ui.components.SectionLabel
@@ -163,6 +166,16 @@ fun SettingsScreen(
             ColourPicker(appearance.source, appearance.preset, appearance.photoSeed) { source, preset ->
                 settings.update { it.copy(source = source, preset = preset ?: it.preset) }
             }
+            GroupDivider()
+            val view = LocalView.current
+            val fastest = remember(view.display) { view.display?.let(RefreshRate::fastestMode)?.refreshRate?.let(Math::round) }
+            SwitchSettingRow(
+                Icons.Rounded.Speed, MaterialShapes.Burst,
+                "Smooth motion",
+                if (fastest != null && fastest > 61) "Up to $fastest Hz on this screen · uses a little more battery"
+                else "This screen runs at ${fastest ?: 60} Hz",
+                appearance.smoothMotion, { on -> settings.update { it.copy(smoothMotion = on) } }, "smooth-motion",
+            )
         }
 
         SectionLabel("Saving")

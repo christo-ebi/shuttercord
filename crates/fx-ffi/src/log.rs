@@ -12,7 +12,12 @@ use std::{
     sync::{Mutex, OnceLock},
 };
 
-use tracing_subscriber::{EnvFilter, fmt::MakeWriter};
+use tracing_subscriber::{
+    filter::{LevelFilter, Targets},
+    fmt::MakeWriter,
+    layer::SubscriberExt,
+    util::SubscriberInitExt,
+};
 
 /// One file's size limit before it rotates.
 pub const MAX_BYTES: u64 = 1024 * 1024;
@@ -108,13 +113,19 @@ pub fn start_logging(dir: String) -> String {
     let _ = fs::create_dir_all(&dir);
     let path = dir.join(FILE_NAME);
     if FILE.set(Mutex::new(Rotating::open(path.clone()))).is_ok() {
-        let filter =
-            EnvFilter::new("info,fx_ffi=debug,fx_flow=debug,fx_session=info,fx_transport=info");
-        let _ = tracing_subscriber::fmt()
-            .with_writer(LogWriter)
-            .with_ansi(false)
-            .with_target(true)
-            .with_env_filter(filter)
+        // Fixed targets rather than an EnvFilter: no regex engine in the app.
+        let filter = Targets::new()
+            .with_default(LevelFilter::INFO)
+            .with_target("fx_ffi", LevelFilter::DEBUG)
+            .with_target("fx_flow", LevelFilter::DEBUG);
+        let _ = tracing_subscriber::registry()
+            .with(
+                tracing_subscriber::fmt::layer()
+                    .with_writer(LogWriter)
+                    .with_ansi(false)
+                    .with_target(true),
+            )
+            .with(filter)
             .try_init();
         tracing::info!(
             version = env!("CARGO_PKG_VERSION"),

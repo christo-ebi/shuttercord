@@ -362,7 +362,8 @@ impl Camera {
     }
 
     /// Copy files into `sink` as `<YYYY-MM-DD>/<name>` (or `<name>` without
-    /// `by_date`). `handles`: the files to copy, or all of them. Files the sink
+    /// `by_date`); a name already used in this import gets a number
+    /// (`DSCF0001-2.JPG`). `handles`: the files to copy, or all of them. Files the sink
     /// already has at the same size are skipped, so "import all" fetches only
     /// what is new. Stop with `cancel`; cancelling the coroutine stops it too,
     /// after the current chunk.
@@ -374,7 +375,9 @@ impl Camera {
         listener: Arc<dyn ImportListener>,
         cancel: Arc<ImportCancel>,
     ) -> Result<ImportSummary, CameraError> {
-        let handles = handles.unwrap_or_else(|| (1..=self.photo_count()).collect());
+        // All of them oldest first, the order they were taken: when two files share a
+        // name, the older one keeps it on every import.
+        let handles = handles.unwrap_or_else(|| (1..=self.photo_count()).rev().collect());
         let handles = handles
             .into_iter()
             .map(|h| self.real(h))

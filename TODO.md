@@ -45,7 +45,9 @@ the App Store listing and FUJIFILM's wireless guide on 2026-11-21.
 - [x] USB import (A7, 0.5.0): USB CARD READER over the cable, permission, unplug
   handling; tested with the simulator only. **Check on the real camera and phone.**
 - [ ] USB webcam (A8): first check whether the phone supports external UVC cameras.
-- [ ] Motion polish (D7): baseline profile, Macrobenchmark for gallery scrolling.
+- [x] Baseline profile (`baselineprofile/`, regenerate with `./gradlew :app:generateReleaseBaselineProfile`).
+- [ ] Macrobenchmark for start-up and gallery scrolling, measured on a real phone (the emulator renders in software).
+- [ ] Two different photos with the same name *and* size, one already imported from an earlier card, are still treated as the same file (the import index keys on name + size).
 - [x] Import history (0.5.x): "Import new" skips files imported before even if deleted
   on the phone; gallery "New" filter; "N new" on Home. It lives in the app's files,
   so a reinstall still re-imports once (would need the media read permission).

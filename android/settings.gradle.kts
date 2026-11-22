@@ -16,3 +16,4 @@ dependencyResolutionManagement {
 
 rootProject.name = "xt200-companion"
 include(":app")
+include(":baselineprofile")

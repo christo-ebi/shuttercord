@@ -19,6 +19,8 @@ data class Appearance(
     val mode: ThemeMode = ThemeMode.System,
     /** With [ThemeMode.System]: black instead of dark when the phone is in dark mode. */
     val blackWhenDark: Boolean = false,
+    /** Run at the screen's highest refresh rate (e.g. 120 Hz) rather than the system's choice. */
+    val smoothMotion: Boolean = true,
     val source: ColorSource = ColorSource.Photo,
     val preset: Int = 0,
     /** The latest photo's theme colour (ARGB), once one has been seen. */
@@ -69,6 +71,7 @@ class AppSettings(context: Context) {
     private fun loadAppearance() = Appearance(
         mode = enumOr(prefs.getString(KEY_MODE, null), ThemeMode.System),
         blackWhenDark = prefs.getBoolean(KEY_BLACK_WHEN_DARK, false),
+        smoothMotion = prefs.getBoolean(KEY_SMOOTH, true),
         source = enumOr(prefs.getString(KEY_SOURCE, null), ColorSource.Photo),
         preset = prefs.getInt(KEY_PRESET, 0),
         photoSeed = if (prefs.contains(KEY_SEED)) prefs.getInt(KEY_SEED, 0) else null,
@@ -86,6 +89,7 @@ class AppSettings(context: Context) {
         prefs.edit {
             putString(KEY_MODE, a.mode.name)
             putBoolean(KEY_BLACK_WHEN_DARK, a.blackWhenDark)
+            putBoolean(KEY_SMOOTH, a.smoothMotion)
             putString(KEY_SOURCE, a.source.name)
             putInt(KEY_PRESET, a.preset)
             if (a.photoSeed != null) putInt(KEY_SEED, a.photoSeed) else remove(KEY_SEED)
@@ -105,6 +109,7 @@ class AppSettings(context: Context) {
     private companion object {
         const val KEY_MODE = "theme_mode"
         const val KEY_BLACK_WHEN_DARK = "theme_black_when_dark"
+        const val KEY_SMOOTH = "smooth_motion"
         const val KEY_SOURCE = "color_source"
         const val KEY_PRESET = "color_preset"
         const val KEY_SEED = "color_seed"

@@ -88,13 +88,14 @@ pub fn relative_for(entry: &CameraEntry, by_date: bool) -> PathBuf {
             .unwrap_or_else(|| "undated".into());
         dir.push(day);
     }
-    // Never trust a camera-supplied name as a path.
+    // Never trust a camera-supplied name as a path. Characters memory cards and
+    // phone folders refuse become `_`.
     let name: String = entry
         .info
         .filename
         .chars()
         .map(|c| {
-            if c == '/' || c == '\\' || c == '\0' {
+            if matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') || c.is_control() {
                 '_'
             } else {
                 c
@@ -104,9 +105,34 @@ pub fn relative_for(entry: &CameraEntry, by_date: bool) -> PathBuf {
     let name = if name.is_empty() || name == "." || name == ".." {
         format!("object-{}", entry.handle)
     } else {
-        name
+        shorten(&name, MAX_NAME_BYTES)
     };
     dir.join(name)
+}
+
+/// Longest file name written, in UTF-8 bytes: phones allow 255, and the folder
+/// sink adds `.part` while a file is in flight.
+pub const MAX_NAME_BYTES: usize = 200;
+
+/// `name` cut to at most `max` bytes at a character boundary, keeping a short extension.
+fn shorten(name: &str, max: usize) -> String {
+    if name.len() <= max {
+        return name.to_string();
+    }
+    let ext = name
+        .rsplit_once('.')
+        .map(|(_, e)| e)
+        .filter(|e| !e.is_empty() && e.len() <= 8)
+        .map(|e| format!(".{e}"))
+        .unwrap_or_default();
+    let mut stem = String::new();
+    for c in name[..name.len() - ext.len()].chars() {
+        if stem.len() + c.len_utf8() + ext.len() > max {
+            break;
+        }
+        stem.push(c);
+    }
+    stem + &ext
 }
 
 /// Where imported files go. Every method may block briefly (local storage).
@@ -575,5 +601,26 @@ mod tests {
             ),
             PathBuf::from("/tmp/d/object-7")
         );
+    }
+
+    #[test]
+    fn odd_names_are_made_safe_and_short() {
+        let named = |n: &str| CameraEntry {
+            handle: 9,
+            path: n.into(),
+            info: fx_proto::dataset::ObjectInfo {
+                filename: n.into(),
+                capture_date: "00000000T000000".into(),
+                ..Default::default()
+            },
+        };
+        let p = relative_for(&named("a:b*c?.JPG"), true);
+        assert_eq!(p, PathBuf::from("undated/a_b_c_.JPG"));
+        let long = format!("{}.JPG", "写".repeat(120));
+        let p = relative_for(&named(&long), false);
+        let n = p.to_str().unwrap();
+        assert!(n.len() <= MAX_NAME_BYTES && n.ends_with("写.JPG"), "{n}");
+        let p = relative_for(&named(&"x".repeat(400)), false);
+        assert_eq!(p.to_str().unwrap().len(), MAX_NAME_BYTES);
     }
 }

@@ -13,7 +13,7 @@ use std::{
     },
 };
 
-use fx_session::{ImportProgress, ImportSink, import_into};
+use fx_session::{ImportProgress, ImportSink, import_into, relative_for};
 
 use crate::{CameraError, PlatformError, camera::SharedSession, camera::photo_info};
 
@@ -244,6 +244,9 @@ pub(crate) async fn run(
 ) -> Result<ImportSummary, CameraError> {
     let mut sink = FfiSink(sink);
     let mut summary = ImportSummary::default();
+    // Where each file of this import goes: two files with one name (the camera's
+    // numbering was reset) must not land on, or be skipped as, the same file.
+    let mut used = std::collections::HashSet::new();
     let count = handles.len() as u32;
     for (index, handle) in (0u32..).zip(handles) {
         let mut guard = shared.lock().await;
@@ -268,6 +271,12 @@ pub(crate) async fn run(
             }
             Err(e) => return Err(e.into()),
         };
+        let mut entry = entry;
+        let mut n = 1;
+        while !used.insert(relative_for(&entry, by_date)) {
+            n += 1;
+            entry.info.filename = numbered(&entry.path, n);
+        }
         tracing::debug!(name = %photo_info(handle, &entry.info).name, "importing");
         let report = import_into(
             s,
@@ -311,23 +320,31 @@ pub(crate) async fn run(
     Ok(summary)
 }
 
+/// `DSCF0001.JPG`, 2 → `DSCF0001-2.JPG`.
+fn numbered(name: &str, n: u32) -> String {
+    match name.rsplit_once('.') {
+        Some((stem, ext)) if !stem.is_empty() => format!("{stem}-{n}.{ext}"),
+        _ => format!("{name}-{n}"),
+    }
+}
+
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::camera::open_simulated_camera;
     use std::{collections::HashMap, io::Read, os::fd::IntoRawFd, sync::Mutex};
 
     /// A MediaStore-like sink over real files: pending entries are files in a temp
     /// folder, handed over by fd, published by rename.
-    struct FileStore {
-        dir: PathBuf,
-        published: Mutex<HashMap<String, u64>>,
-        aborted: Mutex<Vec<String>>,
-        fail: Option<String>,
+    pub(crate) struct FileStore {
+        pub dir: PathBuf,
+        pub published: Mutex<HashMap<String, u64>>,
+        pub aborted: Mutex<Vec<String>>,
+        pub fail: Option<String>,
     }
 
     impl FileStore {
-        fn new(name: &str) -> Arc<Self> {
+        pub fn new(name: &str) -> Arc<Self> {
             let dir =
                 std::env::temp_dir().join(format!("fx-ffi-import-{name}-{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&dir);
@@ -339,7 +356,7 @@ mod tests {
                 fail: None,
             })
         }
-        fn pending(&self, rel: &str) -> PathBuf {
+        pub fn pending(&self, rel: &str) -> PathBuf {
             self.dir.join(format!("{}.pending", rel.replace('/', "_")))
         }
     }
@@ -368,7 +385,7 @@ mod tests {
     }
 
     #[derive(Default)]
-    struct Events(Mutex<Vec<ImportEvent>>);
+    pub(crate) struct Events(pub Mutex<Vec<ImportEvent>>);
     impl ImportListener for Events {
         fn on_event(&self, e: ImportEvent) {
             self.0.lock().unwrap().push(e);

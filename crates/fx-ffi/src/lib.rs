@@ -29,6 +29,8 @@ mod live;
 mod log;
 mod progress;
 mod rt;
+#[cfg(test)]
+mod stress;
 mod wifi;
 
 pub use ble::{

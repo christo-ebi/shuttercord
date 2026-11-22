@@ -175,6 +175,68 @@ impl SimCamera {
         cam
     }
 
+    /// A card that has seen some life, listed over USB: the camera's numbering was
+    /// reset, so `101_FUJI` repeats names from `100_FUJI` (one at the very same
+    /// size); a file whose date is missing, one from a clock that was never set,
+    /// an empty file, a name with no extension, an odd and a very long name.
+    pub fn messy_card() -> Self {
+        let mut cam = Self::new(3);
+        let original = cam
+            .objects
+            .iter()
+            .find(|o| o.info.filename == "DSCF0001.JPG")
+            .cloned()
+            .expect("DSCF0001.JPG");
+        cam.objects.push(SimObject {
+            handle: 3,
+            info: ObjectInfo {
+                storage_id: STORAGE_ID,
+                object_format: fmt::ASSOCIATION,
+                parent_object: 1,
+                association_type: 1,
+                filename: "101_FUJI".into(),
+                ..Default::default()
+            },
+            data: vec![],
+            thumb: vec![],
+        });
+        let mut file = |handle: u32, name: &str, date: &str, data: Vec<u8>, thumb: Vec<u8>| {
+            cam.objects.push(SimObject {
+                handle,
+                info: ObjectInfo {
+                    storage_id: STORAGE_ID,
+                    object_format: fmt::EXIF_JPEG,
+                    compressed_size: data.len() as u32,
+                    thumb_format: fmt::EXIF_JPEG,
+                    thumb_compressed_size: thumb.len() as u32,
+                    parent_object: 3,
+                    filename: name.into(),
+                    capture_date: date.into(),
+                    modification_date: date.into(),
+                    ..Default::default()
+                },
+                data,
+                thumb,
+            });
+        };
+        // Another photo with the same name and size, the same day.
+        let mut twin = original.data.clone();
+        let mid = twin.len() / 2;
+        twin[mid] ^= 0x5A;
+        file(1000, "DSCF0001.JPG", &original.info.capture_date, twin, original.thumb.clone());
+        // The same name, another size.
+        file(1001, "DSCF0002.JPG", "20261017T180000", jpeg(640, 480, 7), jpeg(160, 120, 7));
+        file(1002, "DSCF0003.JPG", "", jpeg(320, 240, 8), vec![]);
+        file(1003, "DSCF0004.JPG", "00000000T000000", jpeg(320, 240, 9), vec![]);
+        file(1004, "DSCF0005.JPG", "20261018T090000", vec![], vec![]);
+        file(1005, "README", "20261018T090100", b"not a photo".to_vec(), vec![]);
+        file(1006, "Ünïcødé 写真.JPG", "20261018T090200", jpeg(320, 240, 10), vec![]);
+        let long = format!("{}.JPG", "L".repeat(300));
+        file(1007, &long, "20261018T090300", jpeg(320, 240, 11), vec![]);
+        cam.reset_fuji_state();
+        cam
+    }
+
     fn reset_fuji_state(&mut self) {
         let mut fuji = BTreeMap::from([
             (prop::FUJI_CAMERA_STATE, 0),

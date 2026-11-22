@@ -186,10 +186,12 @@ private fun Grid(
     val groups = remember(count, catalog, filter, imported) { group(count, catalog, filter, imported) }
     // Handles of the selected photos; empty = not selecting.
     var selected by rememberSaveable { mutableStateOf(listOf<Int>()) }
+    // For lookups: a whole card can be selected.
+    val selectedSet = remember(selected) { selected.toHashSet() }
     val selecting = selected.isNotEmpty()
     val haptics = LocalHapticFeedback.current
     fun toggle(handle: Int) {
-        selected = if (handle in selected) selected - handle else selected + handle
+        selected = if (handle in selectedSet) selected - handle else selected + handle
     }
     BackHandler(enabled = selecting) { selected = emptyList() }
     val kinds = remember(catalog) { catalog.values.map { it.kind }.toSet() }
@@ -203,7 +205,7 @@ private fun Grid(
             verticalArrangement = Arrangement.spacedBy(4.dp),
             modifier = Modifier.fillMaxSize().testTag("gallery-grid"),
         ) {
-            item(span = { GridItemSpan(maxLineSpan) }, key = "header") {
+            item(span = { GridItemSpan(maxLineSpan) }, key = "header", contentType = "header") {
                 Column(Modifier.statusBarsPadding().padding(start = 8.dp, top = 16.dp, bottom = 4.dp)) {
                     Text("Gallery", style = MaterialTheme.typography.displaySmallEmphasized)
                     val videos = catalog.values.count { it.kind == PhotoKind.MOVIE }
@@ -259,7 +261,7 @@ private fun Grid(
                 }
             }
             for (g in groups) {
-                item(span = { GridItemSpan(maxLineSpan) }, key = "day-${g.day}-${g.handles.first()}") {
+                item(span = { GridItemSpan(maxLineSpan) }, key = "day-${g.day}-${g.handles.first()}", contentType = "day") {
                     Row(
                         Modifier.padding(start = 8.dp, end = 8.dp, top = 14.dp, bottom = 6.dp),
                         verticalAlignment = Alignment.Bottom,
@@ -268,12 +270,12 @@ private fun Grid(
                         Text("${g.handles.size}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
-                items(g.handles, key = { it }) { handle ->
+                items(g.handles, key = { it }, contentType = { "photo" }) { handle ->
                     Thumbnail(
                         cameras,
                         handle,
                         info = catalog[handle],
-                        selected = handle in selected,
+                        selected = handle in selectedSet,
                         onClick = { if (selecting) toggle(handle) else onOpen(handle) },
                         onLongClick = {
                             haptics.performHapticFeedback(HapticFeedbackType.LongPress)

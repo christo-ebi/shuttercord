@@ -59,7 +59,7 @@ class SimulatedCameraTest {
             cameras.forgetImported()
             dev.chris.xt200companion.core.setSimulatedFault(dev.chris.xt200companion.core.SimulatedFault.None)
             val app = rule.activity.application as XtApplication
-            app.settings.update { it.copy(mode = dev.chris.xt200companion.data.ThemeMode.System) }
+            app.settings.update { it.copy(mode = dev.chris.xt200companion.data.ThemeMode.System, smoothMotion = true) }
             app.settings.updateSaving { dev.chris.xt200companion.data.Saving() }
         }
         rule.waitUntilExactlyOneExists(hasText("Explore with a simulated camera"), timeoutMillis = 10_000)
@@ -223,6 +223,40 @@ class SimulatedCameraTest {
         rule.onNodeWithText("Import new photos").performScrollTo().performClick()
         rule.waitUntilExactlyOneExists(hasText("Nothing new to import"), timeoutMillis = 60_000)
         rule.waitUntilExactlyOneExists(hasText("48 photos were already on this phone."), timeoutMillis = 1_000)
+    }
+
+    /** Rotating (or any other recreation) mid-import and mid-viewing loses nothing. */
+    @Test
+    fun recreatedMidImportAndViewing() {
+        val pictures = MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+        InstrumentationRegistry.getInstrumentation().uiAutomation.executeShellCommand(
+            "content delete --uri $pictures --where substr(relative_path,1,16)='Pictures/X-T200/'",
+        ).close()
+        Thread.sleep(1_000)
+        pairSimulated()
+        rule.onNodeWithText("Import new photos").performScrollTo().performClick()
+        repeat(2) {
+            rule.activityRule.scenario.recreate()
+            rule.waitForIdle()
+        }
+        rule.waitUntilExactlyOneExists(hasText("48 photos imported"), timeoutMillis = 60_000)
+        rule.onNodeWithText("Done").performClick()
+
+        openGallery()
+        rule.onNodeWithTag("thumb-3").performClick()
+        rule.waitUntilExactlyOneExists(hasText("DSCF0046.JPG"), timeoutMillis = 10_000)
+        rule.activityRule.scenario.recreate()
+        rule.waitUntilExactlyOneExists(hasText("DSCF0046.JPG"), timeoutMillis = 10_000)
+    }
+
+    @Test
+    fun smoothMotionSwitch() {
+        tab("Settings")
+        rule.onNodeWithTag("smooth-motion").performScrollTo().performClick()
+        val app = rule.activity.application as XtApplication
+        rule.waitUntil(3_000) { !app.settings.appearance.value.smoothMotion }
+        rule.onNodeWithTag("smooth-motion").performClick()
+        rule.waitUntil(3_000) { app.settings.appearance.value.smoothMotion }
     }
 
     @Test

@@ -477,15 +477,22 @@ pub fn parse_ptp_datetime(s: &str) -> Option<(u16, u8, u8, u8, u8, u8)> {
     if b.len() < 15 || b[8] != b'T' {
         return None;
     }
-    let num = |r: std::ops::Range<usize>| s.get(r)?.parse::<u16>().ok();
-    Some((
+    let num = |r: std::ops::Range<usize>| {
+        let part = s.get(r)?;
+        // Digits only: `parse` would also take a sign.
+        part.bytes().all(|c| c.is_ascii_digit()).then(|| part.parse::<u16>().ok())?
+    };
+    let t = (
         num(0..4)?,
         num(4..6)? as u8,
         num(6..8)? as u8,
         num(9..11)? as u8,
         num(11..13)? as u8,
         num(13..15)? as u8,
-    ))
+    );
+    // A camera whose clock was never set can send zeros; such a date is no date.
+    let valid = (1..=12).contains(&t.1) && (1..=31).contains(&t.2) && t.3 < 24 && t.4 < 60 && t.5 < 61;
+    valid.then_some(t)
 }
 
 #[cfg(test)]
@@ -661,5 +668,9 @@ mod tests {
             Some((2026, 10, 17, 15, 45, 12))
         );
         assert_eq!(parse_ptp_datetime("bogus"), None);
+        assert_eq!(parse_ptp_datetime("00000000T000000"), None);
+        assert_eq!(parse_ptp_datetime("20261399T999999"), None);
+        assert_eq!(parse_ptp_datetime("2026+017T154512"), None);
+        assert_eq!(parse_ptp_datetime("2026101éT154512"), None);
     }
 }

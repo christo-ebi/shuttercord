@@ -75,8 +75,21 @@ class IndexedSink(
 
     override fun commit(relativePath: String): String {
         val location = inner.commit(relativePath)
-        sizes.remove(relativePath)?.let { index.add(name(relativePath), it) }
+        sizes.remove(relativePath)?.let { size ->
+            val name = name(relativePath)
+            index.add(name, size)
+            // The core numbers a name already used in the import (`DSCF0001-2.JPG`);
+            // the camera still calls the file by its own name.
+            cameraName(name)?.let { index.add(it, size) }
+        }
         return location
+    }
+
+    private fun cameraName(name: String): String? =
+        NUMBERED.matchEntire(name)?.let { it.groupValues[1] + it.groupValues[2] }
+
+    private companion object {
+        val NUMBERED = Regex("""(.+)-\d+(\.[^.]*)?""")
     }
 
     override fun abort(relativePath: String) {

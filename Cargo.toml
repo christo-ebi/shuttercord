@@ -36,3 +36,13 @@ zbus = { version = "6", default-features = false, features = ["tokio", "proxy"] 
 # Image decoding and the GUI stack are unusably slow unoptimised; keep our own crates debuggable.
 [profile.dev.package."*"]
 opt-level = 2
+
+# The Android library (android/app runs `cargo ndk … --profile android`): one
+# codegen unit and link-time optimisation make it smaller and a little faster.
+# Panics still unwind: UniFFI turns them into exceptions instead of crashing the app.
+[profile.android]
+inherits = "release"
+lto = "fat"
+codegen-units = 1
+# Not stripped here: the Kotlin bindings are generated from the library's UniFFI
+# symbols. The Android build strips the copy it packages.
