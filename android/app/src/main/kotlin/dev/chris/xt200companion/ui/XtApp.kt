@@ -166,8 +166,12 @@ fun XtApp(cameras: CameraRepository, settings: AppSettings) {
 
     val currentTab = backStack.lastOrNull { it in tabs } ?: Home
 
+    /** Counts taps on Gallery while it's already showing (scrolls it to the top). */
+    var galleryReselected by remember { mutableStateOf(0) }
+
     /** Show a top-level destination: the stack becomes Home (+ that tab). */
     fun selectTab(tab: NavKey) {
+        if (tab == Gallery && backStack.lastOrNull() == Gallery) galleryReselected++
         if (currentTab == Remote && tab != Remote) cameras.leaveRemote()
         if (tab == Remote) {
             withPermissions {
@@ -322,6 +326,7 @@ fun XtApp(cameras: CameraRepository, settings: AppSettings) {
                                 onConnectUsb = { cameras.connectUsb() },
                                 onOpen = { backStack.add(Viewer(it)) },
                                 onDownload = { startImport(it) },
+                                scrollToTop = galleryReselected,
                             )
                         }
                         entry<Remote> {

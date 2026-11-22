@@ -93,6 +93,19 @@ class MediaStoreSink(
             resolver.delete(uri, null, null)
             throw PlatformException.Failed("The phone's storage did not keep ${relativePath.substringAfterLast('/')}.")
         }
+        val t = target(relativePath)
+        val given = runCatching {
+            resolver.query(uri, arrayOf(MediaStore.MediaColumns.DISPLAY_NAME), null, null, null)
+                ?.use { if (it.moveToFirst()) it.getString(0) else null }
+        }.getOrNull()
+        // Renamed "NAME (1)": a file of that name is already there that the app can't
+        // see (saved before the app was reinstalled, or by another app), so [exists]
+        // missed it. In a day's folder the same camera name is the same photo: keep
+        // the one already there. Month and single folders keep both, to be safe.
+        if (given != null && given != t.name && layout == FolderLayout.ByDay) {
+            runCatching { resolver.delete(uri, null, null) }
+            return@platform "${t.dir}${t.name}"
+        }
         uri.toString()
     }
 

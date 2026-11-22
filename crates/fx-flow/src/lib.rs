@@ -289,6 +289,20 @@ pub async fn wake_wifi<C: BleCentral>(
     wake_wifi_with(central, pairing, function, timeout, false, say).await
 }
 
+/// The camera never answered over Bluetooth: off, asleep (its screen dark) or out of range.
+pub const UNREACHABLE: &str =
+    "the camera didn't answer over Bluetooth. Is it on and awake? Half-press the shutter to wake it, then try again";
+
+/// A connection that timed out or found no device, rather than one the camera refused.
+fn unreachable(e: &anyhow::Error) -> bool {
+    e.chain().any(|c| {
+        matches!(
+            c.downcast_ref::<fx_transport::ble::BleError>(),
+            Some(fx_transport::ble::BleError::Timeout(_) | fx_transport::ble::BleError::DeviceNotFound(_))
+        )
+    })
+}
+
 /// [`wake_wifi`], and with `set_clock` the camera's clock is set from the phone
 /// even if the camera doesn't ask for the time.
 pub async fn wake_wifi_with<C: BleCentral>(
@@ -300,7 +314,11 @@ pub async fn wake_wifi_with<C: BleCentral>(
     say: Say<'_>,
 ) -> Result<String> {
     let mut steps = Steps::new();
-    let cam = connect_paired(central, pairing, say).await?;
+    let cam = match connect_paired(central, pairing, say).await {
+        Ok(cam) => cam,
+        Err(e) if unreachable(&e) => return Err(e.context(UNREACHABLE)),
+        Err(e) => return Err(e),
+    };
     steps.done("BLE connect + register");
     let result = async {
         let ssid = cam.wifi_ssid().await?;
@@ -358,9 +376,16 @@ pub async fn connect_wifi_with<C: BleCentral, W: WifiJoiner>(
     say: Say<'_>,
 ) -> Result<(PtpSession<AnyTransport>, W::Joined)> {
     let mut steps = Steps::new();
-    let ssid = wake_wifi_with(central, pairing, function, WAKE_TIMEOUT, set_clock, say)
-        .await
-        .context("camera did not start Wi-Fi; if it shows an error, press BACK until the shooting screen and retry")?;
+    let ssid = match wake_wifi_with(central, pairing, function, WAKE_TIMEOUT, set_clock, say).await {
+        Ok(ssid) => ssid,
+        // Nothing answered: the hint about the camera's screen would mislead.
+        Err(e) if e.chain().any(|c| c.to_string() == UNREACHABLE) => return Err(e),
+        Err(e) => {
+            return Err(e.context(
+                "camera did not start Wi-Fi; if it shows an error, press BACK until the shooting screen and retry",
+            ));
+        }
+    };
     steps.done("BLE wake");
 
     say(&format!("Joining {ssid:?}…"));

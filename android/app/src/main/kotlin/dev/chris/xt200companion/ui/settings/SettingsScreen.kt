@@ -174,7 +174,8 @@ fun SettingsScreen(
             SwitchSettingRow(
                 Icons.Rounded.Speed, MaterialShapes.Burst,
                 "Smooth motion",
-                if (fastest != null && fastest > 61) "Up to $fastest Hz on this screen · uses a little more battery"
+                // The phone may cap apps below the screen's top rate (e.g. 120 of 144 Hz).
+                if (fastest != null && fastest > 61) "As fast as the phone allows apps (screen: up to $fastest Hz) · a little more battery"
                 else "This screen runs at ${fastest ?: 60} Hz",
                 appearance.smoothMotion, { on -> settings.update { it.copy(smoothMotion = on) } }, "smooth-motion",
             )

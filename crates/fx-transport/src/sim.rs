@@ -100,7 +100,13 @@ impl SimCamera {
         // 16 photos a day from 2026-10-17, so galleries have several days.
         let date = |i: u32| format!("202610{:02}T{:02}{:02}00", 17 + i / 16, 9 + i % 12, i % 60);
         for i in 0..n_jpeg {
-            let data = jpeg(600, 400, i);
+            // Every fifth one held upright, as the camera stores it: unturned pixels
+            // and an EXIF orientation (a thumbnail without one).
+            let data = if i % 5 == 2 {
+                with_orientation(jpeg(600, 400, i), 6)
+            } else {
+                jpeg(600, 400, i)
+            };
             let thumb = jpeg(160, 120, i);
             objects.push(SimObject {
                 handle: 100 + i,
@@ -657,6 +663,26 @@ pub fn live_view_frame(n: u32) -> Vec<u8> {
     image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 70)
         .encode_image(&img)
         .expect("in-memory JPEG encode");
+    out
+}
+
+/// `jpeg` with an APP1 Exif segment holding just an orientation, right after SOI.
+pub fn with_orientation(jpeg: Vec<u8>, orientation: u16) -> Vec<u8> {
+    let mut tiff = b"II*\0".to_vec();
+    tiff.extend(8u32.to_le_bytes());
+    tiff.extend(1u16.to_le_bytes());
+    tiff.extend(0x0112u16.to_le_bytes());
+    tiff.extend(3u16.to_le_bytes());
+    tiff.extend(1u32.to_le_bytes());
+    tiff.extend(orientation.to_le_bytes());
+    tiff.extend([0, 0]);
+    tiff.extend(0u32.to_le_bytes());
+    let mut out = jpeg[..2].to_vec();
+    out.extend([0xFF, 0xE1]);
+    out.extend(((2 + 6 + tiff.len()) as u16).to_be_bytes());
+    out.extend(b"Exif\0\0");
+    out.extend(tiff);
+    out.extend(&jpeg[2..]);
     out
 }
 

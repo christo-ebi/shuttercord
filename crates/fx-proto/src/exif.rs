@@ -47,6 +47,7 @@ pub struct Exif {
 
 pub mod tag {
     pub const MAKE: u16 = 0x010F;
+    pub const ORIENTATION: u16 = 0x0112;
     pub const MODEL: u16 = 0x0110;
     pub const EXIF_IFD: u16 = 0x8769;
     pub const ISO: u16 = 0x8827;
@@ -71,6 +72,35 @@ impl Exif {
     pub fn exposure_bias(&self) -> Option<f64> {
         self.get(tag::EXPOSURE_BIAS)?.first()
     }
+}
+
+/// The EXIF orientation (1–8; 1 is upright, 6 and 8 are portrait) from the first
+/// bytes of a JPEG. The tag sits in IFD0 right after the header, so a few KB do,
+/// although the whole APP1 segment (with its embedded thumbnail) is far longer.
+pub fn orientation_from_head(head: &[u8]) -> Option<u16> {
+    if head.get(..2)? != [0xFF, 0xD8] {
+        return None;
+    }
+    let mut pos = 2;
+    while pos + 4 <= head.len() {
+        if head[pos] != 0xFF {
+            return None;
+        }
+        let marker = head[pos + 1];
+        let len = u16::from_be_bytes([head[pos + 2], head[pos + 3]]) as usize;
+        if marker == 0xE1 {
+            let body = &head[pos + 4..(pos + 2 + len).min(head.len())];
+            if let Some(tiff) = body.strip_prefix(b"Exif\0\0") {
+                let o = from_tiff(tiff)?.get(tag::ORIENTATION)?.first()? as u16;
+                return (1..=8).contains(&o).then_some(o);
+            }
+        }
+        if marker == 0xDA {
+            return None;
+        }
+        pos += 2 + len;
+    }
+    None
 }
 
 /// EXIF from the start of a JPEG file, if it has an APP1 Exif segment there.
@@ -225,6 +255,49 @@ impl R<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A JPEG start: SOI, then an APP1 claiming 60 KB, of which only the head is here.
+    fn head_with_orientation(le: bool, o: u16) -> Vec<u8> {
+        let mut t: Vec<u8> = if le { b"II*\0".to_vec() } else { b"MM\0*".to_vec() };
+        let u16b = |v: u16| if le { v.to_le_bytes() } else { v.to_be_bytes() };
+        let u32b = |v: u32| if le { v.to_le_bytes() } else { v.to_be_bytes() };
+        t.extend(u32b(8));
+        t.extend(u16b(2));
+        // Make: ASCII, 9 bytes at offset 200 (past the cut); Orientation: SHORT inline.
+        t.extend(u16b(0x010F));
+        t.extend(u16b(2));
+        t.extend(u32b(9));
+        t.extend(u32b(200));
+        t.extend(u16b(0x0112));
+        t.extend(u16b(3));
+        t.extend(u32b(1));
+        t.extend(u16b(o));
+        t.extend([0, 0]);
+        t.extend(u32b(0));
+        let mut j = vec![0xFF, 0xD8, 0xFF, 0xE1];
+        j.extend(60_000u16.to_be_bytes());
+        j.extend(b"Exif\0\0");
+        j.extend(t);
+        j
+    }
+
+    #[test]
+    fn orientation_from_a_cut_off_header() {
+        assert_eq!(orientation_from_head(&head_with_orientation(true, 6)), Some(6));
+        assert_eq!(orientation_from_head(&head_with_orientation(false, 8)), Some(8));
+        assert_eq!(orientation_from_head(&head_with_orientation(true, 1)), Some(1));
+        assert_eq!(orientation_from_head(&head_with_orientation(true, 0)), None);
+        assert_eq!(orientation_from_head(&head_with_orientation(true, 9)), None);
+        let h = head_with_orientation(true, 6);
+        assert_eq!(orientation_from_head(&h[..20]), None);
+        assert_eq!(orientation_from_head(b"RIFF"), None);
+        assert_eq!(orientation_from_head(&[]), None);
+        // An APP0 (JFIF) before the APP1 is skipped over.
+        let mut jfif = vec![0xFF, 0xD8, 0xFF, 0xE0, 0, 16];
+        jfif.extend([0u8; 14]);
+        jfif.extend(&h[2..]);
+        assert_eq!(orientation_from_head(&jfif), Some(6));
+    }
 
     /// A little-endian TIFF with ISO 800, bias −2/3 and a Fujifilm note with two tags.
     fn sample() -> Vec<u8> {

@@ -1,5 +1,6 @@
 package dev.chris.xt200companion.ui.remote
 
+import androidx.compose.material3.Button
 import androidx.compose.ui.draw.clip
 
 import androidx.compose.material.icons.rounded.CenterFocusStrong
@@ -100,7 +101,9 @@ private const val PICTURE_ASPECT = 3f / 2f
 
 @Composable
 fun RemoteScreen(cameras: CameraRepository, onBack: () -> Unit) {
-    val session = remember { cameras.startRemote() }
+    // Bumped by "Try again": a session that ended is replaced by a new one.
+    var attempt by rememberSaveable { mutableStateOf(0) }
+    val session = remember(attempt) { cameras.startRemote() }
 
     val status by session.status.collectAsStateWithLifecycle()
     val frame by session.frame.collectAsStateWithLifecycle()
@@ -150,12 +153,18 @@ fun RemoteScreen(cameras: CameraRepository, onBack: () -> Unit) {
                 LoadingIndicator()
                 Text(s.step, color = Color.White, style = MaterialTheme.typography.bodyLarge)
             }
-            is LiveStatus.Ended -> Text(
-                s.reason ?: "Live view ended.",
-                color = Color.White,
-                textAlign = TextAlign.Center,
-                modifier = Modifier.align(Alignment.Center).padding(32.dp),
-            )
+            is LiveStatus.Ended -> Column(
+                Modifier.align(Alignment.Center).padding(32.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(20.dp),
+            ) {
+                Text(
+                    (s.reason ?: "Live view ended.").replaceFirstChar { it.uppercase() },
+                    color = Color.White,
+                    textAlign = TextAlign.Center,
+                )
+                Button(onClick = { attempt++ }, modifier = Modifier.testTag("remote-retry")) { Text("Try again") }
+            }
             LiveStatus.Live -> {}
         }
 
@@ -169,7 +178,7 @@ fun RemoteScreen(cameras: CameraRepository, onBack: () -> Unit) {
                 Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back")
             }
             Spacer(Modifier.size(10.dp))
-            LivePill(status == LiveStatus.Live)
+            AnimatedVisibility(status == LiveStatus.Live, enter = fadeIn(), exit = fadeOut()) { LivePill(true) }
             Spacer(Modifier.weight(1f))
             state?.shotsLeft?.let {
                 Text("$it left", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.labelLarge)

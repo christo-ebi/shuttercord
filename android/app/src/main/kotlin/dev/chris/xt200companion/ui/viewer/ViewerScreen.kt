@@ -1,5 +1,6 @@
 package dev.chris.xt200companion.ui.viewer
 
+import androidx.compose.ui.graphics.Color
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.animateDpAsState
@@ -15,6 +16,9 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.activity.compose.BackHandler
+import androidx.compose.material.icons.rounded.PlayArrow
+import dev.chris.xt200companion.core.PhotoKind
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -91,6 +95,8 @@ fun ViewerScreen(
     var zoomed by remember { mutableStateOf(false) }
     var fullScreen by rememberSaveable { mutableStateOf(false) }
     val immersive = fullScreen || zoomed
+    // Back leaves full screen first, as in other photo viewers.
+    BackHandler(enabled = fullScreen) { fullScreen = false }
     val backdrop by produceState(cameras.cachedThumbnail(handle), handle) {
         value = cameras.cachedThumbnail(handle) ?: cameras.thumbnail(handle)
     }
@@ -166,6 +172,20 @@ private fun Page(
             }
         }
         if (preview == null) LoadingIndicator()
+        val kind by produceState<PhotoKind?>(null, handle) { value = cameras.photo(handle)?.kind }
+        if (kind == PhotoKind.MOVIE) VideoBadge()
+    }
+}
+
+/** Videos show their thumbnail; playing one needs the file on the phone. */
+@Composable
+private fun VideoBadge() {
+    Surface(shape = CircleShape, color = MaterialTheme.colorScheme.scrim.copy(alpha = 0.6f), contentColor = Color.White) {
+        Row(Modifier.padding(horizontal = 16.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+            Icon(Icons.Rounded.PlayArrow, null)
+            Spacer(Modifier.width(8.dp))
+            Text("Video · save it to the phone to play", style = MaterialTheme.typography.labelLarge)
+        }
     }
 }
 
@@ -205,7 +225,7 @@ private fun Details(cameras: CameraRepository, handle: Int, info: PhotoInfo?, on
         Column {
             Text(info?.name ?: " ", style = MaterialTheme.typography.headlineSmallEmphasized, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text(
-                info?.let(::summary) ?: " ",
+                info?.let { summary(it, upright = cameras.isPortrait(handle)) } ?: " ",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -255,8 +275,9 @@ private fun Stat(value: String?, label: String) {
 }
 
 /** "Sat 17 Oct 2026 · 09:00 · 6000 × 4000 · 11.2 MB". */
-private fun summary(i: PhotoInfo): String = buildList {
+private fun summary(i: PhotoInfo, upright: Boolean): String = buildList {
     i.captured?.let { runCatching { LocalDateTime.parse(it).format(DateTimeFormatter.ofPattern("EEE d MMM yyyy · HH:mm")) }.getOrNull() }?.let(::add)
-    if (i.width > 0u && i.height > 0u) add("${i.width} × ${i.height}")
+    // Sizes as the camera stores them; a photo held upright is the other way round.
+    if (i.width > 0u && i.height > 0u) add(if (upright) "${i.height} × ${i.width}" else "${i.width} × ${i.height}")
     add(if (i.size >= 1_000_000u) String.format(Locale.ROOT, "%.1f MB", i.size.toDouble() / 1_000_000) else "${(i.size.toLong() + 999) / 1000} kB")
 }.joinToString(" · ")

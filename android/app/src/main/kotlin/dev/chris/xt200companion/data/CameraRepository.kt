@@ -7,6 +7,7 @@ import android.content.IntentFilter
 import android.location.LocationManager
 import android.text.format.DateFormat
 import android.graphics.BitmapFactory
+import android.graphics.Matrix
 import android.os.SystemClock
 import android.os.Build
 import android.util.LruCache
@@ -23,6 +24,7 @@ import dev.chris.xt200companion.core.LocationFeed
 import dev.chris.xt200companion.core.ShareEvent
 import dev.chris.xt200companion.core.ShareListener
 import dev.chris.xt200companion.core.PhotoInfo
+import dev.chris.xt200companion.core.PhotoKind
 import dev.chris.xt200companion.core.SavedCamera
 import dev.chris.xt200companion.link.AndroidBleCentral
 import dev.chris.xt200companion.link.AndroidUsb
@@ -207,6 +209,7 @@ class CameraRepository(
     private var live: LiveSession? = null
     private val thumbs = LruCache<Int, ImageBitmap>(600)
     private val infos = LruCache<Int, PhotoInfo>(4000)
+    private val turns = LruCache<Int, Int>(4000)
 
     init {
         refreshSaved()
@@ -364,6 +367,7 @@ class CameraRepository(
         }
         thumbs.evictAll()
         infos.evictAll()
+        turns.evictAll()
     }
 
     // USB (USB CARD READER)
@@ -499,7 +503,8 @@ class CameraRepository(
         if (cam.photoCount() == 0u) return
         val info = guarded(cam) { cam.photo(1u) } ?: return
         val bytes = guarded(cam) { cam.preview(1u) } ?: return
-        val bitmap = withContext(Dispatchers.Default) { decodeBitmap(bytes, HERO_MAX) } ?: return
+        val turn = orientation(cam, 1)
+        val bitmap = withContext(Dispatchers.Default) { decodeBitmap(bytes, HERO_MAX, orientation = turn) } ?: return
         val seed = withContext(Dispatchers.Default) { themeColor(bitmap) }
         withContext(Dispatchers.IO) {
             runCatching { heroFile.outputStream().use { bitmap.compress(Bitmap.CompressFormat.JPEG, 88, it) } }
@@ -566,6 +571,10 @@ class CameraRepository(
                 for (root in MediaRoot.entries) MediaStoreSink(context, root).sweep()
             }
             val tracker = ImportTracker(_import)
+            // Wi-Fi power saving holds downloads to about a third of the link's speed.
+            val fast = context.getSystemService(android.net.wifi.WifiManager::class.java)
+                ?.createWifiLock(android.net.wifi.WifiManager.WIFI_MODE_FULL_LOW_LATENCY, "xt200:import")
+                ?.apply { setReferenceCounted(false); runCatching { acquire() } }
             _import.value = try {
                 val byDate = saving.layout != FolderLayout.Flat
                 ImportState.Done(cam.import(handles?.map { it.toUInt() }, byDate, sink, tracker, cancel))
@@ -577,6 +586,7 @@ class CameraRepository(
                 }
                 ImportState.Failed(e.sentence, copied)
             } finally {
+                runCatching { fast?.release() }
                 tracker.close()
                 importCancel = null
             }
@@ -836,7 +846,7 @@ class CameraRepository(
         thumbs.get(handle)?.let { return it }
         val cam = camera ?: return null
         val bytes = guarded(cam) { cam.thumbnail(handle.toUInt()) } ?: return null
-        val image = decode(bytes) ?: return null
+        val image = decode(bytes, orientation = orientation(cam, handle)) ?: return null
         thumbs.put(handle, image)
         return image
     }
@@ -847,12 +857,32 @@ class CameraRepository(
         return guarded(cam) { cam.photo(handle.toUInt()) }?.also { infos.put(handle, it) }
     }
 
-    /** A phone-sized JPEG of the photo, decoded. Its EXIF goes to [details]. */
+    /** Whether the photo was held upright (EXIF orientation 5–8), once known. */
+    fun isPortrait(handle: Int): Boolean = (turns.get(handle) ?: 1) >= 5
+
+    /**
+     * A phone-sized JPEG of the photo, decoded. Its EXIF goes to [details]. A video
+     * shows its thumbnail: the camera has no small copy of one, only the whole file.
+     */
     suspend fun preview(handle: Int): ImageBitmap? {
         val cam = camera ?: return null
+        if (photo(handle)?.kind == PhotoKind.MOVIE) return thumbnail(handle)
         val bytes = guarded(cam) { cam.preview(handle.toUInt()) } ?: return null
         withContext(Dispatchers.Default) { PhotoDetails.read(bytes) }?.let { details.put(handle, it) }
-        return decode(bytes, hardware = true)
+        return decode(bytes, hardware = true, orientation = orientation(cam, handle))
+    }
+
+    /**
+     * The photo's EXIF orientation (1 upright, 6 and 8 portrait), asked of the camera
+     * once per JPEG: its thumbnails and resized copies come unturned. 1 if unknown.
+     */
+    private suspend fun orientation(cam: Camera, handle: Int): Int {
+        turns.get(handle)?.let { return it }
+        val info = infos.get(handle) ?: guarded(cam) { cam.photo(handle.toUInt()) }?.also { infos.put(handle, it) }
+        if (info?.kind != PhotoKind.JPEG) return 1
+        val turn = guarded(cam) { cam.orientation(handle.toUInt()) }?.toInt() ?: return 1
+        turns.put(handle, turn)
+        return turn
     }
 
     private val details = LruCache<Int, PhotoDetails>(200)
@@ -874,6 +904,10 @@ class CameraRepository(
         null
     } catch (e: CameraException) {
         null
+    } catch (e: kotlinx.coroutines.CancellationException) {
+        // Also an IllegalStateException: a caller that stopped waiting (a thumbnail
+        // scrolled away). Not a released camera; let it cancel.
+        throw e
     } catch (e: IllegalStateException) {
         // A camera object already released: treat as gone.
         Diagnostics.warn("camera", "call on a released camera: ${e.message}")
@@ -885,16 +919,15 @@ class CameraRepository(
      * graphics memory: no 20 MB copy on the heap, no upload on first draw. The
      * many small thumbnails stay ordinary bitmaps.
      */
-    private suspend fun decode(bytes: ByteArray, hardware: Boolean = false): ImageBitmap? = withContext(Dispatchers.Default) {
-        decodeBitmap(bytes, PREVIEW_MAX, hardware)?.asImageBitmap()
-    }
+    private suspend fun decode(bytes: ByteArray, hardware: Boolean = false, orientation: Int = 1): ImageBitmap? =
+        withContext(Dispatchers.Default) { decodeBitmap(bytes, PREVIEW_MAX, hardware, orientation)?.asImageBitmap() }
 
     /**
      * Decode a JPEG no larger than [max] px on its long side (USB previews are
      * full-size originals). [hardware] bitmaps can be drawn but not read.
-     * Null for anything that isn't a picture.
+     * Turned upright by the EXIF [orientation]. Null for anything that isn't a picture.
      */
-    private fun decodeBitmap(bytes: ByteArray, max: Int, hardware: Boolean = false): Bitmap? {
+    private fun decodeBitmap(bytes: ByteArray, max: Int, hardware: Boolean = false, orientation: Int = 1): Bitmap? {
         if (bytes.isEmpty()) return null
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
@@ -903,9 +936,14 @@ class CameraRepository(
         while (maxOf(bounds.outWidth, bounds.outHeight) / (sample * 2) >= max) sample *= 2
         val opts = BitmapFactory.Options().apply {
             inSampleSize = sample
-            if (hardware) inPreferredConfig = Bitmap.Config.HARDWARE
+            // A hardware bitmap can't be turned: decode, turn, then move it over.
+            if (hardware && orientation == 1) inPreferredConfig = Bitmap.Config.HARDWARE
         }
-        return runCatching { BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts) }.getOrNull()
+        val decoded = runCatching { BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts) }.getOrNull() ?: return null
+        if (orientation == 1) return decoded
+        val turned = upright(decoded, orientation)
+        if (!hardware) return turned
+        return (turned.copy(Bitmap.Config.HARDWARE, false) ?: return turned).also { turned.recycle() }
     }
 
     private companion object {
@@ -929,3 +967,19 @@ class CameraRepository(
 /** "FUJIFILM X-T200" → "X-T200". */
 fun modelName(model: String): String =
     model.substringBefore('(').trim().removePrefix("FUJIFILM").trim().ifEmpty { model.trim() }
+
+/** [b] turned and/or mirrored as EXIF [orientation] (2–8) says. */
+internal fun upright(b: Bitmap, orientation: Int): Bitmap {
+    val m = Matrix()
+    when (orientation) {
+        2 -> m.postScale(-1f, 1f)
+        3 -> m.postRotate(180f)
+        4 -> m.postScale(1f, -1f)
+        5 -> { m.postRotate(90f); m.postScale(-1f, 1f) }
+        6 -> m.postRotate(90f)
+        7 -> { m.postRotate(-90f); m.postScale(-1f, 1f) }
+        8 -> m.postRotate(-90f)
+        else -> return b
+    }
+    return Bitmap.createBitmap(b, 0, 0, b.width, b.height, m, true).also { if (it !== b) b.recycle() }
+}

@@ -301,3 +301,23 @@ async fn a_full_card_lists_quickly() {
     assert!(newest.captured.unwrap().starts_with("2026-11"));
     cam.end_session().await;
 }
+
+#[tokio::test]
+async fn portrait_photos_report_their_orientation() {
+    for cam in [open_simulated_camera(8).await.unwrap(), open_simulated_usb_camera(8).await.unwrap()] {
+        let mut turned = Vec::new();
+        for h in 1..=cam.photo_count() {
+            let info = cam.photo(h).await.unwrap();
+            let o = cam.orientation(h).await.unwrap();
+            assert!((1..=8).contains(&o));
+            if o == 6 {
+                turned.push(info.name);
+            }
+        }
+        // DSCF0003 and DSCF0008 (every fifth from the third); the rest upright.
+        turned.sort();
+        assert_eq!(turned, ["DSCF0003.JPG", "DSCF0008.JPG"], "{turned:?}");
+        assert!(cam.orientation(cam.photo_count() + 1).await.is_err());
+        cam.end_session().await;
+    }
+}

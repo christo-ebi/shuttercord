@@ -128,11 +128,12 @@ class RoutingSink(private val photos: ImportSinkFfi, private val videos: ImportS
     override fun abort(relativePath: String) = pick(relativePath).abort(relativePath)
 }
 
-/** A human description of where imports go, e.g. `DCIM/X-T200/2026-11-21`. */
+/** A human description of where imports go, e.g. `DCIM/X-T200/2026-11-21` (today as the example day). */
 fun SaveTarget.describe(layout: FolderLayout, video: Boolean = false): String {
+    val today = java.time.LocalDate.now()
     val sub = when (layout) {
-        FolderLayout.ByDay -> "/2026-11-21"
-        FolderLayout.ByMonth -> "/2026-11"
+        FolderLayout.ByDay -> "/$today"
+        FolderLayout.ByMonth -> "/" + today.toString().take(7)
         FolderLayout.Flat -> ""
     }
     return when (this) {

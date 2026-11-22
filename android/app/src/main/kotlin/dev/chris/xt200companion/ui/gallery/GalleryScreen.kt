@@ -1,5 +1,8 @@
 package dev.chris.xt200companion.ui.gallery
 
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.runtime.LaunchedEffect
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
@@ -156,6 +159,7 @@ fun GalleryScreen(
     onConnectUsb: () -> Unit,
     onOpen: (Int) -> Unit,
     onDownload: (List<Int>) -> Unit,
+    scrollToTop: Int = 0,
 ) {
     val simulated by cameras.simulated.collectAsStateWithLifecycle()
     AnimatedContent(
@@ -164,7 +168,7 @@ fun GalleryScreen(
         label = "gallery",
     ) { connected ->
         if (connected && state is ConnectionState.Connected) {
-            Grid(cameras, state, onOpen, onDownload)
+            Grid(cameras, state, onOpen, onDownload, scrollToTop)
         } else {
             NotConnected(paired, state, usb !is UsbCamera.None || simulated, onConnect, onConnectUsb)
         }
@@ -177,8 +181,12 @@ private fun Grid(
     state: ConnectionState.Connected,
     onOpen: (Int) -> Unit,
     onDownload: (List<Int>) -> Unit,
+    scrollToTop: Int,
 ) {
     val count = state.photoCount
+    val gridState = rememberLazyGridState()
+    // Gallery tapped again while showing: back to the newest photos.
+    LaunchedEffect(scrollToTop) { if (scrollToTop > 0) gridState.animateScrollToItem(0) }
     val catalog by cameras.catalog.collectAsStateWithLifecycle()
     var filter by rememberSaveable { mutableStateOf(Filter.All) }
     val imported by cameras.imported.collectAsStateWithLifecycle()
@@ -199,7 +207,7 @@ private fun Grid(
     Box(Modifier.fillMaxSize()) {
         LazyVerticalGrid(
             columns = GridCells.Adaptive(108.dp),
-            state = rememberLazyGridState(),
+            state = gridState,
             contentPadding = PaddingValues(start = 12.dp, end = 12.dp, bottom = NavBarClearance + 72.dp),
             horizontalArrangement = Arrangement.spacedBy(4.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp),
@@ -410,8 +418,14 @@ private fun Badge(icon: androidx.compose.ui.graphics.vector.ImageVector?, text: 
 private fun NotConnected(paired: Boolean, state: ConnectionState, usbAvailable: Boolean, onConnect: () -> Unit, onConnectUsb: () -> Unit) {
     val spin = rememberInfiniteTransition(label = "spin")
     val angle by spin.animateFloat(0f, 360f, infiniteRepeatable(tween(14_000, easing = LinearEasing), RepeatMode.Restart), label = "angle")
+    // Centred when it fits; in landscape it scrolls, clear of the floating bar.
+    androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxSize().statusBarsPadding()) {
     Column(
-        Modifier.fillMaxSize().statusBarsPadding().padding(24.dp),
+        Modifier
+            .fillMaxWidth()
+            .verticalScroll(rememberScrollState())
+            .heightIn(min = maxHeight)
+            .padding(start = 24.dp, end = 24.dp, top = 24.dp, bottom = NavBarClearance + 24.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {
@@ -471,5 +485,6 @@ private fun NotConnected(paired: Boolean, state: ConnectionState, usbAvailable: 
             }
         }
         Spacer(Modifier.height(NavBarClearance))
+    }
     }
 }

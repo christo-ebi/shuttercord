@@ -114,6 +114,8 @@ pub(crate) fn camera_info(s: &Session) -> CameraInfo {
 
 /// Largest JPEG sent whole as a USB preview.
 const MAX_USB_PREVIEW: u32 = 40 * 1024 * 1024;
+/// Enough of a JPEG for its EXIF orientation (IFD0 follows the header).
+const ORIENTATION_HEAD: u32 = 4 * 1024;
 
 /// An open connection to a camera's gallery.
 #[derive(uniffi::Object)]
@@ -332,6 +334,22 @@ impl Camera {
         let real = self.real(handle)?;
         with_session(&self.session, move |s| {
             Box::pin(async move { Ok(s.thumbnail(real).await?) })
+        })
+        .await
+    }
+
+    /// How a JPEG should be turned to stand upright: its EXIF orientation (1–8; 1
+    /// upright, 6 and 8 portrait), read from the file's first few KB. The camera's
+    /// thumbnails and resized copies are stored unturned. 1 for anything without one.
+    pub async fn orientation(&self, handle: u32) -> Result<u16, CameraError> {
+        let real = self.real(handle)?;
+        with_session(&self.session, move |s| {
+            Box::pin(async move {
+                let mut head = Vec::with_capacity(ORIENTATION_HEAD as usize);
+                s.download_partial(real, 0, ORIENTATION_HEAD, &mut |c, _| head.extend_from_slice(c))
+                    .await?;
+                Ok(fx_proto::exif::orientation_from_head(&head).unwrap_or(1))
+            })
         })
         .await
     }
