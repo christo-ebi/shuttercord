@@ -271,8 +271,8 @@ impl CompanionCore {
                 progress.state(ConnectionState::JoiningWifi);
                 progress.state(ConnectionState::OpeningSession);
                 let mut s = fx_session::PtpSession::new(
-                    fx_transport::AnyTransport::Sim(fx_transport::sim::SimCamera::wifi_gallery(
-                        SIM_PHOTOS,
+                    fx_transport::AnyTransport::Sim(crate::fault::armed(
+                        fx_transport::sim::SimCamera::wifi_gallery(SIM_PHOTOS),
                     )),
                     Policy::default(),
                 );
@@ -315,6 +315,14 @@ impl CompanionCore {
     /// only when the camera asks for the time.
     pub fn set_clock_on_connect(&self, on: bool) {
         self.set_clock.store(on, Ordering::Relaxed);
+    }
+
+    /// Simulator only: the camera refuses the next `n` Bluetooth connections, as a
+    /// real one may right after a Wi-Fi session.
+    pub fn simulate_bluetooth_busy(&self, n: u32) {
+        if let Backend::Sim { ble } = &self.backend {
+            ble.refuse_next_connects(n);
+        }
     }
 
     pub fn is_simulated(&self) -> bool {
@@ -616,6 +624,25 @@ mod tests {
         // The link is free again for a Wi-Fi connect.
         let g = c.clone().connect_gallery(None, None).await.unwrap();
         g.end_session().await;
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_busy_camera_bluetooth_is_retried() {
+        let dir = store_dir("busy");
+        let c = CompanionCore::simulated(dir.clone());
+        c.clone().pair(5, None).await.unwrap();
+        // Clock sync: one refusal is absorbed by the retry.
+        c.simulate_bluetooth_busy(1);
+        c.clone().sync(None, None, None).await.unwrap();
+        // Connecting: same.
+        c.simulate_bluetooth_busy(1);
+        let g = c.clone().connect_gallery(None, None).await.unwrap();
+        g.end_session().await;
+        // Still refusing after the retry: a clear Bluetooth error.
+        c.simulate_bluetooth_busy(5);
+        let e = c.clone().connect_gallery(None, None).await.err().unwrap();
+        assert!(matches!(e, CameraError::Bluetooth { .. }), "{e:?}");
         std::fs::remove_dir_all(dir).unwrap();
     }
 

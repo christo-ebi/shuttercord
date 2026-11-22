@@ -172,6 +172,11 @@ class CameraRepository(
     private val _simulated = MutableStateFlow(prefs.getBoolean(KEY_SIMULATED, false))
     val simulated: StateFlow<Boolean> = _simulated.asStateFlow()
 
+    /** Simulator only: the camera's Bluetooth refuses the next [n] connections (tests). */
+    fun simulateBluetoothBusy(n: Int) {
+        if (_simulated.value) simCore.simulateBluetoothBusy(n.toUInt())
+    }
+
     /** Show a one-off message. */
     fun say(text: String) {
         _messages.tryEmit(text)
@@ -345,10 +350,9 @@ class CameraRepository(
     }
 
     private suspend fun replace(next: Camera?) {
-        camera?.let { old ->
-            runCatching { old.endSession() }
-            old.destroy()
-        }
+        // Not destroyed by hand: calls still in flight on other coroutines may use it.
+        // Ended, it answers Disconnected; it is freed once nothing refers to it.
+        camera?.let { old -> runCatching { old.endSession() } }
         camera = next
         catalogJob?.cancel()
         catalogJob = null
@@ -439,7 +443,8 @@ class CameraRepository(
         val count = cam.photoCount().toInt()
         val found = HashMap<Int, PhotoInfo>()
         for (h in 1..count) {
-            val info = infos.get(h) ?: guarded { cam.photo(h.toUInt()) } ?: continue
+            if (camera !== cam) return // disconnected or replaced
+            val info = infos.get(h) ?: guarded(cam) { cam.photo(h.toUInt()) } ?: continue
             infos.put(h, info)
             found[h] = info
             if (h % 8 == 0 || h == count) _catalog.value = HashMap(found)
@@ -484,8 +489,8 @@ class CameraRepository(
 
     private suspend fun refreshHero(cam: Camera) {
         if (cam.photoCount() == 0u) return
-        val info = guarded { cam.photo(1u) } ?: return
-        val bytes = guarded { cam.preview(1u) } ?: return
+        val info = guarded(cam) { cam.photo(1u) } ?: return
+        val bytes = guarded(cam) { cam.preview(1u) } ?: return
         val bitmap = withContext(Dispatchers.Default) { decodeBitmap(bytes, HERO_MAX) } ?: return
         val seed = withContext(Dispatchers.Default) { themeColor(bitmap) }
         withContext(Dispatchers.IO) {
@@ -822,7 +827,7 @@ class CameraRepository(
     suspend fun thumbnail(handle: Int): ImageBitmap? {
         thumbs.get(handle)?.let { return it }
         val cam = camera ?: return null
-        val bytes = guarded { cam.thumbnail(handle.toUInt()) } ?: return null
+        val bytes = guarded(cam) { cam.thumbnail(handle.toUInt()) } ?: return null
         val image = decode(bytes) ?: return null
         thumbs.put(handle, image)
         return image
@@ -831,13 +836,13 @@ class CameraRepository(
     suspend fun photo(handle: Int): PhotoInfo? {
         infos.get(handle)?.let { return it }
         val cam = camera ?: return null
-        return guarded { cam.photo(handle.toUInt()) }?.also { infos.put(handle, it) }
+        return guarded(cam) { cam.photo(handle.toUInt()) }?.also { infos.put(handle, it) }
     }
 
     /** A phone-sized JPEG of the photo, decoded. Its EXIF goes to [details]. */
     suspend fun preview(handle: Int): ImageBitmap? {
         val cam = camera ?: return null
-        val bytes = guarded { cam.preview(handle.toUInt()) } ?: return null
+        val bytes = guarded(cam) { cam.preview(handle.toUInt()) } ?: return null
         withContext(Dispatchers.Default) { PhotoDetails.read(bytes) }?.let { details.put(handle, it) }
         return decode(bytes)
     }
@@ -847,14 +852,23 @@ class CameraRepository(
     /** Exposure details from the photo's EXIF, once its [preview] has loaded (if the camera kept them). */
     fun details(handle: Int): PhotoDetails? = details.get(handle)
 
-    /** Camera refusals come back as null; a lost link moves the app to Failed. */
-    private suspend fun <T> guarded(call: suspend () -> T): T? = try {
+    /**
+     * Camera refusals come back as null; a lost link on the current camera moves the
+     * app to Failed. Errors from a camera that was already replaced are ignored.
+     */
+    private suspend fun <T> guarded(cam: Camera, call: suspend () -> T): T? = try {
         call()
     } catch (e: CameraException.Disconnected) {
-        replace(null)
-        _state.value = ConnectionState.Failed(e.sentence)
+        if (camera === cam) {
+            replace(null)
+            _state.value = ConnectionState.Failed(e.sentence)
+        }
         null
     } catch (e: CameraException) {
+        null
+    } catch (e: IllegalStateException) {
+        // A camera object already released: treat as gone.
+        Diagnostics.warn("camera", "call on a released camera: ${e.message}")
         null
     }
 

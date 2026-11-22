@@ -223,7 +223,7 @@ private fun headline(saved: SavedCamera?, state: ConnectionState, caption: Strin
     state is ConnectionState.Connecting -> "Connecting…" to state.step
     state is ConnectionState.Connected -> "${state.photoCount} photos\non the card" to
         (if (state.usb) "Connected by USB" else "Connected over Wi-Fi") + " · firmware ${state.info.firmware}"
-    state is ConnectionState.Failed -> "Couldn't connect" to state.message
+    state is ConnectionState.Failed -> "Not connected" to state.message
     caption != null -> "Latest shot" to caption
     else -> "Ready when\nyou are" to "Turn the camera on, then connect."
 }

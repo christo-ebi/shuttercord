@@ -39,6 +39,10 @@ pub const SERVE_WINDOW: Duration = Duration::from_secs(5);
 /// Silence after an answered request that ends the window early. The camera asked
 /// twice during pairing, so leave it room for a second request.
 const SERVE_QUIET: Duration = Duration::from_millis(1500);
+/// A Bluetooth connect that fails faster than this was refused, not timed out.
+const BUSY_REFUSAL: Duration = Duration::from_secs(3);
+/// Pause before connecting again after a refusal.
+const BUSY_RETRY_PAUSE: Duration = Duration::from_secs(2);
 /// How long the camera gets to bring its Wi-Fi up after a BLE function request.
 pub const WAKE_TIMEOUT: Duration = Duration::from_secs(20);
 
@@ -210,7 +214,20 @@ pub async fn connect_paired<C: BleCentral>(
         pairing.model, pairing.address
     ));
     let started = Instant::now();
-    let cam = CameraBle::new(central.connect(&pairing.address).await?);
+    let link = match central.connect(&pairing.address).await {
+        Ok(link) => link,
+        // Refused straight away: the camera's Bluetooth is busy (e.g. just after a
+        // Wi-Fi session). A camera that is off or away fails slowly instead, so
+        // that is not retried.
+        Err(e) if started.elapsed() < BUSY_REFUSAL => {
+            tracing::warn!(error = %e, "Bluetooth connect refused at once; retrying");
+            say("The camera's Bluetooth is busy; trying again…");
+            tokio::time::sleep(BUSY_RETRY_PAUSE).await;
+            central.connect(&pairing.address).await?
+        }
+        Err(e) => return Err(e.into()),
+    };
+    let cam = CameraBle::new(link);
     tracing::info!(
         secs = format!("{:.2}", started.elapsed().as_secs_f32()),
         "Bluetooth connected"

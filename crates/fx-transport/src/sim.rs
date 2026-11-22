@@ -26,8 +26,23 @@ pub struct SimObject {
     pub thumb: Vec<u8>,
 }
 
+/// A way for the simulated camera to misbehave, to test recovery. Counted on
+/// GetPartialObject, which only imports use.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SimFault {
+    /// The link drops (Wi-Fi gone, cable pulled) when the `n`-th chunk is asked for.
+    DisconnectOnChunk(u32),
+    /// The camera stops answering from the `n`-th chunk on (a frozen camera).
+    StallOnChunk(u32),
+}
+
 pub struct SimCamera {
     pub objects: Vec<SimObject>,
+    /// Misbehave on purpose (tests).
+    pub fault: Option<SimFault>,
+    chunks: u32,
+    /// Set once a fault has fired: the link is dead or the camera mute.
+    broken: Option<SimFault>,
     pub battery: u8,
     session: Option<u32>,
     outbox: VecDeque<u8>,
@@ -152,6 +167,9 @@ impl SimCamera {
             controls: remote_controls(),
             events: Vec::new(),
             capture: None,
+            fault: None,
+            chunks: 0,
+            broken: None,
         };
         cam.reset_fuji_state();
         cam
@@ -491,12 +509,33 @@ fn has_data_out(code: u16) -> bool {
 
 impl PtpTransport for SimCamera {
     async fn send(&mut self, data: &[u8]) -> Result<(), TransportError> {
+        match self.broken {
+            Some(SimFault::DisconnectOnChunk(_)) => return Err(TransportError::Disconnected),
+            Some(SimFault::StallOnChunk(_)) => return Ok(()), // swallowed; no answer comes
+            None => {}
+        }
         let header =
             ContainerHeader::decode(data).map_err(|e| TransportError::Usb(e.to_string()))?;
         match header.kind {
             ContainerKind::Command => {
                 let cmd =
                     Container::decode(data).map_err(|e| TransportError::Usb(e.to_string()))?;
+                if cmd.code == op::GET_PARTIAL_OBJECT {
+                    self.chunks += 1;
+                    if let Some(f) = self.fault {
+                        let n = match f {
+                            SimFault::DisconnectOnChunk(n) | SimFault::StallOnChunk(n) => n,
+                        };
+                        if self.chunks >= n {
+                            self.broken = Some(f);
+                            self.outbox.clear();
+                            return match f {
+                                SimFault::DisconnectOnChunk(_) => Err(TransportError::Disconnected),
+                                SimFault::StallOnChunk(_) => Ok(()),
+                            };
+                        }
+                    }
+                }
                 if has_data_out(cmd.code) {
                     self.pending = Some(cmd);
                 } else {
@@ -518,6 +557,9 @@ impl PtpTransport for SimCamera {
     }
 
     async fn recv(&mut self) -> Result<Vec<u8>, TransportError> {
+        if let Some(SimFault::DisconnectOnChunk(_)) = self.broken {
+            return Err(TransportError::Disconnected);
+        }
         if self.outbox.is_empty() {
             return Err(TransportError::Timeout);
         }

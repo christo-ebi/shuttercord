@@ -476,4 +476,61 @@ mod tests {
         drop(c.guard());
         assert!(c.is_cancelled());
     }
+
+    /// A simulated gallery of `n` photos that runs into `fault`.
+    async fn faulty(n: u32, fault: fx_transport::sim::SimFault) -> Arc<crate::Camera> {
+        let mut sim = fx_transport::sim::SimCamera::wifi_gallery(n);
+        sim.fault = Some(fault);
+        crate::Camera::simulated_from(sim, &crate::ProgressSink::default())
+            .await
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_dropped_link_keeps_whole_files_and_reports_disconnected() {
+        let cam = faulty(5, fx_transport::sim::SimFault::DisconnectOnChunk(3)).await;
+        let store = FileStore::new("drop");
+        let r = cam
+            .import(
+                None,
+                false,
+                store.clone(),
+                Arc::new(Events::default()),
+                ImportCancel::new(),
+            )
+            .await;
+        assert!(matches!(r, Err(CameraError::Disconnected { .. })), "{r:?}");
+        // The two finished files are published; the broken one is thrown away.
+        assert_eq!(store.published.lock().unwrap().len(), 2);
+        assert_eq!(store.aborted.lock().unwrap().len(), 1);
+        // The camera stays usable as an object: further calls fail cleanly.
+        assert!(matches!(
+            cam.thumbnail(1).await,
+            Err(CameraError::Disconnected { .. })
+        ));
+        cam.end_session().await;
+        std::fs::remove_dir_all(&store.dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_frozen_camera_ends_the_import_with_an_error() {
+        let cam = faulty(4, fx_transport::sim::SimFault::StallOnChunk(2)).await;
+        let store = FileStore::new("freeze");
+        let r = tokio::time::timeout(
+            std::time::Duration::from_secs(30),
+            cam.import(
+                None,
+                false,
+                store.clone(),
+                Arc::new(Events::default()),
+                ImportCancel::new(),
+            ),
+        )
+        .await
+        .expect("import must not hang on a frozen camera");
+        assert!(r.is_err(), "{r:?}");
+        assert_eq!(store.published.lock().unwrap().len(), 1);
+        assert_eq!(store.aborted.lock().unwrap().len(), 1);
+        std::fs::remove_dir_all(&store.dir).unwrap();
+    }
 }

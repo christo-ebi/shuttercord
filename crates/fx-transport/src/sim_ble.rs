@@ -35,6 +35,8 @@ struct State {
     paired: Option<[u8; 4]>,
     writes: Vec<(u128, Vec<u8>)>,
     wifi_requests: u32,
+    /// Connections to refuse before accepting again (a busy camera; tests).
+    refuse: u32,
 }
 
 /// The camera, shared by the central and every link to it.
@@ -94,6 +96,11 @@ impl SimBle {
         self.state.lock().unwrap().pairing_mode = true;
     }
 
+    /// Refuse the next `n` connections, as a camera still busy after Wi-Fi might.
+    pub fn refuse_next_connects(&self, n: u32) {
+        self.state.lock().unwrap().refuse = n;
+    }
+
     pub fn pairing_mode(&self) -> bool {
         self.state.lock().unwrap().pairing_mode
     }
@@ -122,6 +129,15 @@ impl BleCentral for SimBle {
     async fn connect(&self, address: &str) -> Result<SimBleLink, BleError> {
         if !address.eq_ignore_ascii_case(SIM_ADDRESS) {
             return Err(BleError::DeviceNotFound(address.into()));
+        }
+        {
+            let mut st = self.state.lock().unwrap();
+            if st.refuse > 0 {
+                st.refuse -= 1;
+                return Err(BleError::Stack(
+                    "simulated: the camera refused the connection".into(),
+                ));
+            }
         }
         Ok(SimBleLink {
             cam: self.clone(),

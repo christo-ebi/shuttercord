@@ -57,6 +57,7 @@ class SimulatedCameraTest {
             cameras.setShareLocation(false)
             cameras.forget()
             cameras.forgetImported()
+            dev.chris.xt200companion.core.setSimulatedFault(dev.chris.xt200companion.core.SimulatedFault.None)
             val app = rule.activity.application as XtApplication
             app.settings.update { it.copy(mode = dev.chris.xt200companion.data.ThemeMode.System) }
             app.settings.updateSaving { dev.chris.xt200companion.data.Saving() }
@@ -328,5 +329,49 @@ class SimulatedCameraTest {
         rule.waitUntilExactlyOneExists(hasText("46 new"), timeoutMillis = 5_000)
         rule.onNodeWithText("Import new photos").performScrollTo().performClick()
         rule.waitUntilExactlyOneExists(hasText("46 photos imported"), timeoutMillis = 60_000)
+    }
+
+    /** The link drops mid-import: whole files are kept, reconnecting finishes the job. */
+    @Test
+    fun importSurvivesADroppedLink() {
+        clearImported()
+        pairSimulated()
+        dev.chris.xt200companion.core.setSimulatedFault(dev.chris.xt200companion.core.SimulatedFault.DropDuringImport(5u))
+        rule.onNodeWithText("Import new photos").performScrollTo().performClick()
+        rule.waitUntilExactlyOneExists(hasText("Import interrupted"), timeoutMillis = 60_000)
+        rule.waitUntilExactlyOneExists(hasText("4 photos were saved before that.", substring = true), timeoutMillis = 2_000)
+        rule.onNodeWithText("Done").performClick()
+        rule.waitUntilExactlyOneExists(hasText("Not connected"), timeoutMillis = 5_000)
+
+        rule.onNodeWithTag("main-action").performClick()
+        rule.waitUntilExactlyOneExists(hasText("Open gallery"), timeoutMillis = 15_000)
+        rule.onNodeWithText("Import new photos").performScrollTo().performClick()
+        rule.waitUntilExactlyOneExists(hasText("44 photos imported"), timeoutMillis = 60_000)
+    }
+
+    /** The camera freezes mid-import: the import ends with an error instead of hanging. */
+    @Test
+    fun importEndsWhenTheCameraFreezes() {
+        clearImported()
+        pairSimulated()
+        dev.chris.xt200companion.core.setSimulatedFault(dev.chris.xt200companion.core.SimulatedFault.FreezeDuringImport(3u))
+        rule.onNodeWithText("Import new photos").performScrollTo().performClick()
+        rule.waitUntilExactlyOneExists(hasText("Import interrupted"), timeoutMillis = 60_000)
+        rule.onNodeWithText("Done").performClick()
+        rule.onNodeWithTag("main-action").performClick()
+        rule.waitUntilExactlyOneExists(hasText("Open gallery"), timeoutMillis = 15_000)
+    }
+
+    /** The camera's Bluetooth is busy (as right after Wi-Fi): clock sync and connect retry by themselves. */
+    @Test
+    fun busyBluetoothIsRetried() {
+        pairSimulated()
+        val cameras = (rule.activity.application as XtApplication).cameras
+        cameras.simulateBluetoothBusy(1)
+        rule.onNodeWithText("Sync now").performScrollTo().performClick()
+        rule.waitUntilExactlyOneExists(hasText("Camera clock set from this phone"), timeoutMillis = 30_000)
+        cameras.simulateBluetoothBusy(1)
+        rule.onNodeWithTag("main-action").performScrollTo().performClick()
+        rule.waitUntilExactlyOneExists(hasText("Open gallery"), timeoutMillis = 30_000)
     }
 }

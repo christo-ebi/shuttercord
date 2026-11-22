@@ -211,10 +211,16 @@ impl Camera {
         photos: u32,
         progress: &ProgressSink,
     ) -> Result<Arc<Self>, CameraError> {
-        let mut s = PtpSession::new(
-            AnyTransport::Sim(fx_transport::sim::SimCamera::wifi_gallery(photos)),
-            Policy::default(),
-        );
+        let sim = crate::fault::armed(fx_transport::sim::SimCamera::wifi_gallery(photos));
+        Self::simulated_from(sim, progress).await
+    }
+
+    /// A simulated Wi-Fi gallery over the given simulated camera (e.g. with a fault).
+    pub(crate) async fn simulated_from(
+        sim: fx_transport::sim::SimCamera,
+        progress: &ProgressSink,
+    ) -> Result<Arc<Self>, CameraError> {
+        let mut s = PtpSession::new(AnyTransport::Sim(sim), Policy::default());
         s.open_fuji_wifi().await?;
         Self::enter_gallery(s, None, progress).await
     }
@@ -263,7 +269,9 @@ pub async fn open_usb_camera(fd: i32, label: String) -> Result<Arc<Camera>, Came
 pub async fn open_simulated_usb_camera(photos: u32) -> Result<Arc<Camera>, CameraError> {
     shielded(async move {
         let s = PtpSession::new(
-            AnyTransport::Sim(fx_transport::sim::SimCamera::new(photos)),
+            AnyTransport::Sim(crate::fault::armed(fx_transport::sim::SimCamera::new(
+                photos,
+            ))),
             Policy::default(),
         );
         Camera::open_listed(s).await

@@ -23,6 +23,7 @@ mod ble;
 mod camera;
 mod companion;
 mod error;
+mod fault;
 mod import;
 mod live;
 mod log;
@@ -41,6 +42,7 @@ pub use companion::{
     CompanionCore, GeoLocation, LocationFeed, SavedCamera, ShareEvent, ShareListener, SyncReport,
 };
 pub use error::{CameraError, PlatformError};
+pub use fault::{SimulatedFault, set_simulated_fault};
 pub use import::{
     ImportCancel, ImportEvent, ImportFailure, ImportListener, ImportSinkFfi, ImportSummary,
 };
