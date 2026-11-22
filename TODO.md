@@ -44,7 +44,10 @@ the App Store listing and FUJIFILM's wireless guide on 2026-11-21.
   (CompanionDeviceManager association).
 - [x] USB import (A7, 0.5.0): USB CARD READER over the cable, permission, unplug
   handling; tested with the simulator only. **Check on the real camera and phone.**
-- [ ] USB webcam (A8): first check whether the phone supports external UVC cameras.
+- [ ] USB webcam (A8): the test phone (Motorola edge 50 fusion) has USB host but
+  no `android.hardware.camera.external`, so the camera can't become a webcam for
+  other apps there. Possible instead: live view in this app over the cable (PTP,
+  as FUJIFILM X Webcam does for the X-T200).
 - [x] Baseline profile (`baselineprofile/`, regenerate with `./gradlew :app:generateReleaseBaselineProfile`).
 - [ ] Macrobenchmark for start-up and gallery scrolling, measured on a real phone (the emulator renders in software).
 - [ ] Two different photos with the same name *and* size, one already imported from an earlier card, are still treated as the same file (the import index keys on name + size).
@@ -54,10 +57,24 @@ the App Store listing and FUJIFILM's wireless guide on 2026-11-21.
 - [ ] Zoom to full resolution in the viewer (now limited to the phone-sized
   preview).
 
+## Found testing on a real phone (2026-11-22)
+
+- [ ] Wi-Fi imports run at ~2.2 MB/s on the phone (with a low-latency Wi-Fi lock;
+  1.5 without) against 4.4 MB/s from a laptop. Find the per-file overhead.
+- [ ] Joining the camera's network takes Android 15–30 s (scanning).
+- [ ] After a Wi-Fi session, or while its screen sleeps, the camera stops answering
+  over Bluetooth until woken (half-press). Location sharing retries every ~40 s;
+  reconnect as soon as it advertises (autoConnect or a scan) instead.
+- [ ] Remote: the ISO row doesn't highlight the camera's current value (readout
+  says ISO 12800 in P mode); the shutter looks active while disabled.
+- [ ] The phone caps apps at 120 Hz although the screen does 144 Hz; apps can't
+  read the cap.
+
 ## Check on the real camera
 
-- [ ] Location sharing: do new photos get EXIF GPS? Is the unprompted send after
-  10 s needed, or harmful? What is the battery cost of the always-on link?
+- [x] Location sharing: new photos get EXIF GPS (latitude, longitude, altitude,
+  time; checked 2026-11-22). Still open: is the unprompted send after 10 s needed,
+  and the battery cost of the always-on link?
 - [ ] Sync now after a Wi-Fi session: does the automatic retry fix the "fails
   once"? If not, capture the error text or logcat.
 - [ ] Gallery connect while location sharing is on: is the 0.8 s Bluetooth
