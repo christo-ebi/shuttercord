@@ -1,5 +1,6 @@
 package dev.chris.xt200companion.ui.home
 
+import androidx.compose.material.icons.rounded.PhotoCamera
 import android.text.format.DateUtils
 import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.layout.Arrangement
@@ -159,6 +160,28 @@ fun LocationCard(location: LocationState, actions: HomeActions) {
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+        }
+    }
+}
+
+@Composable
+fun ShutterCard(connected: Boolean, actions: HomeActions) {
+    StatusCard {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+            ShapeBadge(Icons.Rounded.PhotoCamera, MaterialShapes.Clover4Leaf, size = 44.dp)
+            Column(Modifier.weight(1f)) {
+                Text("Bluetooth shutter", style = MaterialTheme.typography.titleMedium)
+                Text(
+                    if (connected) "Disconnect Wi-Fi to use it" else "Take photos without Wi-Fi or live view",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            FilledTonalButton(
+                onClick = actions.onShutter,
+                enabled = !connected,
+                modifier = Modifier.testTag("open-shutter"),
+            ) { Text("Open") }
         }
     }
 }

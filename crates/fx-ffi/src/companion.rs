@@ -81,20 +81,86 @@ impl From<GeoLocation> for fx_flow::geotag::Fix {
     }
 }
 
-/// The phone's latest location, for [`CompanionCore::share_location`]. Kotlin
-/// sets it from its location updates; the sharing link sends it on.
+/// Clears a link's "up" flag when dropped.
+struct LinkDown<'a>(&'a std::sync::atomic::AtomicBool);
+
+impl Drop for LinkDown<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, std::sync::atomic::Ordering::Release);
+    }
+}
+
+/// Remote Release over Bluetooth (no Wi-Fi, no live view).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum ShutterAction {
+    /// Let go after a press or a half-press.
+    Release,
+    /// Full press: take a photo.
+    Press,
+    /// Half-press: focus.
+    Focus,
+}
+
+impl From<ShutterAction> for fx_proto::ble_payload::ShutterAction {
+    fn from(a: ShutterAction) -> Self {
+        match a {
+            ShutterAction::Release => Self::Release,
+            ShutterAction::Press => Self::Press,
+            ShutterAction::Focus => Self::Focus,
+        }
+    }
+}
+
+impl From<fx_proto::ble_payload::ShutterAction> for ShutterAction {
+    fn from(a: fx_proto::ble_payload::ShutterAction) -> Self {
+        use fx_proto::ble_payload::ShutterAction as A;
+        match a {
+            A::Release => Self::Release,
+            A::Press => Self::Press,
+            A::Focus => Self::Focus,
+        }
+    }
+}
+
+/// What the Bluetooth link to the camera ([`CompanionCore::share_location`])
+/// carries: the phone's latest location, which Kotlin sets from its location
+/// updates, and Remote Release presses.
 #[derive(uniffi::Object)]
 pub struct LocationFeed {
     tx: tokio::sync::watch::Sender<Option<fx_flow::geotag::Fix>>,
+    shutter_tx: tokio::sync::mpsc::UnboundedSender<fx_flow::geotag::ShutterRequest>,
+    /// Held by the running link (one at a time).
+    shutter_rx:
+        tokio::sync::Mutex<tokio::sync::mpsc::UnboundedReceiver<fx_flow::geotag::ShutterRequest>>,
+    /// The link is connected and registered.
+    link_up: std::sync::atomic::AtomicBool,
 }
 
 #[uniffi::export]
 impl LocationFeed {
     #[uniffi::constructor]
     pub fn new() -> Arc<Self> {
+        let (shutter_tx, shutter_rx) = tokio::sync::mpsc::unbounded_channel();
         Arc::new(Self {
             tx: tokio::sync::watch::channel(None).0,
+            shutter_tx,
+            shutter_rx: tokio::sync::Mutex::new(shutter_rx),
+            link_up: std::sync::atomic::AtomicBool::new(false),
         })
+    }
+
+    /// Remote Release: send `action` over the Bluetooth link. False (nothing sent)
+    /// while the link isn't connected; a press is never kept for later.
+    pub fn shutter(&self, action: ShutterAction) -> bool {
+        if !self.link_up.load(std::sync::atomic::Ordering::Acquire) {
+            return false;
+        }
+        self.shutter_tx
+            .send(fx_flow::geotag::ShutterRequest {
+                action: action.into(),
+                at: tokio::time::Instant::now(),
+            })
+            .is_ok()
     }
 
     /// A new location. Ignored if it is outside ±90/±180.
@@ -123,6 +189,8 @@ pub enum ShareEvent {
     TimeSet,
     /// A location went to the camera; `asked`: in answer to its request.
     Sent { location: GeoLocation, asked: bool },
+    /// A Remote Release action reached the camera.
+    Shutter { action: ShutterAction },
 }
 
 /// Receives [`ShareEvent`]s (Kotlin). Called from Rust worker threads.
@@ -147,6 +215,7 @@ impl From<fx_flow::geotag::ShareEvent> for ShareEvent {
                 },
                 asked,
             },
+            E::Shutter(a) => Self::Shutter { action: a.into() },
         }
     }
 }
@@ -440,7 +509,14 @@ impl CompanionCore {
         abortable(async move {
             let pairing = self.pairing(address.as_deref())?;
             let mut fixes = feed.tx.subscribe();
+            let mut shutter = feed.shutter_rx.lock().await;
+            let up = &feed.link_up;
+            // Down again however this ends: error, return or cancellation.
+            let _down = LinkDown(up);
             let mut on_event = move |e: fx_flow::geotag::ShareEvent| {
+                if e == fx_flow::geotag::ShareEvent::Connected {
+                    up.store(true, std::sync::atomic::Ordering::Release);
+                }
                 if let Some(l) = &listener {
                     l.on_event(e.into());
                 }
@@ -452,6 +528,7 @@ impl CompanionCore {
                         &FfiCentral(central.clone()),
                         &pairing,
                         &mut fixes,
+                        &mut shutter,
                         &mut on_event,
                         &mut say,
                     )
@@ -464,6 +541,7 @@ impl CompanionCore {
                         &ble,
                         &pairing,
                         &mut fixes,
+                        &mut shutter,
                         &mut on_event,
                         &mut say,
                     )
@@ -621,6 +699,15 @@ mod tests {
             location: here,
             asked: true
         }));
+        // Stopped (the task ends a moment after the abort): the shutter then
+        // refuses rather than queueing a press for later.
+        for _ in 0..100 {
+            if !feed.shutter(ShutterAction::Release) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(!feed.shutter(ShutterAction::Press));
         // The link is free again for a Wi-Fi connect.
         let g = c.clone().connect_gallery(None, None).await.unwrap();
         g.end_session().await;

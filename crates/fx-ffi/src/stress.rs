@@ -61,8 +61,14 @@ async fn a_messy_card_lists_imports_and_reimports() {
         let _ = cam.preview(h).await;
     }
     for bad in [0, n + 1, u32::MAX] {
-        assert!(matches!(cam.photo(bad).await, Err(CameraError::Failed { .. })));
-        assert!(matches!(cam.thumbnail(bad).await, Err(CameraError::Failed { .. })));
+        assert!(matches!(
+            cam.photo(bad).await,
+            Err(CameraError::Failed { .. })
+        ));
+        assert!(matches!(
+            cam.thumbnail(bad).await,
+            Err(CameraError::Failed { .. })
+        ));
     }
     // A camera clock that was never set gives no date rather than year 0.
     let mut undated = 0;
@@ -78,12 +84,32 @@ async fn a_messy_card_lists_imports_and_reimports() {
     assert_eq!((r.copied, r.skipped, r.failed.len()), (13, 0, 0), "{r:?}");
     let names = published(&store);
     // Same name, same size, same day: both kept, the older under the camera's name.
-    assert!(names.contains(&"2026-10-17/DSCF0001.JPG".to_string()), "{names:?}");
-    assert!(names.contains(&"2026-10-17/DSCF0001-2.JPG".to_string()), "{names:?}");
-    assert!(names.contains(&"undated/DSCF0003.JPG".to_string()), "{names:?}");
-    assert!(names.contains(&"undated/DSCF0004.JPG".to_string()), "{names:?}");
-    assert!(names.iter().all(|n| n.rsplit('/').next().unwrap().len() <= 200), "{names:?}");
-    assert_eq!(store.published.lock().unwrap()["2026-10-18/DSCF0005.JPG"], 0);
+    assert!(
+        names.contains(&"2026-10-17/DSCF0001.JPG".to_string()),
+        "{names:?}"
+    );
+    assert!(
+        names.contains(&"2026-10-17/DSCF0001-2.JPG".to_string()),
+        "{names:?}"
+    );
+    assert!(
+        names.contains(&"undated/DSCF0003.JPG".to_string()),
+        "{names:?}"
+    );
+    assert!(
+        names.contains(&"undated/DSCF0004.JPG".to_string()),
+        "{names:?}"
+    );
+    assert!(
+        names
+            .iter()
+            .all(|n| n.rsplit('/').next().unwrap().len() <= 200),
+        "{names:?}"
+    );
+    assert_eq!(
+        store.published.lock().unwrap()["2026-10-18/DSCF0005.JPG"],
+        0
+    );
     // The sink hears each file's capture time, so the app's import history keeps
     // the two DSCF0002s (one name, two times) apart; undated files say so.
     let mut card = Vec::new();
@@ -92,7 +118,10 @@ async fn a_messy_card_lists_imports_and_reimports() {
     }
     {
         let at = store.captured.lock().unwrap();
-        let (one, two) = (&at["2026-10-17/DSCF0002.JPG"], &at["2026-10-17/DSCF0002-2.JPG"]);
+        let (one, two) = (
+            &at["2026-10-17/DSCF0002.JPG"],
+            &at["2026-10-17/DSCF0002-2.JPG"],
+        );
         assert!(one.is_some() && two.is_some() && one != two, "{at:?}");
         assert_eq!(at["undated/DSCF0003.JPG"], None);
         let mut seen: Vec<_> = at.values().cloned().collect();
@@ -127,7 +156,10 @@ async fn an_empty_card_is_fine() {
     assert!(cam.photo(1).await.is_err());
     let store = FileStore::new("empty");
     let r = import_all(&cam, true, store.clone()).await;
-    assert_eq!((r.copied, r.skipped, r.failed.len(), r.cancelled), (0, 0, 0, false));
+    assert_eq!(
+        (r.copied, r.skipped, r.failed.len(), r.cancelled),
+        (0, 0, 0, false)
+    );
     cam.end_session().await;
 
     let cam = open_simulated_camera(0).await.unwrap();
@@ -186,7 +218,10 @@ async fn many_connections_in_a_row() {
         } else {
             cam.end_session().await;
             // Ended: calls fail cleanly, and ending twice is harmless.
-            assert!(matches!(cam.photo(1).await, Err(CameraError::Disconnected { .. })));
+            assert!(matches!(
+                cam.photo(1).await,
+                Err(CameraError::Disconnected { .. })
+            ));
             cam.end_session().await;
         }
     }
@@ -278,12 +313,23 @@ async fn failing_storage_fails_single_files_only() {
         begins: AtomicUsize::new(0),
     });
     let r = cam
-        .import(None, true, false, store, Arc::new(Events::default()), ImportCancel::new())
+        .import(
+            None,
+            true,
+            false,
+            store,
+            Arc::new(Events::default()),
+            ImportCancel::new(),
+        )
         .await
         .unwrap();
     assert_eq!(r.copied, 2, "{r:?}");
     assert_eq!(r.failed.len(), 2, "{r:?}");
-    assert!(r.failed.iter().any(|f| f.reason.contains("file descriptor")));
+    assert!(
+        r.failed
+            .iter()
+            .any(|f| f.reason.contains("file descriptor"))
+    );
     assert!(r.failed.iter().any(|f| f.reason.contains("did not keep")));
     // The refused file's pending copy is gone.
     assert_eq!(inner.aborted.lock().unwrap().len(), 1);
@@ -319,7 +365,10 @@ async fn a_full_card_lists_quickly() {
     }
     let looked_up = t.elapsed();
     assert!(listed < Duration::from_secs(20), "listing took {listed:?}");
-    assert!(looked_up < Duration::from_secs(5), "lookups took {looked_up:?}");
+    assert!(
+        looked_up < Duration::from_secs(5),
+        "lookups took {looked_up:?}"
+    );
     let newest = cam.photo(1).await.unwrap();
     assert!(newest.captured.unwrap().starts_with("2026-11"));
     cam.end_session().await;
@@ -327,7 +376,10 @@ async fn a_full_card_lists_quickly() {
 
 #[tokio::test]
 async fn portrait_photos_report_their_orientation() {
-    for cam in [open_simulated_camera(8).await.unwrap(), open_simulated_usb_camera(8).await.unwrap()] {
+    for cam in [
+        open_simulated_camera(8).await.unwrap(),
+        open_simulated_usb_camera(8).await.unwrap(),
+    ] {
         let mut turned = Vec::new();
         for h in 1..=cam.photo_count() {
             let info = cam.photo(h).await.unwrap();

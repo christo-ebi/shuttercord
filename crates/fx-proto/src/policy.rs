@@ -81,12 +81,20 @@ pub fn check_ble_write(characteristic: u128, data: &[u8]) -> Result<(), Blocked>
         ch::FUJI_TIME_SET if p::BleDateTime::decode(data).is_ok() && data.len() == 7 => Ok(()),
         ch::FUJI_GEOTAG_SET if p::GeoFix::decode(data).is_ok() => Ok(()),
         ch::FUJI_FUNCTION_REQUEST if p::WifiFunction::decode(data).is_some() => Ok(()),
+        // Remote Release: the command marker or one of the three actions. Taking a
+        // photo changes the card only as the camera's own shutter button does.
+        ch::FUJI_SHUTTER_7FCF
+            if data == p::SHUTTER_CMD || p::ShutterAction::decode(data).is_some() =>
+        {
+            Ok(())
+        }
         ch::FUJI_PAIRING_TOKEN
         | ch::FUJI_PAIRING_CLIENT_NAME
         | ch::FUJI_PAIRING_EB41
         | ch::FUJI_TIME_SET
         | ch::FUJI_GEOTAG_SET
-        | ch::FUJI_FUNCTION_REQUEST => deny("value not seen in a capture"),
+        | ch::FUJI_FUNCTION_REQUEST
+        | ch::FUJI_SHUTTER_7FCF => deny("value not seen in a capture"),
         _ => deny("characteristic has no captured write"),
     }
 }
@@ -382,8 +390,13 @@ mod tests {
         );
         assert!(check_ble_write(ch::FUJI_FUNCTION_REQUEST, &[4, 0]).is_ok());
         assert!(check_ble_write(ch::FUJI_FUNCTION_REQUEST, &[5, 0]).is_err());
+        // Remote Release: the marker and the three actions only.
+        for ok in [[1, 0], [0, 0], [2, 0], [3, 0]] {
+            assert!(check_ble_write(ch::FUJI_SHUTTER_7FCF, &ok).is_ok());
+        }
+        assert!(check_ble_write(ch::FUJI_SHUTTER_7FCF, &[4, 0]).is_err());
+        assert!(check_ble_write(ch::FUJI_SHUTTER_7FCF, &[2]).is_err());
         // Captured but not understood: never written.
-        assert!(check_ble_write(ch::FUJI_SHUTTER_7FCF, &[1, 0]).is_err());
         assert!(check_ble_write(ch::FUJI_PAIRING_A80B, &[0]).is_err());
         assert!(check_ble_write(crate::ble::sig_characteristics::DEVICE_NAME, b"x\0").is_err());
     }

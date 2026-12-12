@@ -258,7 +258,11 @@ mod tests {
 
     /// A JPEG start: SOI, then an APP1 claiming 60 KB, of which only the head is here.
     fn head_with_orientation(le: bool, o: u16) -> Vec<u8> {
-        let mut t: Vec<u8> = if le { b"II*\0".to_vec() } else { b"MM\0*".to_vec() };
+        let mut t: Vec<u8> = if le {
+            b"II*\0".to_vec()
+        } else {
+            b"MM\0*".to_vec()
+        };
         let u16b = |v: u16| if le { v.to_le_bytes() } else { v.to_be_bytes() };
         let u32b = |v: u32| if le { v.to_le_bytes() } else { v.to_be_bytes() };
         t.extend(u32b(8));
@@ -283,9 +287,18 @@ mod tests {
 
     #[test]
     fn orientation_from_a_cut_off_header() {
-        assert_eq!(orientation_from_head(&head_with_orientation(true, 6)), Some(6));
-        assert_eq!(orientation_from_head(&head_with_orientation(false, 8)), Some(8));
-        assert_eq!(orientation_from_head(&head_with_orientation(true, 1)), Some(1));
+        assert_eq!(
+            orientation_from_head(&head_with_orientation(true, 6)),
+            Some(6)
+        );
+        assert_eq!(
+            orientation_from_head(&head_with_orientation(false, 8)),
+            Some(8)
+        );
+        assert_eq!(
+            orientation_from_head(&head_with_orientation(true, 1)),
+            Some(1)
+        );
         assert_eq!(orientation_from_head(&head_with_orientation(true, 0)), None);
         assert_eq!(orientation_from_head(&head_with_orientation(true, 9)), None);
         let h = head_with_orientation(true, 6);

@@ -480,7 +480,9 @@ pub fn parse_ptp_datetime(s: &str) -> Option<(u16, u8, u8, u8, u8, u8)> {
     let num = |r: std::ops::Range<usize>| {
         let part = s.get(r)?;
         // Digits only: `parse` would also take a sign.
-        part.bytes().all(|c| c.is_ascii_digit()).then(|| part.parse::<u16>().ok())?
+        part.bytes()
+            .all(|c| c.is_ascii_digit())
+            .then(|| part.parse::<u16>().ok())?
     };
     let t = (
         num(0..4)?,
@@ -491,7 +493,8 @@ pub fn parse_ptp_datetime(s: &str) -> Option<(u16, u8, u8, u8, u8, u8)> {
         num(13..15)? as u8,
     );
     // A camera whose clock was never set can send zeros; such a date is no date.
-    let valid = (1..=12).contains(&t.1) && (1..=31).contains(&t.2) && t.3 < 24 && t.4 < 60 && t.5 < 61;
+    let valid =
+        (1..=12).contains(&t.1) && (1..=31).contains(&t.2) && t.3 < 24 && t.4 < 60 && t.5 < 61;
     valid.then_some(t)
 }
 

@@ -102,6 +102,8 @@ class HomeActions(
     val onConnectUsb: () -> Unit,
     val onGallery: () -> Unit,
     val onRemote: () -> Unit,
+    /** The Bluetooth shutter (Remote Release, no Wi-Fi). */
+    val onShutter: () -> Unit = {},
     val onImport: () -> Unit,
     val onDisconnect: () -> Unit,
     val onSyncClock: () -> Unit,
@@ -150,6 +152,7 @@ fun HomeScreen(
                 }
                 ClockCard(clock, connected = state is ConnectionState.Connected, busy = state is ConnectionState.Connecting, actions)
                 LocationCard(location, actions)
+                ShutterCard(connected = state is ConnectionState.Connected, actions)
             }
         }
         Spacer(Modifier.height(NavBarClearance))

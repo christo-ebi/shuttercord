@@ -243,6 +243,41 @@ impl WifiFunction {
     }
 }
 
+/// "Remote Release" on `FujiShutter_7fcf`: every action is two writes, [`SHUTTER_CMD`]
+/// then the action (cap-ble-20261017-app shows `01 00`, `00 00` for a release;
+/// furble, MIT, uses the same values for press and focus on Fujifilm cameras).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ShutterAction {
+    /// Let go of the shutter (after a press or a half-press).
+    Release,
+    /// Press it fully: take a photo (held: keeps shooting in a burst mode).
+    Press,
+    /// Half-press: focus.
+    Focus,
+}
+
+/// Written before every [`ShutterAction`].
+pub const SHUTTER_CMD: [u8; 2] = [0x01, 0x00];
+
+impl ShutterAction {
+    pub fn encode(self) -> [u8; 2] {
+        match self {
+            Self::Release => [0x00, 0x00],
+            Self::Press => [0x02, 0x00],
+            Self::Focus => [0x03, 0x00],
+        }
+    }
+
+    pub fn decode(b: &[u8]) -> Option<Self> {
+        match b {
+            [0x00, 0x00] => Some(Self::Release),
+            [0x02, 0x00] => Some(Self::Press),
+            [0x03, 0x00] => Some(Self::Focus),
+            _ => None,
+        }
+    }
+}
+
 /// `FujiFunctionStatus` value meaning the requested Wi-Fi function is ready.
 pub const FUNCTION_READY: [u8; 2] = [0x01, 0x00];
 

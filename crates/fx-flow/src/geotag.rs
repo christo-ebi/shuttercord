@@ -14,9 +14,12 @@
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
-use fx_proto::ble_payload::{BleDateTime, GeoFix};
+use fx_proto::ble_payload::{BleDateTime, GeoFix, ShutterAction};
 use fx_store::Pairing;
-use tokio::{sync::watch, time::Instant};
+use tokio::{
+    sync::{mpsc, watch},
+    time::Instant,
+};
 
 use crate::{Say, clock, connect_paired};
 
@@ -28,6 +31,17 @@ pub const MIN_RESEND: Duration = Duration::from_secs(10);
 pub const REFRESH: Duration = Duration::from_secs(60);
 /// Send one fix without a request if the camera has not asked by then.
 pub const UNPROMPTED_AFTER: Duration = Duration::from_secs(10);
+
+/// A shutter request older than this when the link gets to it is dropped: a photo
+/// must never be taken later than the button was pressed.
+pub const SHUTTER_FRESH: Duration = Duration::from_secs(2);
+
+/// A Remote Release action from the UI, stamped when it was asked for.
+#[derive(Debug, Clone, Copy)]
+pub struct ShutterRequest {
+    pub action: ShutterAction,
+    pub at: Instant,
+}
 
 /// Value of a request notification.
 const REQUEST: [u8; 2] = [0x01, 0x00];
@@ -65,14 +79,19 @@ pub enum ShareEvent {
     TimeSet,
     /// A location went to the camera. `asked`: the camera had asked for one.
     Sent { fix: Fix, asked: bool },
+    /// A Remote Release action reached the camera.
+    Shutter(ShutterAction),
 }
 
 /// Share `fixes` with the camera until the link drops (an error) or the caller
-/// stops polling. `fixes` holds the latest location, `None` while there is none.
+/// stops polling. `fixes` holds the latest location, `None` while there is none
+/// (then nothing is sent: the link can serve only the shutter). `shutter` carries
+/// Remote Release actions; stale ones ([`SHUTTER_FRESH`]) are dropped.
 pub async fn share_location<C: fx_transport::ble::BleCentral>(
     central: &C,
     pairing: &Pairing,
     fixes: &mut watch::Receiver<Option<Fix>>,
+    shutter: &mut mpsc::UnboundedReceiver<ShutterRequest>,
     on_event: &mut (dyn FnMut(ShareEvent) + Send),
     say: Say<'_>,
 ) -> Result<()> {
@@ -90,6 +109,8 @@ pub async fn share_location<C: fx_transport::ble::BleCentral>(
         let mut keepalive = tokio::time::interval_at(start + KEEPALIVE, KEEPALIVE);
         keepalive.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         fixes.mark_changed();
+        // Presses made before the link was up are too old to act on.
+        while shutter.try_recv().is_ok() {}
 
         loop {
             let mut send = false;
@@ -120,6 +141,20 @@ pub async fn share_location<C: fx_transport::ble::BleCentral>(
                     }
                     let fresh = last.is_none_or(|(_, at)| at.elapsed() >= MIN_RESEND);
                     send = owed || ((asked || last.is_some()) && fresh);
+                }
+                req = shutter.recv() => {
+                    let Some(req) = req else {
+                        // The feed is gone: nothing more to do.
+                        return Ok(());
+                    };
+                    if req.at.elapsed() > SHUTTER_FRESH {
+                        tracing::warn!(action = ?req.action, "shutter request too old; dropped");
+                        continue;
+                    }
+                    cam.shutter(req.action).await?;
+                    tracing::info!(action = ?req.action, "shutter");
+                    on_event(ShareEvent::Shutter(req.action));
+                    continue;
                 }
                 _ = keepalive.tick() => {
                     cam.keepalive().await.context("the camera stopped answering")?;
@@ -189,9 +224,10 @@ mod tests {
         let mut events = Vec::new();
         let mut on = |e| events.push(e);
         let mut say = |_: &str| {};
+        let (_stx, mut srx) = mpsc::unbounded_channel();
         let r = tokio::time::timeout(
             for_,
-            share_location(sim, &pairing(), &mut rx, &mut on, &mut say),
+            share_location(sim, &pairing(), &mut rx, &mut srx, &mut on, &mut say),
         )
         .await;
         assert!(r.is_err(), "sharing should run until stopped: {r:?}");
@@ -256,8 +292,9 @@ mod tests {
             tx.send_replace(Some(fix(5.0)));
             tokio::time::sleep(Duration::from_secs(2)).await;
         };
+        let (_stx, mut srx) = mpsc::unbounded_channel();
         tokio::select! {
-            _ = share_location(&sim, &p, &mut rx, &mut on, &mut say) => panic!("ended"),
+            _ = share_location(&sim, &p, &mut rx, &mut srx, &mut on, &mut say) => panic!("ended"),
             _ = feeder => {}
         }
         assert_eq!(sim.writes_to(ch::FUJI_GEOTAG_SET).len(), 1);
@@ -265,5 +302,67 @@ mod tests {
             fix: fix(5.0),
             asked: true
         }));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_shutter_goes_over_the_link_and_stale_presses_are_dropped() {
+        let sim = SimBle::paired_with(TOKEN);
+        let (_tx, mut rx) = watch::channel(None);
+        let (stx, mut srx) = mpsc::unbounded_channel();
+        // Pressed long before the link came up: must not fire.
+        stx.send(ShutterRequest {
+            action: ShutterAction::Press,
+            at: Instant::now(),
+        })
+        .unwrap();
+        let mut events = Vec::new();
+        let mut on = |e| events.push(e);
+        let mut say = |_: &str| {};
+        let p = pairing();
+        let presser = async {
+            tokio::time::sleep(Duration::from_secs(3)).await;
+            for action in [
+                ShutterAction::Focus,
+                ShutterAction::Press,
+                ShutterAction::Release,
+            ] {
+                stx.send(ShutterRequest {
+                    action,
+                    at: Instant::now(),
+                })
+                .unwrap();
+                tokio::time::sleep(Duration::from_millis(300)).await;
+            }
+            // Queued, then left too long: dropped.
+            stx.send(ShutterRequest {
+                action: ShutterAction::Press,
+                at: Instant::now() - Duration::from_secs(5),
+            })
+            .unwrap();
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        };
+        tokio::select! {
+            _ = share_location(&sim, &p, &mut rx, &mut srx, &mut on, &mut say) => panic!("ended"),
+            _ = presser => {}
+        }
+        let w = sim.writes_to(ch::FUJI_SHUTTER_7FCF);
+        assert_eq!(
+            w,
+            vec![
+                vec![1, 0],
+                vec![3, 0],
+                vec![1, 0],
+                vec![2, 0],
+                vec![1, 0],
+                vec![0, 0]
+            ]
+        );
+        let shots: Vec<_> = events
+            .iter()
+            .filter(|e| matches!(e, ShareEvent::Shutter(_)))
+            .collect();
+        assert_eq!(shots.len(), 3);
+        // No location without a fix.
+        assert!(sim.writes_to(ch::FUJI_GEOTAG_SET).is_empty());
     }
 }

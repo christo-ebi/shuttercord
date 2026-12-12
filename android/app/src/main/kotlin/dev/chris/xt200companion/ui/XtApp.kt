@@ -94,6 +94,7 @@ import kotlinx.serialization.Serializable
 @Serializable data object Pairing : NavKey
 @Serializable data class Viewer(val handle: Int) : NavKey
 @Serializable data object Import : NavKey
+@Serializable data object Shutter : NavKey
 
 /** The floating bar's destinations, in order. */
 private val tabs = listOf<NavKey>(Home, Gallery, Remote, SettingsTab)
@@ -290,6 +291,7 @@ fun XtApp(cameras: CameraRepository, settings: AppSettings) {
             if (state is ConnectionState.Connected) selectTab(Gallery) else connectThen("gallery")
         },
         onRemote = { selectTab(Remote) },
+        onShutter = { withPermissions { if (backStack.last() != Shutter) backStack.add(Shutter) } },
         onImport = {
             if (state is ConnectionState.Connected || importing is ImportState.Running) startImport() else connectThen("import")
         },
@@ -388,6 +390,9 @@ fun XtApp(cameras: CameraRepository, settings: AppSettings) {
                                 onDone = { pop() },
                                 onBack = { pop() },
                             )
+                        }
+                        entry<Shutter> {
+                            dev.chris.xt200companion.ui.shutter.ShutterScreen(cameras = cameras, onBack = { pop() })
                         }
                         entry<Import> {
                             ImportScreen(

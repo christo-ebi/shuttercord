@@ -25,6 +25,7 @@ import dev.chris.xt200companion.core.ShareEvent
 import dev.chris.xt200companion.core.ShareListener
 import dev.chris.xt200companion.core.PhotoInfo
 import dev.chris.xt200companion.core.PhotoKind
+import dev.chris.xt200companion.core.ShutterAction
 import dev.chris.xt200companion.core.SavedCamera
 import dev.chris.xt200companion.link.AndroidBleCentral
 import dev.chris.xt200companion.link.AndroidUsb
@@ -726,6 +727,29 @@ class CameraRepository(
     /** The sharing link holds the camera's Bluetooth. */
     private val sharingLink = MutableStateFlow(false)
 
+    /** The Bluetooth shutter screen is open: keep the link up even without sharing. */
+    private val shutterOpen = MutableStateFlow(false)
+
+    private val _linkUp = MutableStateFlow(false)
+
+    /** The Bluetooth link is connected: the shutter works. */
+    val bluetoothLinkUp: StateFlow<Boolean> = _linkUp.asStateFlow()
+
+    private val _linkProblem = MutableStateFlow<String?>(null)
+
+    /** Why the Bluetooth link is down (it keeps retrying), if it failed. */
+    val bluetoothLinkProblem: StateFlow<String?> = _linkProblem.asStateFlow()
+
+    /** The Bluetooth shutter screen opened or closed. */
+    fun setShutterOpen(open: Boolean) {
+        shutterOpen.value = open
+    }
+
+    /** Remote Release over Bluetooth. False if the link isn't up (nothing is sent). */
+    fun shutter(action: ShutterAction): Boolean = feed.shutter(action).also {
+        if (!it) Diagnostics.info("shutter", "$action not sent: Bluetooth not connected")
+    }
+
     fun setShareLocation(on: Boolean) {
         _shareOn.value = on
         prefs.edit { putBoolean(KEY_SHARE_LOCATION, on) }
@@ -741,7 +765,8 @@ class CameraRepository(
     /** What sharing should do now. */
     private sealed interface SharePlan {
         data class Show(val state: LocationShare) : SharePlan
-        data class Run(val core: CompanionCore, val address: String) : SharePlan
+        /** [location]: sharing is wanted (else the link is up for the shutter only). */
+        data class Run(val core: CompanionCore, val address: String, val location: Boolean) : SharePlan
     }
 
     init {
@@ -781,38 +806,44 @@ class CameraRepository(
                 pairing is PairingState.Searching
         }
         scope.launch {
-            combine(allowed, busy, _saved, _simulated) { blocked, busy, saved, _ ->
+            combine(allowed, busy, _saved, _simulated, shutterOpen) { blocked, busy, saved, _, shutter ->
                 val c = core
                 when {
-                    blocked != null -> SharePlan.Show(blocked)
-                    saved == null || c == null -> SharePlan.Show(LocationShare.Off)
-                    busy -> SharePlan.Show(LocationShare.Paused)
-                    else -> SharePlan.Run(c, saved.address)
+                    blocked != null && !shutter -> SharePlan.Show(blocked)
+                    saved == null || c == null -> SharePlan.Show(blocked ?: LocationShare.Off)
+                    busy -> SharePlan.Show(if (blocked != null) blocked else LocationShare.Paused)
+                    else -> SharePlan.Run(c, saved.address, location = blocked == null)
                 }
             }.distinctUntilChanged().collectLatest { plan ->
                 when (plan) {
                     is SharePlan.Show -> _share.value = plan.state
-                    is SharePlan.Run -> shareLocation(plan.core, plan.address)
+                    is SharePlan.Run -> {
+                        // Shutter only: the location card keeps saying why sharing is off.
+                        if (!plan.location) allowed.first()?.let { _share.value = it }
+                        shareLocation(plan.core, plan.address, plan.location)
+                    }
                 }
             }
         }
     }
 
     /** Keep the sharing link up, reconnecting with a growing pause, until cancelled. */
-    private suspend fun shareLocation(c: CompanionCore, address: String) {
+    private suspend fun shareLocation(c: CompanionCore, address: String, location: Boolean) {
         var pause = SHARE_RETRY_MIN_MS
         while (true) {
-            _share.value = LocationShare.Connecting
-            val events = ShareEvents()
+            if (location) _share.value = LocationShare.Connecting
+            val events = ShareEvents(location)
             try {
                 sharingLink.value = true
                 c.shareLocation(address, feed, events, null)
             } catch (e: CameraException) {
                 if (events.connected) pause = SHARE_RETRY_MIN_MS
-                _share.value = LocationShare.Retrying(e.sentence)
+                if (location) _share.value = LocationShare.Retrying(e.sentence)
+                _linkProblem.value = e.sentence
             } finally {
                 events.open = false
                 sharingLink.value = false
+                _linkUp.value = false
             }
             delay(pause)
             pause = (pause * 2).coerceAtMost(SHARE_RETRY_MAX_MS)
@@ -828,7 +859,7 @@ class CameraRepository(
     }
 
     /** Called from the core's threads; only writes state flows and prefs. */
-    private inner class ShareEvents : ShareListener {
+    private inner class ShareEvents(private val location: Boolean) : ShareListener {
         @Volatile var open = true
         @Volatile var connected = false
 
@@ -837,8 +868,11 @@ class CameraRepository(
             when (event) {
                 ShareEvent.Connected -> {
                     connected = true
-                    _share.value = LocationShare.Sharing(asked = false, haveFix = haveFix.value)
+                    _linkUp.value = true
+                    _linkProblem.value = null
+                    if (location) _share.value = LocationShare.Sharing(asked = false, haveFix = haveFix.value)
                 }
+                is ShareEvent.Shutter -> Diagnostics.info("shutter", "${event.action} reached the camera")
                 ShareEvent.Asked -> _share.update { if (it is LocationShare.Sharing) it.copy(asked = true) else it }
                 ShareEvent.TimeSet -> clockWasSet()
                 is ShareEvent.Sent -> {

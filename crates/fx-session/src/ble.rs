@@ -184,6 +184,17 @@ impl<L: BleLink> CameraBle<L> {
         self.write(ch::FUJI_GEOTAG_SET, &fix.encode()).await
     }
 
+    /// Remote Release: [`SHUTTER_CMD`](fx_proto::ble_payload::SHUTTER_CMD), then
+    /// `action`. A [`ShutterAction::Press`] or `Focus` holds until a `Release`.
+    pub async fn shutter(
+        &self,
+        action: fx_proto::ble_payload::ShutterAction,
+    ) -> Result<(), BleSessionError> {
+        self.write(ch::FUJI_SHUTTER_7FCF, &fx_proto::ble_payload::SHUTTER_CMD)
+            .await?;
+        self.write(ch::FUJI_SHUTTER_7FCF, &action.encode()).await
+    }
+
     /// The app's keep-alive: a SerialNumber read every 5 s while connected.
     pub async fn keepalive(&self) -> Result<(), BleSessionError> {
         self.link.read(sig::SERIAL_NUMBER).await?;

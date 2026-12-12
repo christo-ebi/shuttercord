@@ -351,8 +351,10 @@ impl Camera {
         with_session(&self.session, move |s| {
             Box::pin(async move {
                 let mut head = Vec::with_capacity(ORIENTATION_HEAD as usize);
-                s.download_partial(real, 0, ORIENTATION_HEAD, &mut |c, _| head.extend_from_slice(c))
-                    .await?;
+                s.download_partial(real, 0, ORIENTATION_HEAD, &mut |c, _| {
+                    head.extend_from_slice(c)
+                })
+                .await?;
                 Ok(fx_proto::exif::orientation_from_head(&head).unwrap_or(1))
             })
         })
@@ -563,7 +565,10 @@ mod tests {
             let _ = tokio::time::timeout(Duration::ZERO, cam.download(1)).await;
         }
         assert_eq!(&cam.thumbnail(2).await.unwrap()[..2], &[0xFF, 0xD8]);
-        assert_eq!(cam.download(3).await.unwrap().len() as u64, cam.photo(3).await.unwrap().size);
+        assert_eq!(
+            cam.download(3).await.unwrap().len() as u64,
+            cam.photo(3).await.unwrap().size
+        );
     }
 
     #[tokio::test]
