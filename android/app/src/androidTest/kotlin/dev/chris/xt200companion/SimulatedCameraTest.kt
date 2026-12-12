@@ -1,5 +1,7 @@
 package dev.chris.xt200companion
 
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasText
@@ -310,7 +312,7 @@ class SimulatedCameraTest {
 
         rule.onNodeWithTag("save-photos").performScrollTo().performClick()
         rule.onNodeWithTag("choice-Camera folder").performClick()
-        rule.waitUntilAtLeastOneExists(hasText("DCIM/X-T200/2026-11-21", substring = true), timeoutMillis = 3_000)
+        rule.waitUntilAtLeastOneExists(hasText("DCIM/X-T200/${java.time.LocalDate.now()}", substring = true), timeoutMillis = 3_000)
 
         openGallery()
         rule.onNodeWithTag("thumb-1").performTouchInput { longClick() }
@@ -407,5 +409,88 @@ class SimulatedCameraTest {
         cameras.simulateBluetoothBusy(1)
         rule.onNodeWithTag("main-action").performScrollTo().performClick()
         rule.waitUntilExactlyOneExists(hasText("Open gallery"), timeoutMillis = 30_000)
+    }
+
+    /** A portrait photo stands upright: the viewer gives its size the upright way round. */
+    @Test
+    fun portraitPhotoIsUpright() {
+        pairSimulated()
+        openGallery()
+        // DSCF0048 is one of the simulator's upright photos (EXIF orientation 6, 600 × 400 stored).
+        rule.onNodeWithTag("thumb-1").performClick()
+        rule.waitUntilExactlyOneExists(hasText("400 × 600", substring = true), timeoutMillis = 10_000)
+        // Zoomed in and held: the original loads for full detail; the page stays put.
+        rule.onNodeWithTag("photo-1").performTouchInput { doubleClick() }
+        rule.mainClock.advanceTimeBy(1_500)
+        rule.waitForIdle()
+        Thread.sleep(2_000)
+        rule.onNodeWithTag("photo-1").assertIsDisplayed()
+        rule.onNodeWithTag("photo-1").performTouchInput { doubleClick() }
+        rule.waitUntilExactlyOneExists(hasText("400 × 600", substring = true), timeoutMillis = 5_000)
+    }
+
+    /** Videos and RAW files are marked in the grid; scrolled down, a day header stays at the top. */
+    @Test
+    fun badgesAndPinnedDayHeader() {
+        pairSimulated()
+        rule.onNodeWithTag("connect-usb").performClick()
+        rule.waitUntilExactlyOneExists(hasContentDescription("Photo 1"), timeoutMillis = 15_000)
+        // The video and the RAW file are the newest-or-oldest files: filter to them.
+        // The filters for videos and RAW appear once the card is described.
+        rule.waitUntil(15_000) {
+            rule.onAllNodesWithText("RAW", useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
+        }
+        rule.onNodeWithText("Videos", useUnmergedTree = true).performScrollTo().performClick()
+        rule.waitUntilAtLeastOneExists(hasContentDescription("Video"), timeoutMillis = 10_000)
+        rule.onNodeWithText("RAW", useUnmergedTree = true).performScrollTo().performClick()
+        rule.waitUntilAtLeastOneExists(hasText("RAF"), timeoutMillis = 10_000)
+        rule.onNodeWithText("All", useUnmergedTree = true).performScrollTo().performClick()
+
+        rule.onNodeWithTag("gallery-grid").performScrollToNode(hasTestTag("thumb-40"))
+        rule.waitForIdle()
+        // The title is gone, but the day being scrolled through is still labelled.
+        assert(rule.onAllNodes(hasText("Gallery")).fetchSemanticsNodes().isEmpty())
+        assert(rule.onAllNodes(hasText(" Oct", substring = true)).fetchSemanticsNodes().isNotEmpty())
+    }
+
+    /** Phone-sized photos: the camera's smaller copy, saved under its own name. */
+    @Test
+    fun phoneSizedDownload() {
+        clearImported()
+        rule.runOnUiThread {
+            (rule.activity.application as XtApplication).settings.updateSaving {
+                it.copy(photoSize = dev.chris.xt200companion.data.PhotoSize.PhoneSized)
+            }
+        }
+        pairSimulated()
+        openGallery()
+        rule.onNodeWithTag("thumb-2").performTouchInput { longClick() }
+        rule.onNodeWithTag("download-selected").performClick()
+        rule.waitUntilExactlyOneExists(hasText("1 photo imported"), timeoutMillis = 30_000)
+        val pictures = MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+        val out = InstrumentationRegistry.getInstrumentation().uiAutomation.executeShellCommand(
+            "content query --uri $pictures --projection _display_name",
+        ).let { pfd -> android.os.ParcelFileDescriptor.AutoCloseInputStream(pfd).bufferedReader().readText() }
+        assert("_display_name=DSCF0047_S.JPG" in out) { out }
+        // Not the original under the camera's name.
+        assert(!Regex("_display_name=DSCF0047\\.JPG\\b").containsMatchIn(out)) { out }
+    }
+
+    /**
+     * The Bluetooth shutter: focus and a press go over the Bluetooth link, which the
+     * screen keeps up even with location sharing off (and sends no location then).
+     */
+    @Test
+    fun bluetoothShutter() {
+        pairSimulated()
+        rule.onNodeWithTag("open-shutter").performScrollTo().performClick()
+        rule.waitUntilExactlyOneExists(hasText("Connected · aim the camera and press"), timeoutMillis = 30_000)
+        rule.onNodeWithTag("bt-focus").performClick()
+        rule.onNodeWithTag("bt-shutter").performClick()
+        rule.waitUntilExactlyOneExists(hasText("1 press sent"), timeoutMillis = 5_000)
+        rule.onNodeWithContentDescription("Back").performClick()
+        // Sharing stays off; the link lets go so Wi-Fi can connect.
+        rule.onNodeWithTag("location-status").performScrollTo().assertTextEquals("Tag new photos with where you took them")
+        openGallery()
     }
 }

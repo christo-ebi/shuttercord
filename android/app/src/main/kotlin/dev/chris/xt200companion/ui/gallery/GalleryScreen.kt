@@ -222,7 +222,7 @@ private fun Grid(
                     Text(
                         buildString {
                             append(if (count == 1) "1 file" else "$count files")
-                            if (videos > 0) append(" · $videos videos")
+                            if (videos > 0) append(if (videos == 1) " · 1 video" else " · $videos videos")
                             append(if (state.usb) " · USB" else " · Wi-Fi")
                             append(" · hold one to select")
                         },

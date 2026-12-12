@@ -36,6 +36,9 @@ pub enum SimFault {
     StallOnChunk(u32),
 }
 
+/// Bytes the app reads from a JPEG's start for its EXIF orientation.
+const ORIENTATION_READ: u32 = 4 * 1024;
+
 pub struct SimCamera {
     pub objects: Vec<SimObject>,
     /// Misbehave on purpose (tests).
@@ -599,7 +602,9 @@ impl PtpTransport for SimCamera {
             ContainerKind::Command => {
                 let cmd =
                     Container::decode(data).map_err(|e| TransportError::Usb(e.to_string()))?;
-                if cmd.code == op::GET_PARTIAL_OBJECT {
+                // File chunks only: the 4 KiB reads of a JPEG's header (for its
+                // orientation, while the gallery shows thumbnails) don't count.
+                if cmd.code == op::GET_PARTIAL_OBJECT && cmd.params.get(2) != Some(&ORIENTATION_READ) {
                     self.chunks += 1;
                     if let Some(f) = self.fault {
                         let n = match f {
