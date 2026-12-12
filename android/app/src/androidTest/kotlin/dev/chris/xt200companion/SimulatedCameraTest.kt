@@ -1,5 +1,6 @@
 package dev.chris.xt200companion
 
+import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.ExperimentalTestApi
@@ -278,6 +279,18 @@ class SimulatedCameraTest {
             hasTestTag("readout") and hasText("Velvia", substring = true),
             timeoutMillis = 5_000,
         )
+
+        // A choice far along its row (ISO 12800): reopened, the row starts at it.
+        rule.onNodeWithTag("control-${0xD02A}").performScrollToNode(hasText("12800"))
+        rule.onNodeWithText("12800").performClick()
+        rule.waitUntilExactlyOneExists(hasTestTag("readout") and hasText("ISO 12800", substring = true), timeoutMillis = 5_000)
+        InstrumentationRegistry.getInstrumentation().uiAutomation.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK)
+        rule.waitUntilDoesNotExist(hasText("Velvia / Vivid"), timeoutMillis = 5_000)
+        rule.onNodeWithContentDescription("Settings").performClick()
+        rule.waitUntilAtLeastOneExists(hasText("12800"), timeoutMillis = 5_000)
+        rule.onNodeWithText("12800").assertIsDisplayed().assertIsSelected()
+        InstrumentationRegistry.getInstrumentation().uiAutomation.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK)
+        rule.waitUntilDoesNotExist(hasText("Velvia / Vivid"), timeoutMillis = 5_000)
 
         // Leaving keeps the connection, switched to the gallery.
         rule.onNodeWithContentDescription("Back").performClick()

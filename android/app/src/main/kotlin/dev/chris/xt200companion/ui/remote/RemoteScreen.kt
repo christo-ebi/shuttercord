@@ -277,7 +277,8 @@ private fun Shutter(enabled: Boolean, busy: Boolean, onClick: () -> Unit) {
         onClick = onClick,
         enabled = enabled,
         shape = if (pressed || busy) CircleShape else MaterialShapes.Cookie9Sided.toShape(),
-        color = MaterialTheme.colorScheme.primary,
+        // Greyed out until live view runs, so it doesn't look pressable.
+        color = if (enabled || busy) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHighest,
         interactionSource = interaction,
         modifier = Modifier.size(92.dp).graphicsLayer { scaleX = scale; scaleY = scale; rotationZ = turn }.testTag("shutter"),
     ) {
@@ -331,11 +332,18 @@ private fun Settings(controls: List<RemoteControl>, onSet: (UShort, UInt) -> Uni
         controls.forEach { c ->
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(c.label, style = MaterialTheme.typography.titleSmall)
-                Row(
-                    Modifier.horizontalScroll(rememberScrollState()),
+                // Opens on the camera's current choice, which may be far along the row.
+                val start = c.choices.indexOfFirst { it.value == c.current }.coerceAtLeast(0)
+                val row = androidx.compose.foundation.lazy.rememberLazyListState(
+                    initialFirstVisibleItemIndex = (start - 1).coerceAtLeast(0),
+                )
+                androidx.compose.foundation.lazy.LazyRow(
+                    state = row,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.testTag("control-${c.code}"),
                 ) {
-                    c.choices.forEach { choice ->
+                    items(c.choices.size) { i ->
+                        val choice = c.choices[i]
                         FilterChip(
                             selected = choice.value == c.current,
                             onClick = { onSet(c.code, choice.value) },
