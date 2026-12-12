@@ -1,5 +1,7 @@
 package dev.chris.xt200companion.data
 
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.withTimeoutOrNull
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -140,12 +142,15 @@ class CameraRepository(
         CompanionCore.simulated(storeDir("simulator")).also { it.setClockOnConnect(_clockOnConnect.value) }
     }
 
+    /** The phone's Bluetooth, for the core and for watching the camera wake. */
+    private val bleCentral = AndroidBleCentral(context)
+
     /** The real camera's access point and its link to the app (joins without Android asking). */
     val wifiAccess = CameraWifiAccess(context)
 
     /** The real camera over the phone's Bluetooth and Wi-Fi; registers as the phone's model. */
     private val phoneCore: CompanionCore by lazy {
-        CompanionCore(AndroidBleCentral(context), AndroidWifiJoiner(context, wifiAccess), storeDir("phone"), Build.MODEL)
+        CompanionCore(bleCentral, AndroidWifiJoiner(context, wifiAccess), storeDir("phone"), Build.MODEL)
             .also { it.setClockOnConnect(_clockOnConnect.value) }
     }
 
@@ -845,7 +850,17 @@ class CameraRepository(
                 sharingLink.value = false
                 _linkUp.value = false
             }
-            delay(pause)
+            // A camera that stops answering is usually asleep: try again as soon as it
+            // advertises (woken), but not sooner than the shortest pause.
+            delay(SHARE_RETRY_MIN_MS)
+            val rest = pause - SHARE_RETRY_MIN_MS
+            if (rest > 0) {
+                // The rest of the pause, cut short only by the camera being seen.
+                val woke = withTimeoutOrNull(rest) {
+                    if (!c.isSimulated() && bleCentral.awaitAdvertising(address)) true else awaitCancellation()
+                } == true
+                if (woke) Diagnostics.info("ble", "camera advertising again; reconnecting now")
+            }
             pause = (pause * 2).coerceAtMost(SHARE_RETRY_MAX_MS)
         }
     }

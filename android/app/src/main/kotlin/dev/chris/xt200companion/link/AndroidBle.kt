@@ -110,6 +110,42 @@ class AndroidBleCentral(private val context: Context) : BleCentralFfi {
         return found.values.toList()
     }
 
+    /**
+     * Wait until the camera at [address] advertises (it stops answering while its
+     * screen sleeps, and advertises again when woken). Returns false if scanning
+     * isn't possible; runs until it is seen or the caller gives up.
+     */
+    suspend fun awaitAdvertising(address: String): Boolean {
+        if (!context.hasBluetoothPermissions()) return false
+        val scanner = manager?.adapter?.takeIf { it.isEnabled }?.bluetoothLeScanner ?: return false
+        val seen = CompletableDeferred<Boolean>()
+        val callback = object : ScanCallback() {
+            override fun onScanResult(callbackType: Int, result: ScanResult) {
+                seen.complete(true)
+            }
+
+            override fun onBatchScanResults(results: MutableList<ScanResult>) {
+                if (results.isNotEmpty()) seen.complete(true)
+            }
+
+            override fun onScanFailed(errorCode: Int) {
+                seen.complete(false)
+            }
+        }
+        val filter = ScanFilter.Builder().setDeviceAddress(address.uppercase()).build()
+        val settings = ScanSettings.Builder().setScanMode(ScanSettings.SCAN_MODE_BALANCED).build()
+        return try {
+            scanner.startScan(listOf(filter), settings, callback)
+            seen.await()
+        } catch (e: SecurityException) {
+            false
+        } catch (e: IllegalArgumentException) {
+            false
+        } finally {
+            runCatching { scanner.stopScan(callback) }
+        }
+    }
+
     override suspend fun connect(address: String): BleConnection {
         requirePermissions()
         val device = try {

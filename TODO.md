@@ -18,11 +18,12 @@ the App Store listing and FUJIFILM's wireless guide on 2026-11-21.
   The switch was on in the 2026-10-17 screenshots. This could reuse the
   location-sharing Bluetooth link (`fx_flow::geotag`) and the import pipeline.
   *Needs a capture:* leave Auto-Transfer on and take a photo.
-- [ ] **Bluetooth Remote Release.** A shutter button over Bluetooth only, with no
+- [ ] **Bluetooth Remote Release.** Built (0.5.5, Home → Bluetooth shutter): `01 00` then
+  `02 00`/`03 00`/`00 00`, matching furble. **Test on the camera.** Was: A shutter button over Bluetooth only, with no
   Wi-Fi or live view. The likely message is `FujiShutter_7fcf` `01 00` then
   `00 00`, but the button was greyed out when recorded. *Needs a capture* of
   one press. The safety policy must allow the write first.
-- [ ] **Phone-sized or original downloads.** The camera's own transfers are
+- [x] **Phone-sized or original downloads** (0.5.5, Settings → Saving → Photo size). Was: The camera's own transfers are
   resized to 3 MP by default (RESIZE IMAGE FOR SMARTPHONE 3M), while ours copy
   originals. Add a choice: original, or phone-sized using the camera's preview
   JPEG.
@@ -36,12 +37,12 @@ the App Store listing and FUJIFILM's wireless guide on 2026-11-21.
 ## Our own plans (docs/android-plan.md)
 
 - [x] Viewer details card (EXIF from the preview, when the camera keeps it) (0.5.0). Film simulation not shown yet.
-- [x] Gallery grouped by day, filters including "New" (0.5.x). Still to do: sticky headers.
+- [x] Gallery grouped by day, filters including "New" (0.5.x). Sticky day headers, video/RAF badges (0.5.5).
 - [x] Settings screen: theme (System/Light/Dark/Black), colours, save location for
   photos and videos (Pictures, DCIM, or any folder), folder layout, clock, location,
   simulator, forget camera, licences (0.5.0).
-- [ ] Skip Android's Wi-Fi approval dialog on later connects
-  (CompanionDeviceManager association).
+- [x] Skip Android's Wi-Fi approval dialog on later connects
+  (CompanionDeviceManager association + BSSID, 0.5.5). **Check on the phone.**
 - [x] USB import (A7, 0.5.0): USB CARD READER over the cable, permission, unplug
   handling; tested with the simulator only. **Check on the real camera and phone.**
 - [ ] USB webcam (A8): the test phone (Motorola edge 50 fusion) has USB host but
@@ -50,12 +51,11 @@ the App Store listing and FUJIFILM's wireless guide on 2026-11-21.
   as FUJIFILM X Webcam does for the X-T200).
 - [x] Baseline profile (`baselineprofile/`, regenerate with `./gradlew :app:generateReleaseBaselineProfile`).
 - [ ] Macrobenchmark for start-up and gallery scrolling, measured on a real phone (the emulator renders in software).
-- [ ] Two different photos with the same name *and* size, one already imported from an earlier card, are still treated as the same file (the import index keys on name + size).
+- [x] Two photos with one name and size from different cards: the import history keys on capture time too (0.5.5).
 - [x] Import history (0.5.x): "Import new" skips files imported before even if deleted
   on the phone; gallery "New" filter; "N new" on Home. It lives in the app's files,
   so a reinstall still re-imports once (would need the media read permission).
-- [ ] Zoom to full resolution in the viewer (now limited to the phone-sized
-  preview).
+- [x] Zoom to full resolution in the viewer (0.5.5). **Check speed on the camera.**
 
 ## Found testing on a real phone (2026-11-22)
 
@@ -63,10 +63,10 @@ the App Store listing and FUJIFILM's wireless guide on 2026-11-21.
   1.5 without) against 4.4 MB/s from a laptop. Find the per-file overhead.
 - [ ] Joining the camera's network takes Android 15–30 s (scanning).
 - [ ] After a Wi-Fi session, or while its screen sleeps, the camera stops answering
-  over Bluetooth until woken (half-press). Location sharing retries every ~40 s;
-  reconnect as soon as it advertises (autoConnect or a scan) instead.
-- [ ] Remote: the ISO row doesn't highlight the camera's current value (readout
-  says ISO 12800 in P mode); the shutter looks active while disabled.
+  over Bluetooth until woken (half-press). Retries now wait for its advertisement
+  (0.5.5) and reconnect at once. **Check on the camera.**
+- [x] Remote: the ISO row's current value (12800) was off screen; rows now open on
+  it. The shutter greys out until live (0.5.5).
 - [ ] The phone caps apps at 120 Hz although the screen does 144 Hz; apps can't
   read the cap.
 
