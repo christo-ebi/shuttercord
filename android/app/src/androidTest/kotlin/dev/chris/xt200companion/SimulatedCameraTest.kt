@@ -1,5 +1,7 @@
 package dev.chris.xt200companion
 
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.test.junit4.accessibility.enableAccessibilityChecks
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.performScrollToNode
@@ -66,6 +68,20 @@ class SimulatedCameraTest {
             app.settings.updateSaving { dev.chris.xt200companion.data.Saving() }
         }
         rule.waitUntilExactlyOneExists(hasText("Explore with a simulated camera"), timeoutMillis = 10_000)
+        // Every screen the tests reach is checked for labels, contrast and the like.
+        // Touch-target sizes are left to [touchTargets]: this scanner measures only the
+        // visible part of an element, so a row half scrolled off screen looks tiny.
+        rule.enableAccessibilityChecks(
+            com.google.android.apps.common.testing.accessibility.framework.integrations.espresso.AccessibilityValidator()
+                .setRunChecksFromRootView(true)
+                .setSuppressingResultMatcher(
+                    com.google.android.apps.common.testing.accessibility.framework.AccessibilityCheckResultUtils.matchesChecks(
+                        org.hamcrest.CoreMatchers.equalTo(
+                            com.google.android.apps.common.testing.accessibility.framework.checks.TouchTargetSizeCheck::class.java,
+                        ),
+                    ),
+                ),
+        )
     }
 
     /** Pair with the simulated camera through the pairing screen. */
@@ -284,12 +300,12 @@ class SimulatedCameraTest {
         rule.onNodeWithTag("control-${0xD02A}").performScrollToNode(hasText("12800"))
         rule.onNodeWithText("12800").performClick()
         rule.waitUntilExactlyOneExists(hasTestTag("readout") and hasText("ISO 12800", substring = true), timeoutMillis = 5_000)
-        InstrumentationRegistry.getInstrumentation().uiAutomation.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK)
+        rule.onNodeWithContentDescription("Close sheet", useUnmergedTree = true).performClick()
         rule.waitUntilDoesNotExist(hasText("Velvia / Vivid"), timeoutMillis = 5_000)
         rule.onNodeWithContentDescription("Settings").performClick()
         rule.waitUntilAtLeastOneExists(hasText("12800"), timeoutMillis = 5_000)
         rule.onNodeWithText("12800").assertIsDisplayed().assertIsSelected()
-        InstrumentationRegistry.getInstrumentation().uiAutomation.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK)
+        rule.onNodeWithContentDescription("Close sheet", useUnmergedTree = true).performClick()
         rule.waitUntilDoesNotExist(hasText("Velvia / Vivid"), timeoutMillis = 5_000)
 
         // Leaving keeps the connection, switched to the gallery.
@@ -505,5 +521,27 @@ class SimulatedCameraTest {
         // Sharing stays off; the link lets go so Wi-Fi can connect.
         rule.onNodeWithTag("location-status").performScrollTo().assertTextEquals("Tag new photos with where you took them")
         openGallery()
+    }
+
+    /** What a thumb taps is at least 48 dp, measured on the element itself (not what's in view). */
+    @Test
+    fun touchTargets() {
+        fun big(tag: String) {
+            val node = rule.onNodeWithTag(tag)
+            runCatching { node.performScrollTo() } // in a scrolling column: bring it into view
+            val b = node.fetchSemanticsNode().touchBoundsInRoot
+            with(rule.density) {
+                val (w, h) = b.width.toDp() to b.height.toDp()
+                assert(w >= 48.dp && h >= 48.dp) { "$tag is $w × $h" }
+            }
+        }
+        pairSimulated()
+        listOf("main-action", "clock-on-connect", "share-location", "open-shutter").forEach(::big)
+        tab("Settings")
+        listOf("smooth-motion", "settings-clock", "settings-location", "settings-simulator").forEach(::big)
+        tab("Home")
+        rule.onNodeWithTag("open-shutter").performScrollTo().performClick()
+        rule.waitUntilExactlyOneExists(hasText("Connected · aim the camera and press"), timeoutMillis = 30_000)
+        listOf("bt-shutter", "bt-focus").forEach(::big)
     }
 }

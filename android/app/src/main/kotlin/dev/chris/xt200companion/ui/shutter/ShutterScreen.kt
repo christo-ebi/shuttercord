@@ -1,5 +1,6 @@
 package dev.chris.xt200companion.ui.shutter
 
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -76,7 +77,7 @@ fun ShutterScreen(cameras: CameraRepository, onBack: () -> Unit) {
     val wifi = state is ConnectionState.Connected && !(state as ConnectionState.Connected).usb ||
         state is ConnectionState.Connecting
     val haptics = LocalHapticFeedback.current
-    var shots by remember { mutableStateOf(0) }
+    var shots by remember { mutableIntStateOf(0) }
     var note by remember { mutableStateOf<String?>(null) }
 
     fun send(action: ShutterAction) {

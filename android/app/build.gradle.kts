@@ -116,6 +116,12 @@ dependencies {
     testImplementation(libs.junit)
     androidTestImplementation(platform(libs.compose.bom))
     androidTestImplementation(libs.compose.ui.test.junit4)
+    // Accessibility checks in UI tests; Guava's placeholder module clashes with the app's pins.
+    androidTestImplementation(libs.compose.ui.test.junit4.accessibility)
+    constraints {
+        // The test libraries need 1.2; tests resolve the app's versions, so the app takes it too.
+        implementation("androidx.concurrent:concurrent-futures:1.2.0")
+    }
     androidTestImplementation(libs.androidx.test.runner)
     androidTestImplementation(libs.androidx.test.rules)
     androidTestImplementation(libs.androidx.test.ext.junit)
@@ -207,4 +213,10 @@ androidComponents {
         variant.sources.jniLibs?.addGeneratedSourceDirectory(cargoNdk, CargoNdkTask::outputDir)
         variant.sources.kotlin?.addGeneratedSourceDirectory(uniffiBindgen, UniffiBindgenTask::outputDir)
     }
+}
+
+// Guava (from the accessibility test framework) replaces ListenableFuture with a
+// placeholder version that clashes with the app's pinned one; tests use Guava's.
+configurations.matching { it.name.contains("AndroidTest") }.configureEach {
+    exclude(group = "com.google.guava", module = "listenablefuture")
 }

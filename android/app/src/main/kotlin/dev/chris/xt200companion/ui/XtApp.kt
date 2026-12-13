@@ -1,5 +1,6 @@
 package dev.chris.xt200companion.ui
 
+import androidx.compose.runtime.mutableIntStateOf
 import android.Manifest
 import android.app.Activity
 import android.content.Intent
@@ -190,7 +191,7 @@ fun XtApp(cameras: CameraRepository, settings: AppSettings) {
     val currentTab = backStack.lastOrNull { it in tabs } ?: Home
 
     /** Counts taps on Gallery while it's already showing (scrolls it to the top). */
-    var galleryReselected by remember { mutableStateOf(0) }
+    var galleryReselected by remember { mutableIntStateOf(0) }
 
     /** Show a top-level destination: the stack becomes Home (+ that tab). */
     fun selectTab(tab: NavKey) {

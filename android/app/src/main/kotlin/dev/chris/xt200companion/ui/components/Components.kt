@@ -1,5 +1,7 @@
 package dev.chris.xt200companion.ui.components
 
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
@@ -173,6 +175,8 @@ fun SwitchRow(label: String, checked: Boolean, onChange: (Boolean) -> Unit, tag:
         verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier
             .fillMaxWidth()
+            // The whole row is the touch target: at least 48 dp, not just the switch's height.
+            .heightIn(min = 48.dp)
             .clip(MaterialTheme.shapes.small)
             .toggleable(value = checked, role = Role.Switch, onValueChange = onChange)
             .testTag(tag),
@@ -252,7 +256,7 @@ fun BoxScope.FloatingNavBar(items: List<NavItem>, selected: Int, visible: Boolea
                 if (width.intValue > 0) {
                     Box(
                         Modifier
-                            .offset(x = left, y = 10.dp)
+                            .offset { IntOffset(left.roundToPx(), 10.dp.roundToPx()) }
                             .width((end - left).coerceAtLeast(pill * 0.6f))
                             .height(34.dp)
                             .clip(CircleShape)

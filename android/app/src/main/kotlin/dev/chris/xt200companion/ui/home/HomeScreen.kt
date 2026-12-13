@@ -1,5 +1,6 @@
 package dev.chris.xt200companion.ui.home
 
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
@@ -286,7 +287,7 @@ private fun MainAction(state: ConnectionState, usb: UsbCamera, simulated: Boolea
     val height = ButtonDefaults.MediumContainerHeight
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Row(
-            Modifier.offset(x = shake.value.dp),
+            Modifier.offset { IntOffset(shake.value.dp.roundToPx(), 0) },
             horizontalArrangement = Arrangement.spacedBy(10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {

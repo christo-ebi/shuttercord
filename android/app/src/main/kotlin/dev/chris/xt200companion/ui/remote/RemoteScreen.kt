@@ -1,5 +1,8 @@
 package dev.chris.xt200companion.ui.remote
 
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.material3.Button
 import androidx.compose.ui.draw.clip
 
@@ -102,7 +105,7 @@ private const val PICTURE_ASPECT = 3f / 2f
 @Composable
 fun RemoteScreen(cameras: CameraRepository, onBack: () -> Unit) {
     // Bumped by "Try again": a session that ended is replaced by a new one.
-    var attempt by rememberSaveable { mutableStateOf(0) }
+    var attempt by rememberSaveable { mutableIntStateOf(0) }
     val session = remember(attempt) { cameras.startRemote() }
 
     val status by session.status.collectAsStateWithLifecycle()
@@ -270,7 +273,7 @@ private fun Shutter(enabled: Boolean, busy: Boolean, onClick: () -> Unit) {
     val haptics = LocalHapticFeedback.current
     LaunchedEffect(pressed) { if (pressed) haptics.performHapticFeedback(HapticFeedbackType.SegmentTick) }
     val scale by animateFloatAsState(if (pressed || busy) 0.85f else 1f, spring(dampingRatio = 0.45f, stiffness = 500f), label = "shutter")
-    var shots by remember { mutableStateOf(0) }
+    var shots by remember { mutableIntStateOf(0) }
     LaunchedEffect(busy) { if (!busy) shots++ }
     val turn by animateFloatAsState(shots * 40f, spring(dampingRatio = 0.6f, stiffness = 120f), label = "turn")
     Surface(
@@ -280,7 +283,11 @@ private fun Shutter(enabled: Boolean, busy: Boolean, onClick: () -> Unit) {
         // Greyed out until live view runs, so it doesn't look pressable.
         color = if (enabled || busy) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHighest,
         interactionSource = interaction,
-        modifier = Modifier.size(92.dp).graphicsLayer { scaleX = scale; scaleY = scale; rotationZ = turn }.testTag("shutter"),
+        modifier = Modifier
+            .size(92.dp)
+            .graphicsLayer { scaleX = scale; scaleY = scale; rotationZ = turn }
+            .semantics { contentDescription = if (busy) "Taking a photo" else "Take a photo" }
+            .testTag("shutter"),
     ) {
         Box(contentAlignment = Alignment.Center) {
             if (busy) {
