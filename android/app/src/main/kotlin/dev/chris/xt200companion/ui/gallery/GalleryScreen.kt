@@ -105,6 +105,7 @@ import dev.chris.xt200companion.data.ImportHistory
 import dev.chris.xt200companion.link.UsbCamera
 import dev.chris.xt200companion.ui.NavBarClearance
 import dev.chris.xt200companion.ui.components.sharedPhoto
+import dev.chris.xt200companion.ui.components.clockText
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 
@@ -389,7 +390,11 @@ private fun Thumbnail(
         }
         // What the cell is, if not a JPEG: a play mark for videos, the file type for RAW.
         when (info?.kind) {
-            PhotoKind.MOVIE -> Badge(Icons.Rounded.PlayArrow, null, Modifier.align(Alignment.BottomStart), description = "Video")
+            PhotoKind.MOVIE -> {
+                // Its length, read from the movie's header on the card.
+                val length by produceState<Long?>(null, handle) { value = cameras.movieLength(handle) }
+                Badge(Icons.Rounded.PlayArrow, length?.let(::clockText), Modifier.align(Alignment.BottomStart), description = "Video")
+            }
             PhotoKind.RAW -> Badge(null, "RAF", Modifier.align(Alignment.BottomStart))
             else -> {}
         }
@@ -420,6 +425,7 @@ private fun Badge(icon: androidx.compose.ui.graphics.vector.ImageVector?, text: 
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (icon != null) Icon(icon, description, tint = Color.White, modifier = Modifier.size(16.dp))
+        if (icon != null && text != null) Spacer(Modifier.width(2.dp))
         if (text != null) Text(text, style = MaterialTheme.typography.labelSmall, color = Color.White)
     }
 }

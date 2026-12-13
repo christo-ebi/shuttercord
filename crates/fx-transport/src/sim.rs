@@ -27,7 +27,7 @@ pub struct SimObject {
 }
 
 /// A way for the simulated camera to misbehave, to test recovery. Counted on
-/// GetPartialObject, which only imports use.
+/// GetPartialObject reads of file chunks, which only imports and downloads use.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SimFault {
     /// The link drops (Wi-Fi gone, cable pulled) when the `n`-th chunk is asked for.
@@ -36,7 +36,11 @@ pub enum SimFault {
     StallOnChunk(u32),
 }
 
-/// Bytes the app reads from a JPEG's start for its EXIF orientation.
+/// The simulated card's movie.
+const MOVIE: &[u8] = include_bytes!("sim_movie.mov");
+
+/// Bytes the app reads from a JPEG's start for its EXIF orientation; reads this
+/// small (orientation, a movie's header) are not file chunks.
 const ORIENTATION_READ: u32 = 4 * 1024;
 
 pub struct SimCamera {
@@ -159,12 +163,24 @@ impl SimCamera {
             fmt::UNDEFINED,
             3 * 1024 * 1024 + 17,
         ));
-        objects.push(blob(
+        // A real movie (3 s, 320×180, H.264; made with ffmpeg's test pattern), so
+        // its length can be read and a saved copy plays. Its header is at the end.
+        let mut movie = blob(
             901,
             &format!("DSCF{:04}.MOV", n_jpeg + 2),
             fmt::QUICK_TIME,
-            512 * 1024,
-        ));
+            0,
+        );
+        movie.data = MOVIE.to_vec();
+        movie.thumb = jpeg(160, 120, n_jpeg + 1);
+        movie.info.compressed_size = movie.data.len() as u32;
+        movie.info.thumb_format = fmt::EXIF_JPEG;
+        movie.info.thumb_compressed_size = movie.thumb.len() as u32;
+        movie.info.thumb_pix_width = 160;
+        movie.info.thumb_pix_height = 120;
+        movie.info.image_pix_width = 320;
+        movie.info.image_pix_height = 180;
+        objects.push(movie);
         let mut cam = Self {
             objects,
             battery: 67,
@@ -235,14 +251,44 @@ impl SimCamera {
         let mut twin = original.data.clone();
         let mid = twin.len() / 2;
         twin[mid] ^= 0x5A;
-        file(1000, "DSCF0001.JPG", &original.info.capture_date, twin, original.thumb.clone());
+        file(
+            1000,
+            "DSCF0001.JPG",
+            &original.info.capture_date,
+            twin,
+            original.thumb.clone(),
+        );
         // The same name, another size.
-        file(1001, "DSCF0002.JPG", "20261017T180000", jpeg(640, 480, 7), jpeg(160, 120, 7));
+        file(
+            1001,
+            "DSCF0002.JPG",
+            "20261017T180000",
+            jpeg(640, 480, 7),
+            jpeg(160, 120, 7),
+        );
         file(1002, "DSCF0003.JPG", "", jpeg(320, 240, 8), vec![]);
-        file(1003, "DSCF0004.JPG", "00000000T000000", jpeg(320, 240, 9), vec![]);
+        file(
+            1003,
+            "DSCF0004.JPG",
+            "00000000T000000",
+            jpeg(320, 240, 9),
+            vec![],
+        );
         file(1004, "DSCF0005.JPG", "20261018T090000", vec![], vec![]);
-        file(1005, "README", "20261018T090100", b"not a photo".to_vec(), vec![]);
-        file(1006, "Ünïcødé 写真.JPG", "20261018T090200", jpeg(320, 240, 10), vec![]);
+        file(
+            1005,
+            "README",
+            "20261018T090100",
+            b"not a photo".to_vec(),
+            vec![],
+        );
+        file(
+            1006,
+            "Ünïcødé 写真.JPG",
+            "20261018T090200",
+            jpeg(320, 240, 10),
+            vec![],
+        );
         let long = format!("{}.JPG", "L".repeat(300));
         file(1007, &long, "20261018T090300", jpeg(320, 240, 11), vec![]);
         cam.reset_fuji_state();
@@ -602,9 +648,11 @@ impl PtpTransport for SimCamera {
             ContainerKind::Command => {
                 let cmd =
                     Container::decode(data).map_err(|e| TransportError::Usb(e.to_string()))?;
-                // File chunks only: the 4 KiB reads of a JPEG's header (for its
-                // orientation, while the gallery shows thumbnails) don't count.
-                if cmd.code == op::GET_PARTIAL_OBJECT && cmd.params.get(2) != Some(&ORIENTATION_READ) {
+                // File chunks only: reads of 4 KiB or less (a JPEG's orientation, a
+                // movie's length, while the gallery shows thumbnails) don't count.
+                if cmd.code == op::GET_PARTIAL_OBJECT
+                    && cmd.params.get(2).is_some_and(|max| *max > ORIENTATION_READ)
+                {
                     self.chunks += 1;
                     if let Some(f) = self.fault {
                         let n = match f {

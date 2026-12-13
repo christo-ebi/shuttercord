@@ -27,9 +27,14 @@ the App Store listing and FUJIFILM's wireless guide on 2026-11-21.
   resized to 3 MP by default (RESIZE IMAGE FOR SMARTPHONE 3M), while ours copy
   originals. Add a choice: original, or phone-sized using the camera's preview
   JPEG.
-- [ ] **Movie transfer.** The import code already saves videos to Movies/X-T200
-  through MediaStore, but it hasn't been tested with a real movie. Test it on the
-  camera; show movies in the gallery (duration badge, no zoom).
+- [ ] **Movie transfer.** Gallery and viewer done (0.5.5): the length on the
+  thumbnail and in the details (read from the movie's QuickTime header with a few
+  small reads), no zoom, and a saved movie plays in the viewer (Media3). Tested
+  with the simulator's real 3 s movie over simulated USB (UI test
+  `movieLengthSaveAndPlay`). **Test on the camera:** does its Wi-Fi gallery list
+  movies at all, where is the header in its MOV files, and a real import. A copy
+  saved by an earlier install of the app is invisible to it (Android), so it
+  can't play until saved again.
 - [ ] ~~Firmware update from the phone~~: **not planned**. A failed update can
   leave the camera unusable, the protocol isn't recorded, and the safety policy
   blocks writes that change the camera. Update from the SD card.

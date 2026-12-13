@@ -14,6 +14,7 @@ use std::{
 use fx_proto::{
     codes::{object_formats as fmt, properties as prop},
     dataset::{ObjectInfo, parse_ptp_datetime},
+    mov,
     policy::Policy,
 };
 use fx_session::PtpSession;
@@ -112,6 +113,10 @@ pub(crate) fn camera_info(s: &Session) -> CameraInfo {
     }
 }
 
+/// How much of a movie's `moov` atom is read for its length (`mvhd` comes first).
+const MOVIE_HEADER_READ: u32 = 4 * 1024;
+/// Top-level atoms looked at before giving up (a movie has four or five).
+const MAX_ATOMS: usize = 16;
 /// Largest JPEG sent whole as a USB preview.
 const MAX_USB_PREVIEW: u32 = 40 * 1024 * 1024;
 /// Enough of a JPEG for its EXIF orientation (IFD0 follows the header).
@@ -361,6 +366,51 @@ impl Camera {
         .await
     }
 
+    /// A movie's length in milliseconds, from its QuickTime header, or `None` if the
+    /// file has none. Walks the file's top-level atoms with a few small reads (the
+    /// header may follow the media data) instead of downloading it.
+    pub async fn movie_duration_ms(&self, handle: u32) -> Result<Option<u64>, CameraError> {
+        let real = self.real(handle)?;
+        with_session(&self.session, move |s| {
+            Box::pin(async move {
+                let len = s.object_info(real).await?.compressed_size as u64;
+                let mut offset = 0u64;
+                for _ in 0..MAX_ATOMS {
+                    if offset + 8 > len {
+                        break;
+                    }
+                    let at = u32::try_from(offset)
+                        .map_err(|_| CameraError::failed("movie header beyond 4 GB"))?;
+                    let mut head = Vec::with_capacity(16);
+                    s.download_partial(real, at, 16, &mut |c, _| head.extend_from_slice(c))
+                        .await?;
+                    let Some(atom) = mov::atom_header(&head) else {
+                        break;
+                    };
+                    if atom.is(b"moov") {
+                        let start = offset + atom.header as u64;
+                        let end = atom.size.map_or(len, |size| offset + size).min(len);
+                        let want = (end.saturating_sub(start)).min(MOVIE_HEADER_READ as u64) as u32;
+                        let start = u32::try_from(start)
+                            .map_err(|_| CameraError::failed("movie header beyond 4 GB"))?;
+                        let mut body = Vec::with_capacity(want as usize);
+                        s.download_partial(real, start, want, &mut |c, _| {
+                            body.extend_from_slice(c)
+                        })
+                        .await?;
+                        return Ok(mov::moov_duration_ms(&body));
+                    }
+                    match atom.size {
+                        Some(size) => offset += size,
+                        None => break,
+                    }
+                }
+                Ok(None)
+            })
+        })
+        .await
+    }
+
     /// A phone-sized copy of a photo (JPEG), much faster than the original. Over
     /// USB, where the camera has no resized download, the original JPEG itself
     /// (fast on a cable; decode it scaled down), or the thumbnail for other files.
@@ -555,6 +605,37 @@ mod tests {
         let whole = cam.download(1).await.unwrap();
         assert_eq!(whole.len() as u64, info.size);
         assert_eq!(&whole[..2], &[0xFF, 0xD8]);
+    }
+
+    #[tokio::test]
+    async fn movie_length_from_its_header() {
+        for cam in [
+            open_simulated_camera(3).await.unwrap(),
+            open_simulated_usb_camera(3).await.unwrap(),
+        ] {
+            let mut movie = None;
+            for h in 1..=cam.photo_count() {
+                if cam.photo(h).await.unwrap().kind == PhotoKind::Movie {
+                    movie = Some(h);
+                }
+            }
+            let Some(movie) = movie else {
+                // Over Wi-Fi the simulator may list JPEGs only.
+                continue;
+            };
+            // 3 s; its header follows the media data.
+            assert_eq!(cam.movie_duration_ms(movie).await.unwrap(), Some(3000));
+            // A JPEG has no movie header; the session stays usable.
+            let jpeg = if movie == 1 { 2 } else { 1 };
+            assert_eq!(cam.movie_duration_ms(jpeg).await.unwrap(), None);
+            assert!(
+                cam.thumbnail(movie)
+                    .await
+                    .unwrap()
+                    .starts_with(&[0xFF, 0xD8])
+            );
+            cam.end_session().await;
+        }
     }
 
     /// Swiping away drops a download part-way: the session must stay in step.

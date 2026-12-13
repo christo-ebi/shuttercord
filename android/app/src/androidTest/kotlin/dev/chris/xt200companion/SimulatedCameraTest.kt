@@ -140,6 +140,10 @@ class SimulatedCameraTest {
         InstrumentationRegistry.getInstrumentation().uiAutomation.executeShellCommand(
             "content delete --uri $pictures --where substr(relative_path,1,12)='DCIM/X-T200/'",
         ).close()
+        val movies = MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+        InstrumentationRegistry.getInstrumentation().uiAutomation.executeShellCommand(
+            "content delete --uri $movies --where substr(relative_path,1,14)='Movies/X-T200/'",
+        ).close()
         Thread.sleep(1_000)
     }
 
@@ -482,6 +486,42 @@ class SimulatedCameraTest {
         // The title is gone, but the day being scrolled through is still labelled.
         assert(rule.onAllNodes(hasText("Gallery")).fetchSemanticsNodes().isEmpty())
         assert(rule.onAllNodes(hasText(" Oct", substring = true)).fetchSemanticsNodes().isNotEmpty())
+    }
+
+    /**
+     * A movie: its length on the thumbnail and in the viewer, no zoom; saved to the
+     * phone, it plays in the viewer from the phone's copy.
+     */
+    @Test
+    fun movieLengthSaveAndPlay() {
+        clearImported()
+        pairSimulated()
+        rule.onNodeWithTag("connect-usb").performClick()
+        rule.waitUntilExactlyOneExists(hasContentDescription("Photo 1"), timeoutMillis = 15_000)
+        rule.waitUntil(15_000) {
+            rule.onAllNodesWithText("Videos", useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
+        }
+        rule.onNodeWithText("Videos", useUnmergedTree = true).performScrollTo().performClick()
+        // The simulated movie is 3 s long; the length comes from its header on the card.
+        rule.waitUntilExactlyOneExists(hasText("0:03"), timeoutMillis = 10_000)
+        rule.onNodeWithText("0:03").performClick()
+        rule.waitUntilExactlyOneExists(hasText("save it to the phone to play", substring = true), timeoutMillis = 10_000)
+        rule.onNode(hasText("Video · 0:03", substring = true)).assertIsDisplayed()
+
+        rule.onNodeWithText("Save to phone").performClick()
+        rule.waitUntilExactlyOneExists(hasText("imported", substring = true), timeoutMillis = 30_000)
+        rule.onNodeWithText("Done").performClick()
+        rule.waitUntilExactlyOneExists(hasTestTag("play-movie"), timeoutMillis = 10_000)
+        rule.onNodeWithText("Play · 0:03").assertIsDisplayed()
+        rule.onNodeWithTag("play-movie").performClick()
+        rule.waitUntilExactlyOneExists(hasTestTag("movie-player"), timeoutMillis = 5_000)
+        // It plays: the position moves on.
+        rule.waitUntil(10_000) {
+            rule.onAllNodes(hasTestTag("movie-position") and (hasText("0:01") or hasText("0:02") or hasText("0:03")))
+                .fetchSemanticsNodes().isNotEmpty()
+        }
+        rule.onNodeWithContentDescription("Close video").performClick()
+        rule.waitUntilExactlyOneExists(hasTestTag("play-movie"), timeoutMillis = 5_000)
     }
 
     /** Phone-sized photos: the camera's smaller copy, saved under its own name. */

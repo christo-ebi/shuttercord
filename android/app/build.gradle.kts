@@ -108,6 +108,8 @@ dependencies {
     // Colour schemes from a seed colour (a photo's), and picking that colour from pixels.
     implementation(libs.material.color.utilities)
     implementation(libs.kotlinx.coroutines.android)
+    implementation(libs.media3.exoplayer)
+    implementation(libs.media3.ui.compose)
     // UniFFI's Kotlin bindings call into libfx_ffi.so through JNA.
     implementation("${libs.jna.get()}@aar")
 

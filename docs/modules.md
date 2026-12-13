@@ -57,7 +57,7 @@ the default Huffman tables decode identically to an encoder's own tables.
 | `ptpip.rs` | `PtpIpTransport::connect(ip, interface, client_name)`: Fuji handshake, then `PtpTransport` over the TCP stream; `CAMERA_IP`. `TransportError::InitRejected` explains the one-shot rule. `LiveViewStream` (TCP 55742: 18-byte header + JPEG per frame) and `EventStream` (TCP 55741) |
 | `tcp.rs` | `connect(ip, port, interface, timeout)`: TCP bound to one interface with `SO_BINDTODEVICE` (no root needed on Linux ≥ 5.7), because the camera AP and many home networks share 192.168.0.0/24 |
 | `usb.rs` | `list_cameras(vendor)` returns `Vec<UsbCamera>`, each with a `UsbMode` (`Ptp` or `Webcam`, judged by interface class). `UsbTransport::open(&UsbCamera)` claims the Still Image interface, finds the bulk endpoints, and implements `send`/`recv`. `reset()` sends the PTP class "Device Reset" (0x66) and clears endpoint halts. |
-| `sim.rs` | `SimCamera::new(n)`: a PTP responder with `DCIM/100_FUJI/` holding *n* generated JPEGs (with thumbnails), one 3 MB RAF and one MOV. It supports the read operations, `DeleteObject`, and two properties. `log` records every operation it received, so tests can assert that blocked operations never arrive. |
+| `sim.rs` | `SimCamera::new(n)`: a PTP responder with `DCIM/100_FUJI/` holding *n* generated JPEGs (with thumbnails), one 3 MB RAF and one MOV (a real 3 s H.264 movie, `sim_movie.mov`, made with ffmpeg's test pattern). It supports the read operations, `DeleteObject`, and two properties. `log` records every operation it received, so tests can assert that blocked operations never arrive. |
 
 `UsbTransport` details:
 

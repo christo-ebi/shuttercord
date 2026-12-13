@@ -81,6 +81,10 @@ import dev.chris.xt200companion.data.ConnectionState
 import dev.chris.xt200companion.data.PhotoDetails
 import dev.chris.xt200companion.ui.components.PhotoBackdrop
 import dev.chris.xt200companion.ui.components.sharedPhoto
+import dev.chris.xt200companion.ui.components.clockText
+import dev.chris.xt200companion.data.ImportState
+import android.net.Uri
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
 import java.util.Locale
@@ -195,7 +199,9 @@ private fun Page(
             .clipToBounds(),
         contentAlignment = Alignment.Center,
     ) {
-        Crossfade(shown, label = "photo", modifier = Modifier.fillMaxSize().zoomable(zoom).testTag("photo-$handle")) { image ->
+        // Movies don't zoom: the thumbnail is all there is to see until one plays.
+        val zoomIf = if (kind == PhotoKind.MOVIE) Modifier else Modifier.zoomable(zoom)
+        Crossfade(shown, label = "photo", modifier = Modifier.fillMaxSize().then(zoomIf).testTag("photo-$handle")) { image ->
             if (image != null) {
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     Box(
@@ -215,7 +221,7 @@ private fun Page(
             }
         }
         if (preview == null) LoadingIndicator()
-        if (kind == PhotoKind.MOVIE) VideoBadge()
+        if (kind == PhotoKind.MOVIE) Movie(cameras, handle, current, corner)
         AnimatedVisibility(
             sharp.loading,
             enter = fadeIn(),
@@ -237,14 +243,39 @@ private fun FullResolutionBadge() {
     }
 }
 
-/** Videos show their thumbnail; playing one needs the file on the phone. */
+/**
+ * A movie shows its thumbnail. Once saved on the phone it plays here, from the
+ * phone's copy; until then the badge says how. Leaving the page stops it.
+ */
 @Composable
-private fun VideoBadge() {
-    Surface(shape = CircleShape, color = MaterialTheme.colorScheme.scrim.copy(alpha = 0.6f), contentColor = Color.White) {
-        Row(Modifier.padding(horizontal = 16.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-            Icon(Icons.Rounded.PlayArrow, null)
+private fun Movie(cameras: CameraRepository, handle: Int, current: Boolean, corner: androidx.compose.ui.unit.Dp) {
+    // Look for the phone's copy again after each import.
+    val importing by cameras.import.collectAsStateWithLifecycle()
+    val saved by produceState<Uri?>(null, handle, importing is ImportState.Done) { value = cameras.savedCopy(handle) }
+    val length by produceState<Long?>(null, handle) { value = cameras.movieLength(handle) }
+    var playing by rememberSaveable(handle) { mutableStateOf(false) }
+    LaunchedEffect(current) { if (!current) playing = false }
+    val copy = saved
+    when {
+        copy != null && playing -> MoviePlayer(copy, corner, onClose = { playing = false })
+        copy != null -> Button(
+            onClick = { playing = true },
+            colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.scrim.copy(alpha = 0.6f), contentColor = Color.White),
+            modifier = Modifier.height(ButtonDefaults.MediumContainerHeight).testTag("play-movie"),
+        ) {
+            Icon(Icons.Rounded.PlayArrow, contentDescription = null)
             Spacer(Modifier.width(8.dp))
-            Text("Video · save it to the phone to play", style = MaterialTheme.typography.labelLarge)
+            Text(length?.let { "Play · ${clockText(it)}" } ?: "Play", style = MaterialTheme.typography.titleMedium)
+        }
+        else -> Surface(shape = CircleShape, color = MaterialTheme.colorScheme.scrim.copy(alpha = 0.6f), contentColor = Color.White) {
+            Row(Modifier.padding(horizontal = 16.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Rounded.PlayArrow, null)
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    (length?.let { "Video · ${clockText(it)}" } ?: "Video") + " · save it to the phone to play",
+                    style = MaterialTheme.typography.labelLarge,
+                )
+            }
         }
     }
 }
@@ -284,8 +315,9 @@ private fun Details(cameras: CameraRepository, handle: Int, info: PhotoInfo?, on
     Column(Modifier.padding(horizontal = 20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Column {
             Text(info?.name ?: " ", style = MaterialTheme.typography.headlineSmallEmphasized, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            val length by produceState<Long?>(null, handle) { value = cameras.movieLength(handle) }
             Text(
-                info?.let { summary(it, upright = cameras.isPortrait(handle)) } ?: " ",
+                info?.let { summary(it, upright = cameras.isPortrait(handle), length = length) } ?: " ",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -334,9 +366,10 @@ private fun Stat(value: String?, label: String) {
     }
 }
 
-/** "Sat 17 Oct 2026 · 09:00 · 6000 × 4000 · 11.2 MB". */
-private fun summary(i: PhotoInfo, upright: Boolean): String = buildList {
+/** "Sat 17 Oct 2026 · 09:00 · 6000 × 4000 · 11.2 MB", with a movie's length after the time. */
+private fun summary(i: PhotoInfo, upright: Boolean, length: Long? = null): String = buildList {
     i.captured?.let { runCatching { LocalDateTime.parse(it).format(DateTimeFormatter.ofPattern("EEE d MMM yyyy · HH:mm")) }.getOrNull() }?.let(::add)
+    length?.let { add(clockText(it)) }
     // Sizes as the camera stores them; a photo held upright is the other way round.
     if (i.width > 0u && i.height > 0u) add(if (upright) "${i.height} × ${i.width}" else "${i.width} × ${i.height}")
     add(if (i.size >= 1_000_000u) String.format(Locale.ROOT, "%.1f MB", i.size.toDouble() / 1_000_000) else "${(i.size.toLong() + 999) / 1000} kB")

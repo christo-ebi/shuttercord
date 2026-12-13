@@ -408,3 +408,10 @@ fun ColumnScope.PictureAndText(picture: @Composable () -> Unit, text: @Composabl
 /** Content width for the single-column flows (pairing, import): wider on short windows, where text sits beside a picture. */
 @Composable
 fun Modifier.flowWidth(): Modifier = readableWidth(if (compactHeight()) 880.dp else 640.dp)
+
+/** A movie's length or position: `0:03`, `12:40`, `1:02:03`. */
+fun clockText(ms: Long): String {
+    val s = (ms.coerceAtLeast(0) + 500) / 1000
+    val (h, m, sec) = Triple(s / 3600, s / 60 % 60, s % 60)
+    return if (h > 0) "%d:%02d:%02d".format(java.util.Locale.ROOT, h, m, sec) else "%d:%02d".format(java.util.Locale.ROOT, m, sec)
+}

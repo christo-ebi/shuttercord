@@ -222,6 +222,8 @@ class CameraRepository(
     private val turns = LruCache<Int, Int>(4000)
     /** Original JPEGs for zooming in: 3–8 MB each, so only the latest two. */
     private val originals = LruCache<Int, ByteArray>(2)
+    /** Movie lengths in ms; -1 for a movie whose header gives none. */
+    private val lengths = LruCache<Int, Long>(4000)
 
     init {
         refreshSaved()
@@ -382,6 +384,7 @@ class CameraRepository(
         infos.evictAll()
         turns.evictAll()
         originals.evictAll()
+        lengths.evictAll()
     }
 
     // USB (USB CARD READER)
@@ -961,6 +964,30 @@ class CameraRepository(
         val bytes = guarded(cam) { cam.download(handle.toUInt()) } ?: return null
         if (camera === cam) originals.put(handle, bytes)
         return bytes
+    }
+
+    /** A movie's length in milliseconds, read from its header on the card; null for other files or if unknown. */
+    suspend fun movieLength(handle: Int): Long? {
+        lengths.get(handle)?.let { return it.takeIf { ms -> ms >= 0 } }
+        val cam = camera ?: return null
+        if (photo(handle)?.kind != PhotoKind.MOVIE) return null
+        // Null from [guarded] is a refusal (try again later); no length is remembered.
+        val ms = guarded(cam) { cam.movieDurationMs(handle.toUInt())?.toLong() ?: -1L } ?: return null
+        if (camera === cam) lengths.put(handle, ms)
+        return ms.takeIf { it >= 0 }
+    }
+
+    /**
+     * The phone's copy of a file on the card, saved by an earlier import to where
+     * imports go now (same name and size), or null. Used to play movies.
+     */
+    suspend fun savedCopy(handle: Int): Uri? {
+        val info = photo(handle) ?: return null
+        val s = settings.saving.value
+        val target = if (info.kind == PhotoKind.MOVIE) s.videos ?: s.photos else s.photos
+        return withContext(Dispatchers.IO) {
+            SavedCopies.find(context, target, s.layout, info.name, info.size.toLong(), info.captured?.take(10))
+        }
     }
 
     /** The photo's EXIF orientation (1–8), as [preview] turned it. 1 if unknown. */

@@ -11,6 +11,7 @@ pub mod dataset;
 pub mod exif;
 pub mod fuji_remote;
 pub mod mjpeg;
+pub mod mov;
 pub mod policy;
 pub mod ptpip;
 
