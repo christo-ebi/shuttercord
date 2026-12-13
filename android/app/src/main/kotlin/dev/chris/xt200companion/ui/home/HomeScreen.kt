@@ -74,6 +74,8 @@ import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -92,6 +94,8 @@ import dev.chris.xt200companion.data.ImportState
 import dev.chris.xt200companion.data.modelName
 import dev.chris.xt200companion.link.UsbCamera
 import dev.chris.xt200companion.ui.NavBarClearance
+import dev.chris.xt200companion.ui.components.compactHeight
+import dev.chris.xt200companion.ui.components.readableWidth
 import dev.chris.xt200companion.ui.components.PhotoBackdrop
 import dev.chris.xt200companion.ui.components.ShapeBadge
 
@@ -139,7 +143,7 @@ fun HomeScreen(
             SetupActions(actions, usb)
         } else {
             Column(
-                Modifier.padding(horizontal = 16.dp),
+                Modifier.readableWidth(720.dp).padding(horizontal = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 val newCount by cameras.newCount.collectAsStateWithLifecycle()
@@ -186,6 +190,7 @@ private fun Hero(
         }
         Column(
             Modifier
+                .readableWidth(720.dp)
                 .statusBarsPadding()
                 .padding(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 20.dp),
         ) {
@@ -197,7 +202,8 @@ private fun Hero(
                     modifier = Modifier.weight(1f),
                 )
             }
-            Spacer(Modifier.height(if (saved == null) 72.dp else 120.dp))
+            // The photo shows through this gap; short screens keep less of it.
+            Spacer(Modifier.height(if (compactHeight()) 24.dp else if (saved == null) 72.dp else 120.dp))
             StatusPill(saved, state, simulated)
             Spacer(Modifier.height(12.dp))
             AnimatedContent(
@@ -373,7 +379,12 @@ private fun Bento(state: ConnectionState, importing: ImportState, newCount: Int?
                 containerColor = MaterialTheme.colorScheme.primaryContainer,
                 contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
             ),
-            modifier = Modifier.weight(1f).fillMaxSize().testTag("tile-gallery"),
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxSize()
+                .testTag("tile-gallery")
+                // Spoken even when the tile is half scrolled off and its words are hidden.
+                .semantics { contentDescription = if (count != null) "Gallery, $count photos on the card" else "Browse the camera's card" },
         ) {
             Column(Modifier.fillMaxSize().padding(20.dp), verticalArrangement = Arrangement.SpaceBetween) {
                 Icon(Icons.Rounded.PhotoLibrary, null, modifier = Modifier.size(40.dp))
@@ -421,7 +432,7 @@ private fun SmallTile(
         enabled = enabled,
         shape = RoundedCornerShape(28.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
-        modifier = modifier.fillMaxWidth(),
+        modifier = modifier.fillMaxWidth().semantics { contentDescription = "$title, $subtitle" },
     ) {
         Row(
             Modifier.fillMaxSize().padding(horizontal = 14.dp),
@@ -470,7 +481,7 @@ private fun Recent(cameras: CameraRepository, count: Int, onOpen: (Int) -> Unit)
 private fun SetupActions(actions: HomeActions, usb: UsbCamera) {
     val height = ButtonDefaults.MediumContainerHeight
     Column(
-        Modifier.padding(horizontal = 20.dp),
+        Modifier.readableWidth(720.dp).padding(horizontal = 20.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Button(

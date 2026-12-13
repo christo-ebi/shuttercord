@@ -1,5 +1,16 @@
 package dev.chris.xt200companion.ui.viewer
 
+import androidx.compose.animation.expandHorizontally
+import androidx.compose.animation.shrinkHorizontally
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.displayCutout
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.graphics.Color
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
@@ -101,36 +112,60 @@ fun ViewerScreen(
         value = cameras.cachedThumbnail(handle) ?: cameras.thumbnail(handle)
     }
 
-    Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
+    BoxWithConstraints(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
+        // Landscape: the details stand beside the photo, which keeps the full height.
+        val wide = maxWidth > maxHeight
         Crossfade(backdrop, label = "backdrop") { PhotoBackdrop(it, Modifier.fillMaxSize(), blur = 48.dp, alpha = 0.75f) }
-        Column(Modifier.fillMaxSize()) {
-            Row(
-                Modifier.statusBarsPadding().padding(horizontal = 12.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                FilledTonalIconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Back") }
-                Spacer(Modifier.weight(1f))
-                FilledTonalIconButton(onClick = { fullScreen = !fullScreen }) {
-                    Icon(if (fullScreen) Icons.Rounded.FullscreenExit else Icons.Rounded.Fullscreen, "Full screen")
+        val pad by animateDpAsState(if (immersive) 0.dp else 14.dp, label = "pad")
+        val corner by animateDpAsState(if (immersive) 0.dp else 28.dp, label = "corner")
+        val photos = @Composable { modifier: Modifier ->
+            Column(modifier) {
+                Row(
+                    Modifier.statusBarsPadding().padding(horizontal = 12.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    FilledTonalIconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Back") }
+                    Spacer(Modifier.weight(1f))
+                    FilledTonalIconButton(onClick = { fullScreen = !fullScreen }) {
+                        Icon(if (fullScreen) Icons.Rounded.FullscreenExit else Icons.Rounded.Fullscreen, "Full screen")
+                    }
+                }
+                HorizontalPager(
+                    pager,
+                    beyondViewportPageCount = 1,
+                    userScrollEnabled = !zoomed,
+                    pageSpacing = 12.dp,
+                    modifier = Modifier.weight(1f).fillMaxWidth().padding(horizontal = pad),
+                ) { page ->
+                    val current = page == pager.currentPage
+                    Page(cameras, page + 1, current, shared = page + 1 == start, corner = corner, onZoomed = { if (current) zoomed = it })
+                }
+                Dots(pager.currentPage, count)
+                if (!wide) {
+                    AnimatedVisibility(!immersive, enter = expandVertically() + fadeIn(), exit = shrinkVertically() + fadeOut()) {
+                        Details(cameras, handle, info, onDownload)
+                    }
+                }
+                Spacer(Modifier.navigationBarsPadding().height(8.dp))
+            }
+        }
+        if (wide) {
+            Row(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal))) {
+                photos(Modifier.weight(1f).fillMaxHeight())
+                AnimatedVisibility(!immersive, enter = expandHorizontally() + fadeIn(), exit = shrinkHorizontally() + fadeOut()) {
+                    Box(
+                        Modifier
+                            .width(380.dp)
+                            .fillMaxHeight()
+                            .verticalScroll(rememberScrollState())
+                            .statusBarsPadding()
+                            .navigationBarsPadding()
+                            .padding(top = 64.dp, bottom = 16.dp),
+                    ) { Details(cameras, handle, info, onDownload) }
                 }
             }
-            val pad by animateDpAsState(if (immersive) 0.dp else 14.dp, label = "pad")
-            val corner by animateDpAsState(if (immersive) 0.dp else 28.dp, label = "corner")
-            HorizontalPager(
-                pager,
-                beyondViewportPageCount = 1,
-                userScrollEnabled = !zoomed,
-                pageSpacing = 12.dp,
-                modifier = Modifier.weight(1f).fillMaxWidth().padding(horizontal = pad),
-            ) { page ->
-                val current = page == pager.currentPage
-                Page(cameras, page + 1, current, shared = page + 1 == start, corner = corner, onZoomed = { if (current) zoomed = it })
-            }
-            Dots(pager.currentPage, count)
-            AnimatedVisibility(!immersive, enter = expandVertically() + fadeIn(), exit = shrinkVertically() + fadeOut()) {
-                Details(cameras, handle, info, onDownload)
-            }
-            Spacer(Modifier.navigationBarsPadding().height(8.dp))
+        } else {
+            photos(Modifier.fillMaxSize())
         }
     }
 }

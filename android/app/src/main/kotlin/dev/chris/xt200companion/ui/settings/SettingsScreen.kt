@@ -101,6 +101,7 @@ import dev.chris.xt200companion.data.describe
 import dev.chris.xt200companion.data.modelName
 import dev.chris.xt200companion.link.staysOnHomeWifi
 import dev.chris.xt200companion.ui.NavBarClearance
+import dev.chris.xt200companion.ui.components.readableWidth
 import dev.chris.xt200companion.ui.RefreshRate
 import dev.chris.xt200companion.ui.components.GroupCard
 import dev.chris.xt200companion.ui.components.GroupDivider
@@ -138,6 +139,7 @@ fun SettingsScreen(
         Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
+            .readableWidth(720.dp)
             .statusBarsPadding()
             .padding(horizontal = 16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),

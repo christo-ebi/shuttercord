@@ -8,6 +8,7 @@ import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isEnabled
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
@@ -29,6 +30,7 @@ import androidx.compose.ui.test.swipeLeft
 import androidx.compose.ui.test.swipeDown
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performScrollToIndex
+import android.content.pm.ActivityInfo
 import android.provider.MediaStore
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -543,5 +545,37 @@ class SimulatedCameraTest {
         rule.onNodeWithTag("open-shutter").performScrollTo().performClick()
         rule.waitUntilExactlyOneExists(hasText("Connected · aim the camera and press"), timeoutMillis = 30_000)
         listOf("bt-shutter", "bt-focus").forEach(::big)
+    }
+
+    /** Sideways, the bar becomes a rail, the viewer puts its details beside the photo, and Remote keeps the live view whole. */
+    @Test
+    fun landscape() {
+        pairSimulated()
+        rule.runOnUiThread { rule.activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE }
+        try {
+            rule.waitUntil(10_000) {
+                rule.onAllNodes(hasTestTag("nav-bar")).fetchSemanticsNodes().singleOrNull()
+                    ?.let { it.boundsInRoot.height > it.boundsInRoot.width } == true
+            }
+            val root = rule.onRoot().fetchSemanticsNode().boundsInRoot
+
+            openGallery()
+            rule.onNodeWithTag("thumb-1").performClick()
+            rule.waitUntilExactlyOneExists(hasText("DSCF0048.JPG"), timeoutMillis = 10_000)
+            val save = rule.onNodeWithText("Save to phone").fetchSemanticsNode().boundsInRoot
+            assert(save.left > root.width / 2) { "the details should sit to the right of the photo: $save" }
+            rule.onNodeWithContentDescription("Back").performClick()
+
+            tab("Remote")
+            rule.waitUntil(20_000) {
+                rule.onAllNodes(hasContentDescription("Take a photo") and isEnabled()).fetchSemanticsNodes().isNotEmpty()
+            }
+            val live = rule.onNodeWithTag("live-view").fetchSemanticsNode().boundsInRoot
+            val shutter = rule.onNodeWithContentDescription("Take a photo").fetchSemanticsNode().boundsInRoot
+            assert(shutter.left >= live.right) { "the shutter should stand right of the live view: $shutter vs $live" }
+            assert(live.bottom <= root.bottom) { "the live view should fit the height: $live" }
+        } finally {
+            rule.runOnUiThread { rule.activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED }
+        }
     }
 }

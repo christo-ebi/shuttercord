@@ -20,6 +20,15 @@ import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.unit.Dp
+import dev.chris.xt200companion.ui.components.RailClearance
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -314,9 +323,12 @@ fun XtApp(cameras: CameraRepository, settings: AppSettings) {
         // Test tags double as view IDs, so UiAutomator (baseline profiles) can find them.
         modifier = Modifier.fillMaxSize().semantics { testTagsAsResourceId = true },
     ) {
-    Box(Modifier.fillMaxSize().nestedScroll(hideOnScroll)) {
+    BoxWithConstraints(Modifier.fillMaxSize().nestedScroll(hideOnScroll)) {
+        // Landscape and wide screens: the bar becomes a rail at the start edge, which
+        // costs no height and stays put while content scrolls.
+        val side = maxWidth > maxHeight && maxWidth >= 600.dp
         SharedTransitionLayout {
-            CompositionLocalProvider(LocalSharedTransitionScope provides this) {
+            CompositionLocalProvider(LocalSharedTransitionScope provides this, LocalNavSide provides side) {
                 NavDisplay(
                     backStack = backStack,
                     onBack = { pop() },
@@ -334,7 +346,7 @@ fun XtApp(cameras: CameraRepository, settings: AppSettings) {
                     },
                     entryProvider = entryProvider {
                         entry<Home> {
-                            HomeScreen(
+                            TabContent { HomeScreen(
                                 cameras = cameras,
                                 saved = saved,
                                 state = state,
@@ -344,10 +356,10 @@ fun XtApp(cameras: CameraRepository, settings: AppSettings) {
                                 clock = ClockState(clockSetAt, syncingClock, clockOnConnect),
                                 location = LocationState(shareOn, share, locationSentAt),
                                 actions = homeActions,
-                            )
+                            ) }
                         }
                         entry<Gallery> {
-                            GalleryScreen(
+                            TabContent { GalleryScreen(
                                 cameras = cameras,
                                 state = state,
                                 paired = saved != null,
@@ -357,13 +369,13 @@ fun XtApp(cameras: CameraRepository, settings: AppSettings) {
                                 onOpen = { backStack.add(Viewer(it)) },
                                 onDownload = { startImport(it) },
                                 scrollToTop = galleryReselected,
-                            )
+                            ) }
                         }
                         entry<Remote> {
                             RemoteScreen(cameras = cameras, onBack = { selectTab(Home) })
                         }
                         entry<SettingsTab> {
-                            SettingsScreen(
+                            TabContent { SettingsScreen(
                                 cameras = cameras,
                                 settings = settings,
                                 saved = saved,
@@ -380,7 +392,7 @@ fun XtApp(cameras: CameraRepository, settings: AppSettings) {
                                     cameras.useSimulator(on)
                                     selectTab(Home)
                                 },
-                            )
+                            ) }
                         }
                         entry<Pairing> {
                             PairingScreen(
@@ -422,7 +434,8 @@ fun XtApp(cameras: CameraRepository, settings: AppSettings) {
             Modifier
                 .align(Alignment.BottomCenter)
                 .navigationBarsPadding()
-                .padding(bottom = if (barVisible && barShown) 96.dp else 16.dp),
+                .padding(start = if (side && barVisible) RailClearance else 0.dp)
+                .padding(bottom = if (barVisible && barShown && !side) 96.dp else 16.dp),
         )
         if (offerLink) {
             AlertDialog(
@@ -446,7 +459,8 @@ fun XtApp(cameras: CameraRepository, settings: AppSettings) {
         FloatingNavBar(
             items = tabItems,
             selected = tabs.indexOf(currentTab).coerceAtLeast(0),
-            visible = barVisible && barShown,
+            visible = barVisible && (barShown || side),
+            side = side,
             onSelect = { i ->
                 barShown = true
                 selectTab(tabs[i])
@@ -456,5 +470,24 @@ fun XtApp(cameras: CameraRepository, settings: AppSettings) {
     }
 }
 
-/** Bottom padding that keeps content clear of the floating bar. */
-val NavBarClearance = 112.dp
+/** True when the navigation bar is a rail at the start edge (landscape, wide screens). */
+val LocalNavSide = staticCompositionLocalOf { false }
+
+/** Bottom padding that keeps content clear of the floating bar (little when it's a rail). */
+val NavBarClearance: Dp
+    @Composable get() = if (LocalNavSide.current) 24.dp else 112.dp
+
+/** A top-level screen, kept clear of the rail when the bar stands at the side. */
+@Composable
+private fun TabContent(content: @Composable () -> Unit) {
+    val side = LocalNavSide.current
+    Box(
+        if (side) {
+            Modifier
+                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Start))
+                .padding(start = RailClearance)
+        } else {
+            Modifier
+        },
+    ) { content() }
+}

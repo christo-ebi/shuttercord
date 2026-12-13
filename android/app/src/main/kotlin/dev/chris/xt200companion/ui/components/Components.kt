@@ -1,6 +1,19 @@
 package dev.chris.xt200companion.ui.components
 
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MediumFlexibleTopAppBar
+import androidx.compose.material3.TopAppBar
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.wrapContentWidth
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Spring
@@ -8,7 +21,9 @@ import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -217,82 +232,179 @@ data class NavItem(val label: String, val icon: ImageVector, val selectedIcon: I
 /**
  * The floating pill navigation bar. The selection indicator stretches towards the
  * new tab (its leading edge moves first, the trailing edge follows), then settles.
- * Slides away when [visible] is false (scrolling down).
+ * Slides away when [visible] is false (scrolling down). With [side] it stands upright
+ * at the start edge instead (landscape and wide screens).
  */
 @Composable
-fun BoxScope.FloatingNavBar(items: List<NavItem>, selected: Int, visible: Boolean, onSelect: (Int) -> Unit) {
+fun BoxScope.FloatingNavBar(
+    items: List<NavItem>,
+    selected: Int,
+    visible: Boolean,
+    side: Boolean = false,
+    onSelect: (Int) -> Unit,
+) {
     val haptics = LocalHapticFeedback.current
     AnimatedVisibility(
         visible,
-        enter = slideInVertically { it * 2 } + fadeIn(),
-        exit = slideOutVertically { it * 2 } + fadeOut(),
-        modifier = Modifier.align(Alignment.BottomCenter),
+        enter = (if (side) slideInHorizontally { -it * 2 } else slideInVertically { it * 2 }) + fadeIn(),
+        exit = (if (side) slideOutHorizontally { -it * 2 } else slideOutVertically { it * 2 }) + fadeOut(),
+        modifier = Modifier.align(if (side) Alignment.CenterStart else Alignment.BottomCenter),
     ) {
         Surface(
-            shape = CircleShape,
+            shape = if (side) RoundedCornerShape(38.dp) else CircleShape,
             color = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.94f),
             shadowElevation = 10.dp,
-            modifier = Modifier
-                .navigationBarsPadding()
-                .padding(horizontal = 16.dp, vertical = 12.dp)
-                .fillMaxWidth()
-                .height(76.dp)
-                .testTag("nav-bar"),
+            modifier = if (side) {
+                Modifier
+                    .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Start + WindowInsetsSides.Vertical))
+                    .padding(horizontal = 12.dp, vertical = 12.dp)
+                    .width(RailWidth)
+                    .heightIn(max = 76.dp * items.size)
+                    .fillMaxHeight()
+                    .testTag("nav-bar")
+            } else {
+                Modifier
+                    .navigationBarsPadding()
+                    .padding(horizontal = 16.dp, vertical = 12.dp)
+                    .widthIn(max = 560.dp)
+                    .fillMaxWidth()
+                    .height(76.dp)
+                    .testTag("nav-bar")
+            },
         ) {
-            val width = remember { mutableIntStateOf(0) }
+            val length = remember { mutableIntStateOf(0) }
             val density = LocalDensity.current
-            val slot = with(density) { (width.intValue / items.size.coerceAtLeast(1)).toDp() }
-            val pill = 64.dp
-            val target = slot * selected + (slot - pill) / 2
+            val slot = with(density) { (length.intValue / items.size.coerceAtLeast(1)).toDp() }
+            val pill = if (side) 52.dp else 64.dp
+            val target = slot * selected + if (side) 10.dp else (slot - pill) / 2
             // Different springs for the two edges make the pill stretch while it moves.
             val fast = spring<Dp>(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMediumLow)
             val slow = spring<Dp>(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessLow)
             val previous = remember { mutableIntStateOf(selected) }
-            val right = selected >= previous.intValue
+            val forward = selected >= previous.intValue
             SideEffect { previous.intValue = selected }
-            val left by animateDpAsState(target, if (right) slow else fast, label = "pill-left")
-            val end by animateDpAsState(target + pill, if (right) fast else slow, label = "pill-right")
-            Box(Modifier.fillMaxSize().onSizeChanged { width.intValue = it.width }) {
-                if (width.intValue > 0) {
-                    Box(
-                        Modifier
-                            .offset { IntOffset(left.roundToPx(), 10.dp.roundToPx()) }
-                            .width((end - left).coerceAtLeast(pill * 0.6f))
-                            .height(34.dp)
-                            .clip(CircleShape)
-                            .background(MaterialTheme.colorScheme.primaryContainer),
-                    )
-                }
-                Row(Modifier.fillMaxSize()) {
-                    items.forEachIndexed { i, item ->
-                        val on = i == selected
-                        Column(
+            val lead by animateDpAsState(target, if (forward) slow else fast, label = "pill-lead")
+            val end by animateDpAsState(target + if (side) 34.dp else pill, if (forward) fast else slow, label = "pill-end")
+            Box(Modifier.fillMaxSize().onSizeChanged { length.intValue = if (side) it.height else it.width }) {
+                if (length.intValue > 0) {
+                    val indicator = Modifier.clip(CircleShape).background(MaterialTheme.colorScheme.primaryContainer)
+                    if (side) {
+                        Box(
                             Modifier
-                                .weight(1f)
-                                .fillMaxHeight()
-                                .selectable(on, role = Role.Tab) {
-                                    if (!on) haptics.performHapticFeedback(HapticFeedbackType.SegmentTick)
-                                    onSelect(i)
-                                },
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                        ) {
-                            Spacer(Modifier.height(15.dp))
-                            Icon(
-                                if (on) item.selectedIcon else item.icon,
-                                contentDescription = null,
-                                tint = if (on) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                            Spacer(Modifier.height(9.dp))
-                            Text(
-                                item.label,
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = if (on) FontWeight.SemiBold else FontWeight.Medium,
-                                color = if (on) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
+                                .align(Alignment.TopCenter)
+                                .offset { IntOffset(0, lead.roundToPx()) }
+                                .width(pill)
+                                .height((end - lead).coerceAtLeast(20.dp))
+                                .then(indicator),
+                        )
+                    } else {
+                        Box(
+                            Modifier
+                                .offset { IntOffset(lead.roundToPx(), 10.dp.roundToPx()) }
+                                .width((end - lead).coerceAtLeast(pill * 0.6f))
+                                .height(34.dp)
+                                .then(indicator),
+                        )
+                    }
+                }
+                @Composable
+                fun Item(i: Int, item: NavItem, modifier: Modifier) {
+                    val on = i == selected
+                    Column(
+                        modifier.selectable(on, role = Role.Tab) {
+                            if (!on) haptics.performHapticFeedback(HapticFeedbackType.SegmentTick)
+                            onSelect(i)
+                        },
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        Spacer(Modifier.height(15.dp))
+                        Icon(
+                            if (on) item.selectedIcon else item.icon,
+                            contentDescription = null,
+                            tint = if (on) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Spacer(Modifier.height(9.dp))
+                        Text(
+                            item.label,
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = if (on) FontWeight.SemiBold else FontWeight.Medium,
+                            color = if (on) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                        )
+                    }
+                }
+                if (side) {
+                    Column(Modifier.fillMaxSize()) {
+                        items.forEachIndexed { i, item -> Item(i, item, Modifier.weight(1f).fillMaxWidth()) }
+                    }
+                } else {
+                    Row(Modifier.fillMaxSize()) {
+                        items.forEachIndexed { i, item -> Item(i, item, Modifier.weight(1f).fillMaxHeight()) }
                     }
                 }
             }
         }
     }
 }
+
+/** The side rail's width, without its margins. */
+val RailWidth = 84.dp
+
+/** Space the side rail takes from the start edge, margins included. */
+val RailClearance = RailWidth + 24.dp
+
+/** At most a comfortable reading width, centred: keeps wide screens from stretching lines and buttons. */
+fun Modifier.readableWidth(max: Dp = 640.dp): Modifier =
+    fillMaxWidth().wrapContentWidth(Alignment.CenterHorizontally).widthIn(max = max)
+
+/** True on short windows (a phone in landscape), where tall headers waste the screen. */
+@Composable
+fun compactHeight(): Boolean = LocalConfiguration.current.screenHeightDp < 480
+
+/**
+ * A screen's title bar: the tall expressive one, or a plain one on short windows
+ * (a phone in landscape), where the tall one would take half the screen.
+ */
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+fun ScreenTopBar(title: String, subtitle: String?, onBack: () -> Unit) {
+    val back = @Composable {
+        IconButton(onClick = onBack) {
+            Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back")
+        }
+    }
+    if (compactHeight()) {
+        TopAppBar(title = { Text(title) }, subtitle = { subtitle?.let { Text(it) } }, navigationIcon = back)
+    } else {
+        MediumFlexibleTopAppBar(title = { Text(title) }, subtitle = { subtitle?.let { Text(it) } }, navigationIcon = back)
+    }
+}
+
+/**
+ * A big picture (badge, progress ring) above the text, or beside it on short
+ * windows so everything fits without scrolling.
+ */
+@Composable
+fun ColumnScope.PictureAndText(picture: @Composable () -> Unit, text: @Composable ColumnScope.() -> Unit) {
+    if (compactHeight()) {
+        Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(32.dp, Alignment.CenterHorizontally),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            picture()
+            Column(
+                Modifier.weight(1f),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(16.dp),
+            ) { text() }
+        }
+    } else {
+        picture()
+        text()
+    }
+}
+
+/** Content width for the single-column flows (pairing, import): wider on short windows, where text sits beside a picture. */
+@Composable
+fun Modifier.flowWidth(): Modifier = readableWidth(if (compactHeight()) 880.dp else 640.dp)

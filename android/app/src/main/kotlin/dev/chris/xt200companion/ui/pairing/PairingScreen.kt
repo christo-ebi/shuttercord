@@ -7,6 +7,7 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -18,7 +19,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Bluetooth
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ErrorOutline
@@ -27,11 +27,12 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.LoadingIndicator
 import androidx.compose.material3.MaterialShapes
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.MediumFlexibleTopAppBar
+import dev.chris.xt200companion.ui.components.PictureAndText
+import dev.chris.xt200companion.ui.components.ScreenTopBar
+import dev.chris.xt200companion.ui.components.flowWidth
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
@@ -59,15 +60,7 @@ fun PairingScreen(
 ) {
     Scaffold(
         topBar = {
-            MediumFlexibleTopAppBar(
-                title = { Text("Pair a camera") },
-                subtitle = { if (simulated) Text("Simulated camera") },
-                navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back")
-                    }
-                },
-            )
+            ScreenTopBar("Pair a camera", if (simulated) "Simulated camera" else null, onBack)
         },
     ) { padding ->
         AnimatedContent(
@@ -78,7 +71,11 @@ fun PairingScreen(
             modifier = Modifier.padding(padding).fillMaxSize(),
         ) { s ->
             Column(
-                Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 24.dp, vertical = 16.dp),
+                Modifier
+                    .fillMaxSize()
+                    .verticalScroll(rememberScrollState())
+                    .flowWidth()
+                    .padding(horizontal = 24.dp, vertical = 16.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(24.dp),
             ) {
@@ -114,8 +111,9 @@ fun PairingScreen(
 }
 
 @Composable
-private fun Instructions(simulated: Boolean, onStart: () -> Unit) {
+private fun ColumnScope.Instructions(simulated: Boolean, onStart: () -> Unit) = PictureAndText({
     Badge(MaterialShapes.Cookie9Sided.toShape(), Icons.Rounded.Bluetooth, MaterialTheme.colorScheme.primaryContainer, MaterialTheme.colorScheme.onPrimaryContainer)
+}) {
     Text(
         "Get the camera ready",
         style = MaterialTheme.typography.headlineSmall,
@@ -157,9 +155,10 @@ private fun Step(n: Int, text: String) {
 }
 
 @Composable
-private fun Searching(step: String, onCancel: () -> Unit) {
+private fun ColumnScope.Searching(step: String, onCancel: () -> Unit) = PictureAndText({
     Spacer(Modifier.height(48.dp))
     LoadingIndicator(Modifier.size(96.dp))
+}) {
     AnimatedContent(targetState = step, transitionSpec = { fadeIn() togetherWith fadeOut() }, label = "step") {
         Text(it, style = MaterialTheme.typography.titleMedium, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth())
     }
@@ -173,7 +172,7 @@ private fun Searching(step: String, onCancel: () -> Unit) {
 }
 
 @Composable
-private fun Outcome(
+private fun ColumnScope.Outcome(
     badge: Shape,
     icon: ImageVector,
     color: Color,
@@ -181,9 +180,7 @@ private fun Outcome(
     title: String,
     body: String,
     buttons: @Composable () -> Unit,
-) {
-    Spacer(Modifier.height(24.dp))
-    Badge(badge, icon, color, onColor)
+) = PictureAndText({ Badge(badge, icon, color, onColor) }) {
     Text(title, style = MaterialTheme.typography.headlineSmall, textAlign = TextAlign.Center)
     Text(body, style = MaterialTheme.typography.bodyLarge, textAlign = TextAlign.Center, color = MaterialTheme.colorScheme.onSurfaceVariant)
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) { buttons() }

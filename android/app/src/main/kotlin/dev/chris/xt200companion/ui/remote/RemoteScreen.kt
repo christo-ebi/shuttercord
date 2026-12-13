@@ -1,5 +1,12 @@
 package dev.chris.xt200companion.ui.remote
 
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.runtime.mutableIntStateOf
@@ -125,117 +132,163 @@ fun RemoteScreen(cameras: CameraRepository, onBack: () -> Unit) {
         }
     }
 
-    Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surfaceContainerLowest)) {
-        // Live view, centred; taps focus there.
-        Box(
-            Modifier
-                .align(Alignment.Center)
-                .padding(bottom = 96.dp)
-                .fillMaxWidth()
-                .aspectRatio(FRAME_ASPECT)
-                .clip(RoundedCornerShape(20.dp))
-                .background(Color.Black)
-                .testTag("live-view"),
-        ) {
-            frame?.let {
-                Image(it, contentDescription = "Live view", contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize())
-            }
-            FocusLayer(state, onTap = { x, y ->
-                haptics.performHapticFeedback(HapticFeedbackType.SegmentTick)
-                session.focusAt(x, y)
-            })
-        }
+    BoxWithConstraints(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surfaceContainerLowest)) {
+        // Landscape: the readout on the left, the live view at full height, the
+        // controls in a column on the right, as in a camera app.
+        val wide = maxWidth > maxHeight
+        val live = status == LiveStatus.Live
 
-        // Starting / ended overlay.
-        when (val s = status) {
-            is LiveStatus.Starting -> Column(
-                Modifier.align(Alignment.Center),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(16.dp),
-            ) {
-                LoadingIndicator()
-                Text(s.step, color = Color.White, style = MaterialTheme.typography.bodyLarge)
+        val liveView = @Composable { modifier: Modifier ->
+            // Live view; taps focus there. Starting / ended show over it.
+            Box(modifier.clip(RoundedCornerShape(20.dp)).background(Color.Black).testTag("live-view")) {
+                frame?.let {
+                    Image(it, contentDescription = "Live view", contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize())
+                }
+                FocusLayer(state, onTap = { x, y ->
+                    haptics.performHapticFeedback(HapticFeedbackType.SegmentTick)
+                    session.focusAt(x, y)
+                })
+                when (val s = status) {
+                    is LiveStatus.Starting -> Column(
+                        Modifier.align(Alignment.Center),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(16.dp),
+                    ) {
+                        LoadingIndicator()
+                        Text(s.step, color = Color.White, style = MaterialTheme.typography.bodyLarge)
+                    }
+                    is LiveStatus.Ended -> Column(
+                        Modifier.align(Alignment.Center).padding(32.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(20.dp),
+                    ) {
+                        Text(
+                            (s.reason ?: "Live view ended.").replaceFirstChar { it.uppercase() },
+                            color = Color.White,
+                            textAlign = TextAlign.Center,
+                        )
+                        Button(onClick = { attempt++ }, modifier = Modifier.testTag("remote-retry")) { Text("Try again") }
+                    }
+                    LiveStatus.Live -> {}
+                }
             }
-            is LiveStatus.Ended -> Column(
-                Modifier.align(Alignment.Center).padding(32.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(20.dp),
-            ) {
-                Text(
-                    (s.reason ?: "Live view ended.").replaceFirstChar { it.uppercase() },
-                    color = Color.White,
-                    textAlign = TextAlign.Center,
-                )
-                Button(onClick = { attempt++ }, modifier = Modifier.testTag("remote-retry")) { Text("Try again") }
-            }
-            LiveStatus.Live -> {}
         }
-
-        // Top: back and the camera's readout.
-        Column(Modifier.fillMaxWidth().statusBarsPadding().padding(8.dp)) {
-        Row(
-            Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            FilledTonalIconButton(onClick = onBack) {
-                Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back")
-            }
-            Spacer(Modifier.size(10.dp))
-            AnimatedVisibility(status == LiveStatus.Live, enter = fadeIn(), exit = fadeOut()) { LivePill(true) }
-            Spacer(Modifier.weight(1f))
+        val readout = @Composable { modifier: Modifier ->
+            Text(
+                state?.readout ?: "",
+                style = MaterialTheme.typography.bodyLarge,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = if (wide) 6 else 2,
+                modifier = modifier.testTag("readout"),
+            )
+        }
+        val shotsLeft = @Composable {
             state?.shotsLeft?.let {
                 Text("$it left", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.labelLarge)
-                Spacer(Modifier.size(12.dp))
             }
         }
-        Text(
-            state?.readout ?: "",
-            style = MaterialTheme.typography.bodyLarge,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            maxLines = 2,
-            modifier = Modifier.padding(start = 8.dp, top = 8.dp, end = 8.dp).testTag("readout"),
-        )
+        val controls = @Composable {
+            FilledTonalIconButton(
+                onClick = { showSettings = true },
+                enabled = live,
+                modifier = Modifier.size(64.dp),
+            ) { Icon(Icons.Rounded.Tune, contentDescription = "Settings") }
+            Shutter(
+                enabled = live && state?.shooting != true,
+                busy = state?.shooting == true,
+                onClick = { session.shoot() },
+            )
+            FilledTonalIconButton(
+                onClick = { session.focusAt(0.5f, 0.5f) },
+                enabled = live,
+                modifier = Modifier.size(64.dp),
+            ) { Icon(Icons.Rounded.CenterFocusStrong, contentDescription = "Focus in the centre") }
         }
 
-        // Bottom: a floating toolbar with settings, the shutter and focus.
-        Surface(
-            shape = CircleShape,
-            color = MaterialTheme.colorScheme.surfaceContainerHigh,
-            shadowElevation = 8.dp,
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .navigationBarsPadding()
-                .padding(horizontal = 20.dp, vertical = 20.dp)
-                .fillMaxWidth()
-                .height(120.dp),
-        ) {
+        if (wide) {
             Row(
-                Modifier.padding(horizontal = 18.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
+                Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing).padding(12.dp),
+                horizontalArrangement = Arrangement.spacedBy(16.dp),
             ) {
-                FilledTonalIconButton(
-                    onClick = { showSettings = true },
-                    enabled = status == LiveStatus.Live,
-                    modifier = Modifier.size(64.dp),
-                ) { Icon(Icons.Rounded.Tune, contentDescription = "Settings") }
-                Shutter(
-                    enabled = status == LiveStatus.Live && state?.shooting != true,
-                    busy = state?.shooting == true,
-                    onClick = { session.shoot() },
-                )
-                FilledTonalIconButton(
-                    onClick = { session.focusAt(0.5f, 0.5f) },
-                    enabled = status == LiveStatus.Live,
-                    modifier = Modifier.size(64.dp),
-                ) { Icon(Icons.Rounded.CenterFocusStrong, contentDescription = "Focus in the centre") }
+                Column(Modifier.weight(1f).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    FilledTonalIconButton(onClick = onBack) {
+                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back")
+                    }
+                    AnimatedVisibility(live, enter = fadeIn(), exit = fadeOut()) { LivePill(true) }
+                    readout(Modifier)
+                    shotsLeft()
+                }
+                liveView(Modifier.fillMaxHeight().aspectRatio(FRAME_ASPECT, matchHeightConstraintsFirst = true))
+                Box(Modifier.weight(1f).fillMaxHeight(), contentAlignment = Alignment.CenterEnd) {
+                    Surface(
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        shadowElevation = 8.dp,
+                        modifier = Modifier.width(120.dp).fillMaxHeight(),
+                    ) {
+                        Column(
+                            Modifier.padding(vertical = 18.dp),
+                            verticalArrangement = Arrangement.SpaceBetween,
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                        ) { controls() }
+                    }
+                }
             }
-        }
+            SnackbarHost(
+                snackbar,
+                Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 16.dp),
+            ) { Snackbar(it) }
+        } else {
+            liveView(
+                Modifier
+                    .align(Alignment.Center)
+                    .padding(bottom = 96.dp)
+                    .fillMaxWidth()
+                    .aspectRatio(FRAME_ASPECT),
+            )
 
-        SnackbarHost(
-            snackbar,
-            Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 150.dp),
-        ) { Snackbar(it) }
+            // Top: back and the camera's readout.
+            Column(Modifier.fillMaxWidth().statusBarsPadding().padding(8.dp)) {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    FilledTonalIconButton(onClick = onBack) {
+                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back")
+                    }
+                    Spacer(Modifier.size(10.dp))
+                    AnimatedVisibility(live, enter = fadeIn(), exit = fadeOut()) { LivePill(true) }
+                    Spacer(Modifier.weight(1f))
+                    shotsLeft()
+                    Spacer(Modifier.size(12.dp))
+                }
+                readout(Modifier.padding(start = 8.dp, top = 8.dp, end = 8.dp))
+            }
+
+            // Bottom: a floating toolbar with settings, the shutter and focus.
+            Surface(
+                shape = CircleShape,
+                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                shadowElevation = 8.dp,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .navigationBarsPadding()
+                    .padding(horizontal = 20.dp, vertical = 20.dp)
+                    .fillMaxWidth()
+                    .height(120.dp),
+            ) {
+                Row(
+                    Modifier.padding(horizontal = 18.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) { controls() }
+            }
+
+            SnackbarHost(
+                snackbar,
+                Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 150.dp),
+            ) { Snackbar(it) }
+        }
     }
 
     if (showSettings) {

@@ -6,16 +6,19 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
@@ -84,17 +87,14 @@ fun ShutterScreen(cameras: CameraRepository, onBack: () -> Unit) {
         note = if (cameras.shutter(action)) null else "Not connected yet: nothing was sent."
     }
 
-    Column(
-        Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface).statusBarsPadding().navigationBarsPadding(),
-        horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
-        Row(Modifier.fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            FilledTonalIconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Back") }
-        }
+    val back = @Composable {
+        FilledTonalIconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Back") }
+    }
+    val heading = @Composable { align: TextAlign ->
         Text(
             "Bluetooth shutter",
             style = MaterialTheme.typography.displaySmallEmphasized,
-            modifier = Modifier.padding(horizontal = 24.dp),
+            textAlign = align,
         )
         Spacer(Modifier.height(8.dp))
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -108,53 +108,87 @@ fun ShutterScreen(cameras: CameraRepository, onBack: () -> Unit) {
                 },
                 style = MaterialTheme.typography.bodyLarge,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                textAlign = TextAlign.Center,
+                textAlign = align,
                 modifier = Modifier.testTag("shutter-status"),
             )
         }
-        Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-            HoldButton(
-                size = 200.dp,
-                enabled = up,
-                label = "Shutter",
-                tag = "bt-shutter",
-                onDown = {
-                    haptics.performHapticFeedback(HapticFeedbackType.Confirm)
-                    send(ShutterAction.PRESS)
-                },
-                onUp = {
-                    send(ShutterAction.RELEASE)
-                    if (note == null) shots++
-                },
-            )
-        }
-        Row(
-            Modifier.fillMaxWidth().padding(horizontal = 32.dp, vertical = 24.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Text(
-                note ?: when (shots) {
-                    0 -> "Hold to focus, then press"
-                    1 -> "1 press sent"
-                    else -> "$shots presses sent"
-                },
-                style = MaterialTheme.typography.bodyMedium,
-                color = if (note != null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.weight(1f).testTag("shutter-note"),
-            )
-            HoldButton(
-                size = 72.dp,
-                enabled = up,
-                label = "Focus",
-                tag = "bt-focus",
-                onDown = {
-                    haptics.performHapticFeedback(HapticFeedbackType.SegmentTick)
-                    send(ShutterAction.FOCUS)
-                },
-                onUp = { send(ShutterAction.RELEASE) },
-                icon = true,
-            )
+    }
+    val shutter = @Composable {
+        HoldButton(
+            size = 200.dp,
+            enabled = up,
+            label = "Shutter",
+            tag = "bt-shutter",
+            onDown = {
+                haptics.performHapticFeedback(HapticFeedbackType.Confirm)
+                send(ShutterAction.PRESS)
+            },
+            onUp = {
+                send(ShutterAction.RELEASE)
+                if (note == null) shots++
+            },
+        )
+    }
+    val noteText = @Composable { modifier: Modifier ->
+        Text(
+            note ?: when (shots) {
+                0 -> "Hold to focus, then press"
+                1 -> "1 press sent"
+                else -> "$shots presses sent"
+            },
+            style = MaterialTheme.typography.bodyMedium,
+            color = if (note != null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = modifier.testTag("shutter-note"),
+        )
+    }
+    val focus = @Composable {
+        HoldButton(
+            size = 72.dp,
+            enabled = up,
+            label = "Focus",
+            tag = "bt-focus",
+            onDown = {
+                haptics.performHapticFeedback(HapticFeedbackType.SegmentTick)
+                send(ShutterAction.FOCUS)
+            },
+            onUp = { send(ShutterAction.RELEASE) },
+            icon = true,
+        )
+    }
+
+    BoxWithConstraints(
+        Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface).windowInsetsPadding(WindowInsets.safeDrawing),
+    ) {
+        if (maxWidth > maxHeight) {
+            // Landscape: words on the left, the shutter in the middle, focus on the right.
+            Row(Modifier.fillMaxSize().padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f).fillMaxHeight()) {
+                    back()
+                    Column(Modifier.weight(1f).padding(horizontal = 16.dp), verticalArrangement = Arrangement.Center) {
+                        heading(TextAlign.Start)
+                        Spacer(Modifier.height(16.dp))
+                        noteText(Modifier)
+                    }
+                }
+                shutter()
+                Box(Modifier.weight(1f), contentAlignment = Alignment.Center) { focus() }
+            }
+        } else {
+            Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
+                Row(Modifier.fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.CenterVertically) { back() }
+                Column(Modifier.padding(horizontal = 24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                    heading(TextAlign.Center)
+                }
+                Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) { shutter() }
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 32.dp, vertical = 24.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    noteText(Modifier.weight(1f))
+                    focus()
+                }
+            }
         }
     }
 }

@@ -56,6 +56,13 @@ the App Store listing and FUJIFILM's wireless guide on 2026-11-21.
   on the phone; gallery "New" filter; "N new" on Home. It lives in the app's files,
   so a reinstall still re-imports once (would need the media read permission).
 - [x] Zoom to full resolution in the viewer (0.5.5). **Check speed on the camera.**
+- [x] Landscape and wide screens (0.5.5): the bar becomes a rail at the side; the
+  viewer, Remote and Bluetooth shutter put their controls beside the picture;
+  pairing and import use a short title bar; text and buttons stop at a readable
+  width on tablets. UI test `landscape`. Checked on the emulator only.
+- [x] Accessibility checks on every screen the UI tests reach; 48 dp touch targets.
+- [ ] Release build: signing key (to be made and kept by the owner, outside git),
+  then a signed APK. The launcher icon (adaptive, with a themed version) is done.
 
 ## Found testing on a real phone (2026-11-22)
 

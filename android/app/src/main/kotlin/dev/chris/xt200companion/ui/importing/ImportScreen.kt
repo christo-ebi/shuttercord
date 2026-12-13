@@ -21,7 +21,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.PauseCircleOutline
@@ -29,10 +28,8 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularWavyProgressIndicator
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialShapes
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.MediumFlexibleTopAppBar
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
@@ -54,6 +51,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.net.toUri
 import dev.chris.xt200companion.data.CameraRepository
+import dev.chris.xt200companion.ui.components.PictureAndText
+import dev.chris.xt200companion.ui.components.ScreenTopBar
+import dev.chris.xt200companion.ui.components.flowWidth
+import androidx.compose.foundation.layout.ColumnScope
 import dev.chris.xt200companion.data.ImportState
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.animateFloat
@@ -90,15 +91,7 @@ fun ImportScreen(
 
     Scaffold(
         topBar = {
-            MediumFlexibleTopAppBar(
-                title = { Text("Import") },
-                subtitle = { Text("To $destination") },
-                navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back")
-                    }
-                },
-            )
+            ScreenTopBar("Import", "To $destination", onBack)
         },
     ) { padding ->
         AnimatedContent(
@@ -109,7 +102,11 @@ fun ImportScreen(
             modifier = Modifier.padding(padding).fillMaxSize(),
         ) { s ->
             Column(
-                Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 24.dp, vertical = 16.dp),
+                Modifier
+                    .fillMaxSize()
+                    .verticalScroll(rememberScrollState())
+                    .flowWidth()
+                    .padding(horizontal = 24.dp, vertical = 16.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(20.dp),
             ) {
@@ -134,13 +131,17 @@ fun ImportScreen(
 }
 
 @Composable
-private fun Running(s: ImportState.Running, hero: ImageBitmap?, onStop: () -> Unit) {
+private fun ColumnScope.Running(s: ImportState.Running, hero: ImageBitmap?, onStop: () -> Unit) {
     val progress by animateFloatAsState(s.progress, label = "progress")
     // The cookie turns slowly while files copy.
     val spin = rememberInfiniteTransition(label = "spin")
     val angle by spin.animateFloat(0f, 360f, infiniteRepeatable(tween(20_000, easing = LinearEasing)), label = "angle")
-    Spacer(Modifier.height(8.dp))
-    Box(contentAlignment = Alignment.Center, modifier = Modifier.size(240.dp)) {
+    PictureAndText({ Ring(progress, angle, hero) }) { RunningText(s, onStop) }
+}
+
+@Composable
+private fun Ring(progress: Float, angle: Float, hero: ImageBitmap?) {
+    Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(top = 8.dp).size(240.dp)) {
         CircularWavyProgressIndicator(progress = { progress }, modifier = Modifier.size(240.dp).testTag("import-progress"))
         Box(
             Modifier
@@ -157,6 +158,10 @@ private fun Running(s: ImportState.Running, hero: ImageBitmap?, onStop: () -> Un
             }
         }
     }
+}
+
+@Composable
+private fun RunningText(s: ImportState.Running, onStop: () -> Unit) {
     Row(verticalAlignment = Alignment.Bottom) {
         Text("${s.done.coerceAtMost(s.count)}", style = MaterialTheme.typography.displayMediumEmphasized)
         Text(" of ${s.count}", style = MaterialTheme.typography.titleLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -196,7 +201,7 @@ private fun Count(value: String, label: String) {
 }
 
 @Composable
-private fun Finished(s: ImportState.Done, destination: String, onDone: () -> Unit) {
+private fun ColumnScope.Finished(s: ImportState.Done, destination: String, onDone: () -> Unit) {
     val context = LocalContext.current
     val title = when {
         s.stopped -> "Import stopped"
@@ -238,7 +243,7 @@ private fun Finished(s: ImportState.Done, destination: String, onDone: () -> Uni
 private fun photos(n: Int) = if (n == 1) "1 photo" else "$n photos"
 
 @Composable
-private fun Outcome(
+private fun ColumnScope.Outcome(
     badge: Shape,
     icon: ImageVector,
     color: Color,
@@ -246,13 +251,13 @@ private fun Outcome(
     title: String,
     body: String,
     buttons: @Composable () -> Unit,
-) {
-    Spacer(Modifier.height(24.dp))
-    Surface(shape = badge, color = color, modifier = Modifier.size(112.dp)) {
+) = PictureAndText({
+    Surface(shape = badge, color = color, modifier = Modifier.padding(top = 24.dp).size(112.dp)) {
         Box(contentAlignment = Alignment.Center) {
             Icon(icon, contentDescription = null, tint = onColor, modifier = Modifier.size(48.dp))
         }
     }
+}) {
     Text(title, style = MaterialTheme.typography.headlineSmall, textAlign = TextAlign.Center)
     if (body.isNotEmpty()) {
         Text(body, style = MaterialTheme.typography.bodyLarge, textAlign = TextAlign.Center, color = MaterialTheme.colorScheme.onSurfaceVariant)
