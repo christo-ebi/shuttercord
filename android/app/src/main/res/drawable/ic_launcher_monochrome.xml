@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- One colour for themed icons: the camera's shape, lens and viewfinder cut out. -->
+    <group android:pivotX="54" android:pivotY="55" android:scaleX="0.84" android:scaleY="0.84">
+        <path
+            android:fillColor="#FF000000"
+            android:fillType="evenOdd"
+            android:pathData="M34,36h40a9,9 0,0 1,9,9v20a9,9 0,0 1,-9,9h-40a9,9 0,0 1,-9,-9v-20a9,9 0,0 1,9,-9zM31.5,39h7.0a1.5,1.5 0,0 1,1.5,1.5v2.0a1.5,1.5 0,0 1,-1.5,1.5h-7.0a1.5,1.5 0,0 1,-1.5,-1.5v-2.0a1.5,1.5 0,0 1,1.5,-1.5zM41,58a13,13 0,1 1,26,0a13,13 0,1 1,-26,0z" />
+        <path
+            android:fillColor="#FF000000"
+            android:pathData="M68,31.5h6a2,2 0,0 1,2,2v2a2,2 0,0 1,-2,2h-6a2,2 0,0 1,-2,-2v-2a2,2 0,0 1,2,-2zM35.5,32.5h5.0a1.5,1.5 0,0 1,1.5,1.5v2.0a1.5,1.5 0,0 1,-1.5,1.5h-5.0a1.5,1.5 0,0 1,-1.5,-1.5v-2.0a1.5,1.5 0,0 1,1.5,-1.5z" />
+        <path
+            android:fillColor="#FF000000"
+            android:pathData="M45,58a9,9 0,1 1,18,0a9,9 0,1 1,-18,0z" />
+    </group>
+</vector>

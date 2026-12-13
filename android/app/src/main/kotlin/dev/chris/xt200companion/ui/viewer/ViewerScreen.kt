@@ -109,6 +109,17 @@ fun ViewerScreen(
     // While a photo is zoomed, one-finger drags pan it instead of turning the page.
     var zoomed by remember { mutableStateOf(false) }
     var fullScreen by rememberSaveable { mutableStateOf(false) }
+    // The movie playing (its handle, 0 for none) and how far it got, kept here so
+    // turning the phone, which rebuilds the layout, carries on where it was.
+    var playing by rememberSaveable { mutableStateOf(0) }
+    var playedTo by rememberSaveable { mutableStateOf(0L) }
+    val movie = MovieState(
+        playing = playing,
+        playedTo = playedTo,
+        onPlay = { playing = it; playedTo = 0 },
+        onProgress = { playedTo = it },
+        onClose = { playing = 0 },
+    )
     val immersive = fullScreen || zoomed
     // Back leaves full screen first, as in other photo viewers.
     BackHandler(enabled = fullScreen) { fullScreen = false }
@@ -142,7 +153,7 @@ fun ViewerScreen(
                     modifier = Modifier.weight(1f).fillMaxWidth().padding(horizontal = pad),
                 ) { page ->
                     val current = page == pager.currentPage
-                    Page(cameras, page + 1, current, shared = page + 1 == start, corner = corner, onZoomed = { if (current) zoomed = it })
+                    Page(cameras, page + 1, current, shared = page + 1 == start, corner = corner, movie = movie, onZoomed = { if (current) zoomed = it })
                 }
                 Dots(pager.currentPage, count)
                 if (!wide) {
@@ -181,6 +192,7 @@ private fun Page(
     current: Boolean,
     shared: Boolean,
     corner: androidx.compose.ui.unit.Dp,
+    movie: MovieState,
     onZoomed: (Boolean) -> Unit,
 ) {
     val zoom = rememberZoomState()
@@ -221,7 +233,7 @@ private fun Page(
             }
         }
         if (preview == null) LoadingIndicator()
-        if (kind == PhotoKind.MOVIE) Movie(cameras, handle, current, corner)
+        if (kind == PhotoKind.MOVIE) Movie(cameras, handle, current, corner, movie)
         AnimatedVisibility(
             sharp.loading,
             enter = fadeIn(),
@@ -248,18 +260,18 @@ private fun FullResolutionBadge() {
  * phone's copy; until then the badge says how. Leaving the page stops it.
  */
 @Composable
-private fun Movie(cameras: CameraRepository, handle: Int, current: Boolean, corner: androidx.compose.ui.unit.Dp) {
+private fun Movie(cameras: CameraRepository, handle: Int, current: Boolean, corner: androidx.compose.ui.unit.Dp, movie: MovieState) {
     // Look for the phone's copy again after each import.
     val importing by cameras.import.collectAsStateWithLifecycle()
     val saved by produceState<Uri?>(null, handle, importing is ImportState.Done) { value = cameras.savedCopy(handle) }
     val length by produceState<Long?>(null, handle) { value = cameras.movieLength(handle) }
-    var playing by rememberSaveable(handle) { mutableStateOf(false) }
-    LaunchedEffect(current) { if (!current) playing = false }
+    val playing = movie.playing == handle
+    LaunchedEffect(current) { if (!current && playing) movie.onClose() }
     val copy = saved
     when {
-        copy != null && playing -> MoviePlayer(copy, corner, onClose = { playing = false })
+        copy != null && playing -> MoviePlayer(copy, corner, startAt = movie.playedTo, onProgress = movie.onProgress, onClose = movie.onClose)
         copy != null -> Button(
-            onClick = { playing = true },
+            onClick = { movie.onPlay(handle) },
             colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.scrim.copy(alpha = 0.6f), contentColor = Color.White),
             modifier = Modifier.height(ButtonDefaults.MediumContainerHeight).testTag("play-movie"),
         ) {
@@ -279,6 +291,15 @@ private fun Movie(cameras: CameraRepository, handle: Int, current: Boolean, corn
         }
     }
 }
+
+/** Which movie plays in the viewer, and how far it got. */
+private class MovieState(
+    val playing: Int,
+    val playedTo: Long,
+    val onPlay: (Int) -> Unit,
+    val onProgress: (Long) -> Unit,
+    val onClose: () -> Unit,
+)
 
 /** Where you are in the card: the current dot stretches into a pill. */
 @Composable

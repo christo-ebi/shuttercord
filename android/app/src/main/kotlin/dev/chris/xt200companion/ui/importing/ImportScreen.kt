@@ -56,6 +56,7 @@ import dev.chris.xt200companion.ui.components.ScreenTopBar
 import dev.chris.xt200companion.ui.components.flowWidth
 import androidx.compose.foundation.layout.ColumnScope
 import dev.chris.xt200companion.data.ImportState
+import dev.chris.xt200companion.data.isVideoLocation
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
@@ -206,7 +207,7 @@ private fun ColumnScope.Finished(s: ImportState.Done, destination: String, onDon
     val title = when {
         s.stopped -> "Import stopped"
         s.copied == 0 && s.failures.isEmpty() -> "Nothing new to import"
-        else -> "${photos(s.copied)} imported"
+        else -> "${files(s.copied, s.videos)} imported"
     }
     val body = buildList {
         if (s.copied > 0) add("${Formatter.formatShortFileSize(context, s.bytes)} saved to $destination.")
@@ -228,7 +229,8 @@ private fun ColumnScope.Finished(s: ImportState.Done, destination: String, onDon
     ) {
         s.last?.let { uri ->
             WideButton("View in Photos") {
-                val view = Intent(Intent.ACTION_VIEW).setDataAndType(uri.toUri(), "image/*")
+                val type = if (isVideoLocation(uri)) "video/*" else "image/*"
+                val view = Intent(Intent.ACTION_VIEW).setDataAndType(uri.toUri(), type)
                     .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                 try {
                     context.startActivity(view)
@@ -241,6 +243,13 @@ private fun ColumnScope.Finished(s: ImportState.Done, destination: String, onDon
 }
 
 private fun photos(n: Int) = if (n == 1) "1 photo" else "$n photos"
+
+/** "1 photo", "2 videos", "3 files" (photos and videos together). */
+private fun files(n: Int, videos: Int) = when (videos) {
+    0 -> photos(n)
+    n -> if (n == 1) "1 video" else "$n videos"
+    else -> "$n files"
+}
 
 @Composable
 private fun ColumnScope.Outcome(

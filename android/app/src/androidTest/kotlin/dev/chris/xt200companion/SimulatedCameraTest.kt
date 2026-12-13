@@ -509,7 +509,7 @@ class SimulatedCameraTest {
         rule.onNode(hasText("Video · 0:03", substring = true)).assertIsDisplayed()
 
         rule.onNodeWithText("Save to phone").performClick()
-        rule.waitUntilExactlyOneExists(hasText("imported", substring = true), timeoutMillis = 30_000)
+        rule.waitUntilExactlyOneExists(hasText("1 video imported"), timeoutMillis = 30_000)
         rule.onNodeWithText("Done").performClick()
         rule.waitUntilExactlyOneExists(hasTestTag("play-movie"), timeoutMillis = 10_000)
         rule.onNodeWithText("Play · 0:03").assertIsDisplayed()
@@ -520,6 +520,18 @@ class SimulatedCameraTest {
             rule.onAllNodes(hasTestTag("movie-position") and (hasText("0:01") or hasText("0:02") or hasText("0:03")))
                 .fetchSemanticsNodes().isNotEmpty()
         }
+        // Turning the phone keeps it playing, from where it was.
+        try {
+            rule.runOnUiThread { rule.activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE }
+            rule.waitUntil(10_000) {
+                rule.onRoot().fetchSemanticsNode().size.let { it.width > it.height }
+            }
+            rule.waitUntilExactlyOneExists(hasTestTag("movie-player"), timeoutMillis = 10_000)
+            rule.onNode(hasTestTag("movie-position") and hasText("0:00")).assertDoesNotExist()
+        } finally {
+            rule.runOnUiThread { rule.activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED }
+        }
+        rule.waitUntilExactlyOneExists(hasTestTag("movie-player"), timeoutMillis = 10_000)
         rule.onNodeWithContentDescription("Close video").performClick()
         rule.waitUntilExactlyOneExists(hasTestTag("play-movie"), timeoutMillis = 5_000)
     }

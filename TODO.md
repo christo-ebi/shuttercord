@@ -66,8 +66,13 @@ the App Store listing and FUJIFILM's wireless guide on 2026-11-21.
   pairing and import use a short title bar; text and buttons stop at a readable
   width on tablets. UI test `landscape`. Checked on the emulator only.
 - [x] Accessibility checks on every screen the UI tests reach; 48 dp touch targets.
-- [ ] Release build: signing key (to be made and kept by the owner, outside git),
-  then a signed APK. The launcher icon (adaptive, with a themed version) is done.
+- [x] Release build (2026-12-13): the release key lives outside git in
+  `~/.android/xt200-release.jks`, its passwords in
+  `~/.android/xt200-release.properties` (or the file named by `XT200_SIGNING`);
+  `./gradlew :app:assembleRelease` signs with it, and falls back to the debug key
+  on machines without it. **Back both files up:** updates must be signed with
+  this key. New launcher icon: a retro rangefinder drawn flat, with a themed
+  (one-colour) version.
 
 ## Found testing on a real phone (2026-11-22)
 

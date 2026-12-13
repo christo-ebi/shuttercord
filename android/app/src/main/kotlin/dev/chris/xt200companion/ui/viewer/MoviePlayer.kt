@@ -26,6 +26,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -62,11 +63,18 @@ import dev.chris.xt200companion.ui.components.clockText
  */
 @OptIn(UnstableApi::class)
 @Composable
-fun MoviePlayer(uri: Uri, corner: Dp, onClose: () -> Unit, modifier: Modifier = Modifier) {
+fun MoviePlayer(
+    uri: Uri,
+    corner: Dp,
+    onClose: () -> Unit,
+    modifier: Modifier = Modifier,
+    startAt: Long = 0,
+    onProgress: (Long) -> Unit = {},
+) {
     val context = LocalContext.current
     val player = remember(uri) {
         ExoPlayer.Builder(context).build().apply {
-            setMediaItem(MediaItem.fromUri(uri))
+            setMediaItem(MediaItem.fromUri(uri), startAt)
             prepare()
             playWhenReady = true
         }
@@ -88,6 +96,7 @@ fun MoviePlayer(uri: Uri, corner: Dp, onClose: () -> Unit, modifier: Modifier = 
     val playPause = rememberPlayPauseButtonState(player)
     val progress = rememberProgressStateWithTickInterval(player, tickIntervalMs = 250)
     val length = progress.durationMs.takeIf { it != C.TIME_UNSET && it > 0 }
+    LaunchedEffect(progress.currentPositionMs) { onProgress(progress.currentPositionMs) }
 
     // A dark page behind the picture, whatever shape the thumbnail was.
     Box(

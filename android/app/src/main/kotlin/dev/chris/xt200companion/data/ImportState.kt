@@ -41,6 +41,8 @@ sealed interface ImportState {
         val stopped: Boolean,
         /** The last photo saved (`content://`), to open in a gallery app. */
         val last: String?,
+        /** How many of [copied] were movies. */
+        val videos: Int = 0,
     ) : ImportState {
         constructor(s: ImportSummary) : this(
             copied = s.copied.toInt(),
@@ -49,11 +51,16 @@ sealed interface ImportState {
             bytes = s.bytes.toLong(),
             stopped = s.cancelled,
             last = s.locations.lastOrNull(),
+            videos = s.locations.count(::isVideoLocation),
         )
     }
 
     data class Failed(val message: String, val copied: Int) : ImportState
 }
+
+/** Whether a saved file (a MediaStore or document `content://` URI, or a path) is a movie. */
+fun isVideoLocation(location: String): Boolean =
+    "/video/" in location || mimeOf(android.net.Uri.decode(location).substringAfterLast('/')).startsWith("video/")
 
 /** Folds the core's import events into [state]. Called from a core worker thread. */
 class ImportTracker(private val state: MutableStateFlow<ImportState>) : ImportListener {

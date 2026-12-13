@@ -1,3 +1,4 @@
+import java.util.Properties
 import javax.inject.Inject
 
 plugins {
@@ -6,6 +7,16 @@ plugins {
     alias(libs.plugins.kotlin.serialization)
     alias(libs.plugins.baselineprofile)
 }
+
+/**
+ * The release key's details, kept outside the repository: the file named by
+ * XT200_SIGNING, or ~/.android/xt200-release.properties (storeFile, storePassword,
+ * keyAlias, keyPassword). Without it, release builds fall back to the debug key.
+ */
+val releaseSigning: Properties? = (
+    System.getenv("XT200_SIGNING")?.let(::File)
+        ?: File(System.getProperty("user.home"), ".android/xt200-release.properties")
+    ).takeIf { it.isFile }?.let { f -> Properties().apply { f.inputStream().use { load(it) } } }
 
 /** Phones (arm64) and the emulator on this machine (x86_64). */
 val rustAbis = listOf("arm64-v8a", "x86_64")
@@ -26,13 +37,25 @@ android {
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
+    signingConfigs {
+        releaseSigning?.let { p ->
+            create("release") {
+                storeFile = file(p.getProperty("storeFile"))
+                storePassword = p.getProperty("storePassword")
+                keyAlias = p.getProperty("keyAlias")
+                keyPassword = p.getProperty("keyPassword")
+            }
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
-            // Until a release key exists, release builds are signed with the debug key.
-            signingConfig = signingConfigs.getByName("debug")
+            // The owner's release key if this machine has it; otherwise the debug key,
+            // so release builds still install for testing.
+            signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("debug")
         }
     }
 
@@ -122,7 +145,7 @@ dependencies {
     androidTestImplementation(libs.compose.ui.test.junit4.accessibility)
     constraints {
         // The test libraries need 1.2; tests resolve the app's versions, so the app takes it too.
-        implementation("androidx.concurrent:concurrent-futures:1.2.0")
+        implementation("androidx.concurrent:concurrent-futures:1.3.0")
     }
     androidTestImplementation(libs.androidx.test.runner)
     androidTestImplementation(libs.androidx.test.rules)
