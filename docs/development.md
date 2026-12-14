@@ -261,3 +261,17 @@ PTP containers. Add a variant to `AnyTransport` if the apps should offer it.
 | Session against a fake camera | ✅ `SimCamera` | Replaying recorded captures through a fake transport and a fake `BleLink` |
 | BlueZ parsing | ✅ synthetic `Device1` maps | Real advertising captures as fixtures |
 | End to end | Manual, plus the screenshot hook | vcam emulator (separate LGPL process), hardware-in-the-loop with `uhubctl` |
+| Android unit tests and lint | ✅ `./gradlew :app:testDebugUnitTest :app:lintDebug` | |
+| Android UI tests | ✅ `SimulatedCameraTest` against the simulated camera | |
+
+`.github/workflows/ci.yml` runs `cargo fmt --check`, `cargo clippy -D warnings`,
+`cargo test`, and the Android unit tests, lint and a debug build on every push.
+The Android UI tests need an emulator and are run by hand:
+
+```bash
+ANDROID_SERIAL=emulator-5554 ./gradlew :app:connectedDebugAndroidTest
+```
+
+**Run them on an emulator only.** They delete the `X-T200` folders under Pictures,
+DCIM and Movies and forget the paired camera, so on a real phone they would remove
+your imported photos.

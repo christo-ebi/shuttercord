@@ -959,7 +959,12 @@ fn webcam(cmd: &WebcamCommand) -> Result<()> {
 fn write_ppm(out: &Path, w: u32, h: u32, rgba: &[u8]) -> Result<()> {
     let out = out.with_extension("ppm");
     let mut data = format!("P6\n{w} {h}\n255\n").into_bytes();
-    data.extend(rgba.as_chunks::<4>().0.iter().flat_map(|p| [p[0], p[1], p[2]]));
+    data.extend(
+        rgba.as_chunks::<4>()
+            .0
+            .iter()
+            .flat_map(|p| [p[0], p[1], p[2]]),
+    );
     std::fs::write(&out, data)?;
     println!("(YUYV device: saved as {})", out.display());
     Ok(())

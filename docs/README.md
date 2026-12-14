@@ -10,6 +10,9 @@ Read these in order if you're new to the project:
 | [development.md](development.md) | Building, working with or without a camera, adding protocol facts, operations and transports, and conventions |
 | [remote-control-plan.md](remote-control-plan.md) | Proposal for focus, shutter and exposure controls in live view: what the camera exposes, how to identify the rest, safety and phases |
 
+Using the Android app: [user-guide.md](user-guide.md). What it stores and why:
+[../PRIVACY.md](../PRIVACY.md).
+
 Background and roadmap: [../xt200-companion-plan.md](../xt200-companion-plan.md).
 
 ## Glossary

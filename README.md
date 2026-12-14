@@ -3,6 +3,11 @@
 An open alternative to FUJIFILM Camera Remote for the X-T200. See
 [xt200-companion-plan.md](xt200-companion-plan.md) for the research and roadmap.
 
+**Android app:** browse and import over Wi-Fi or USB, remote shooting with live
+view, a Bluetooth shutter (also as a Quick Settings tile), location sharing and
+clock sync, for Android 16+. Code in [android/](android/); how to use it in the
+[user guide](docs/user-guide.md); what it stores in [PRIVACY.md](PRIVACY.md).
+
 **New here?** Start with [docs/](docs/README.md): [hardware primer](docs/hardware.md),
 [architecture](docs/architecture.md), [module guide](docs/modules.md),
 [development guide](docs/development.md), [Android plan](docs/android-plan.md).
