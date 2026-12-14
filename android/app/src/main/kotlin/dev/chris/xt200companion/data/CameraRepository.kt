@@ -68,6 +68,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.flow.getAndUpdate
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import dev.chris.xt200companion.core.ConnectionState as CoreState
@@ -457,6 +458,23 @@ class CameraRepository(
     /** Every file this app has imported. */
     val imported: StateFlow<ImportHistory> get() = index.history
 
+    private val _mediaAccess = MutableStateFlow(MediaAccess.of(context))
+
+    /** Whether the app sees photos and videos saved before a reinstall ([MediaAccess]). */
+    val mediaAccess: StateFlow<MediaAccess> = _mediaAccess.asStateFlow()
+
+    /**
+     * Just allowed to see more of the phone's photos: what's already in the X-T200
+     * folders counts as imported, so "Import new" and "New" leave it out (as after
+     * a reinstall, when the history starts empty).
+     */
+    private fun recogniseEarlierCopies() {
+        scope.launch(Dispatchers.IO) {
+            val added = index.addAll(savedCameraFiles(context))
+            Diagnostics.info("history", "recognised $added files already on the phone")
+        }
+    }
+
     /** Forget which files were imported (the next "Import new" copies everything missing). */
     fun forgetImported() = index.clear()
 
@@ -828,6 +846,8 @@ class CameraRepository(
     fun refreshPermissions() {
         locationGranted.value = context.hasLocationPermission()
         locationEnabled.value = phoneLocation.enabled
+        val access = MediaAccess.of(context)
+        if (access > _mediaAccess.getAndUpdate { access }) recogniseEarlierCopies()
     }
 
     /** What sharing should do now. */

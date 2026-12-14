@@ -95,6 +95,9 @@ import dev.chris.xt200companion.data.FolderLayout
 import dev.chris.xt200companion.data.MediaRoot
 import dev.chris.xt200companion.data.PRESET_SEEDS
 import dev.chris.xt200companion.data.PhotoSize
+import dev.chris.xt200companion.data.MediaAccess
+import dev.chris.xt200companion.ui.components.rememberMediaAccessRequest
+import androidx.compose.material.icons.rounded.PhotoLibrary
 import dev.chris.xt200companion.data.SaveTarget
 import dev.chris.xt200companion.data.ThemeMode
 import dev.chris.xt200companion.data.describe
@@ -230,6 +233,20 @@ fun SettingsScreen(
                 if (imported.isEmpty()) "Nothing imported yet" else "${imported.size} files remembered · \"Import new\" skips them",
                 onClick = { confirmForgetImported = true },
                 modifier = Modifier.testTag("forget-imported"),
+            )
+            GroupDivider()
+            val access by cameras.mediaAccess.collectAsStateWithLifecycle()
+            val askAccess = rememberMediaAccessRequest(cameras)
+            SettingRow(
+                Icons.Rounded.PhotoLibrary, MaterialShapes.Flower, "Copies from before a reinstall",
+                when (access) {
+                    MediaAccess.None -> "Android hides them from a reinstalled app · tap to allow access to photos and videos, " +
+                        "so they aren't downloaded again and saved videos play"
+                    MediaAccess.Selected -> "Only the photos you picked are visible · tap to allow all"
+                    MediaAccess.All -> "Recognised · the app can see every photo and video (change in Android settings)"
+                },
+                onClick = askAccess,
+                modifier = Modifier.testTag("media-access"),
             )
             GroupDivider()
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {

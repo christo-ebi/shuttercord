@@ -576,6 +576,50 @@ class SimulatedCameraTest {
     }
 
     /**
+     * A copy saved before a reinstall is hidden from the app: saving again finds it
+     * already there; allowing access to photos shows it again and rebuilds the
+     * import history from what's on the phone.
+     */
+    @Test
+    fun earlierCopiesAfterAReinstall() {
+        clearImported()
+        pairSimulated()
+        openGallery()
+        rule.onNodeWithTag("thumb-1").performClick()
+        rule.waitUntilExactlyOneExists(hasText("DSCF0048.JPG"), timeoutMillis = 10_000)
+        rule.onNodeWithText("Save to phone").performClick()
+        rule.waitUntilExactlyOneExists(hasText("1 photo imported"), timeoutMillis = 30_000)
+        rule.onNodeWithText("Done").performClick()
+        rule.waitUntilExactlyOneExists(hasTestTag("share-copy"), timeoutMillis = 10_000)
+
+        // "Reinstall": the copy now belongs to an app that's gone; the history is empty.
+        val pictures = MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+        InstrumentationRegistry.getInstrumentation().uiAutomation.executeShellCommand(
+            "content update --uri $pictures --bind owner_package_name:s:com.example.gone --where _display_name='DSCF0048.JPG'",
+        ).close()
+        val app = rule.activity.application as XtApplication
+        rule.runOnUiThread { app.cameras.forgetImported() }
+        rule.onNodeWithContentDescription("Back").performClick()
+        rule.onNodeWithTag("thumb-1").performClick()
+        rule.waitUntilExactlyOneExists(hasText("Save to phone"), timeoutMillis = 10_000)
+
+        rule.onNodeWithText("Save to phone").performClick()
+        rule.waitUntilExactlyOneExists(hasText("Nothing new to import"), timeoutMillis = 30_000)
+        rule.onNode(hasText("before the app was reinstalled", substring = true)).assertExists()
+        rule.onNodeWithTag("allow-media-access").performScrollTo().performClick()
+        val device = UiDevice.getInstance(InstrumentationRegistry.getInstrumentation())
+        val allowAll = device.wait(Until.findObject(By.text(java.util.regex.Pattern.compile("(?i)allow all"))), 10_000)
+        assert(allowAll != null) { "no permission dialog" }
+        allowAll.click()
+        rule.waitUntil(10_000) { app.cameras.mediaAccess.value == dev.chris.xt200companion.data.MediaAccess.All }
+        rule.waitUntilDoesNotExist(hasTestTag("allow-media-access"), timeoutMillis = 5_000)
+        // Rebuilt from the phone's folders.
+        rule.waitUntil(10_000) { app.cameras.imported.value.size >= 1 }
+        rule.onNodeWithText("Done").performClick()
+        rule.waitUntilExactlyOneExists(hasTestTag("share-copy"), timeoutMillis = 10_000)
+    }
+
+    /**
      * The Quick Settings tile takes a photo over Bluetooth with the app in the
      * background: it brings the link up, presses, and keeps it a while.
      */

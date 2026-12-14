@@ -43,6 +43,11 @@ sealed interface ImportState {
         val last: String?,
         /** How many of [copied] were movies. */
         val videos: Int = 0,
+        /**
+         * How many of [copied] were already on the phone, saved before the app was
+         * reinstalled (Android hid them, so they were fetched again and left as they were).
+         */
+        val earlier: Int = 0,
     ) : ImportState {
         constructor(s: ImportSummary) : this(
             copied = s.copied.toInt(),
@@ -50,8 +55,10 @@ sealed interface ImportState {
             failures = s.failed,
             bytes = s.bytes.toLong(),
             stopped = s.cancelled,
-            last = s.locations.lastOrNull(),
+            last = s.locations.lastOrNull { it.startsWith("content://") },
             videos = s.locations.count(::isVideoLocation),
+            // The sink answers with the path, not a new entry, for those.
+            earlier = s.locations.count { !it.startsWith("content://") },
         )
     }
 

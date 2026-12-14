@@ -16,6 +16,11 @@
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.CHANGE_WIFI_STATE" />
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
+    <!-- Optional, asked for in Settings: see photos and videos saved before the app was
+         reinstalled (Android hides them from it), so they aren't imported again. -->
+    <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
+    <uses-permission android:name="android.permission.READ_MEDIA_VIDEO" />
+    <uses-permission android:name="android.permission.READ_MEDIA_VISUAL_USER_SELECTED" />
     <!-- Wi-Fi power saving off while an import runs (much faster downloads). -->
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <!-- "Nearby devices": find and talk to the camera. Never used for location. -->

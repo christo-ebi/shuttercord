@@ -33,8 +33,8 @@ the App Store listing and FUJIFILM's wireless guide on 2026-11-21.
   with the simulator's real 3 s movie over simulated USB (UI test
   `movieLengthSaveAndPlay`). **Test on the camera:** does its Wi-Fi gallery list
   movies at all, where is the header in its MOV files, and a real import. A copy
-  saved by an earlier install of the app is invisible to it (Android), so it
-  can't play until saved again.
+  saved by an earlier install of the app is invisible to it (Android) unless
+  access to photos and videos is allowed (Settings → Saving).
 - [ ] ~~Firmware update from the phone~~: **not planned**. A failed update can
   leave the camera unusable, the protocol isn't recorded, and the safety policy
   blocks writes that change the camera. Update from the SD card.
@@ -63,7 +63,15 @@ the App Store listing and FUJIFILM's wireless guide on 2026-11-21.
 - [x] Two photos with one name and size from different cards: the import history keys on capture time too (0.5.5).
 - [x] Import history (0.5.x): "Import new" skips files imported before even if deleted
   on the phone; gallery "New" filter; "N new" on Home. It lives in the app's files,
-  so a reinstall still re-imports once (would need the media read permission).
+  so a reinstall starts it empty.
+- [x] Copies from before a reinstall (2026-12-14): Android hides them from a
+  reinstalled app. Optional access to photos and videos (Settings → Saving, or the
+  import result when an import ran into such copies) lets the app see them: "Import
+  new" skips them without downloading, saved videos play, and the history is
+  rebuilt from the X-T200 folders when access is granted. UI test
+  `earlierCopiesAfterAReinstall`. **Before a Play Store release:** Google limits
+  READ_MEDIA_IMAGES/VIDEO to apps whose core purpose needs them and asks for a
+  declaration; drop these three permissions if it's refused (the app works without).
 - [x] Zoom to full resolution in the viewer (0.5.5). **Check speed on the camera.**
 - [x] Landscape and wide screens (0.5.5): the bar becomes a rail at the side; the
   viewer, Remote and Bluetooth shutter put their controls beside the picture;

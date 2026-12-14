@@ -34,6 +34,23 @@ class ImportIndex(private val file: File) {
         runCatching { file.appendText(ImportHistory.line(name, size, captured) + "\n") }
     }
 
+    /** Add many files at once (undated: each matches its name and size); how many were new. */
+    @Synchronized
+    fun addAll(files: List<Pair<String, Long>>): Int {
+        var next = _history.value
+        val lines = StringBuilder()
+        for ((name, size) in files) {
+            val more = next.plus(name, size, null)
+            if (more !== next) lines.append(ImportHistory.line(name, size, null)).append('\n')
+            next = more
+        }
+        if (next === _history.value) return 0
+        val added = next.size - _history.value.size
+        _history.value = next
+        runCatching { file.appendText(lines.toString()) }
+        return added
+    }
+
     /** Forget everything (Settings). */
     @Synchronized
     fun clear() {

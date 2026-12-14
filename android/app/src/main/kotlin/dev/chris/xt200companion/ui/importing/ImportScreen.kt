@@ -51,6 +51,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.net.toUri
 import dev.chris.xt200companion.data.CameraRepository
+import dev.chris.xt200companion.data.MediaAccess
+import dev.chris.xt200companion.ui.components.rememberMediaAccessRequest
 import dev.chris.xt200companion.ui.components.PictureAndText
 import dev.chris.xt200companion.ui.components.ScreenTopBar
 import dev.chris.xt200companion.ui.components.flowWidth
@@ -114,7 +116,7 @@ fun ImportScreen(
                 when (s) {
                     ImportState.Idle -> {}
                     is ImportState.Running -> Running(s, hero, onStop)
-                    is ImportState.Done -> Finished(s, destination, onDone)
+                    is ImportState.Done -> Finished(s, destination, cameras, onDone)
                     is ImportState.Failed -> Outcome(
                         MaterialShapes.Clover4Leaf.toShape(),
                         Icons.Rounded.ErrorOutline,
@@ -202,16 +204,26 @@ private fun Count(value: String, label: String) {
 }
 
 @Composable
-private fun ColumnScope.Finished(s: ImportState.Done, destination: String, onDone: () -> Unit) {
+private fun ColumnScope.Finished(s: ImportState.Done, destination: String, cameras: CameraRepository, onDone: () -> Unit) {
     val context = LocalContext.current
+    val access by cameras.mediaAccess.collectAsStateWithLifecycle()
+    val askAccess = rememberMediaAccessRequest(cameras)
+    val new = s.copied - s.earlier
     val title = when {
         s.stopped -> "Import stopped"
-        s.copied == 0 && s.failures.isEmpty() -> "Nothing new to import"
-        else -> "${files(s.copied, s.videos)} imported"
+        new == 0 && s.failures.isEmpty() -> "Nothing new to import"
+        else -> "${files(new, s.videos)} imported"
     }
     val body = buildList {
-        if (s.copied > 0) add("${Formatter.formatShortFileSize(context, s.bytes)} saved to $destination.")
+        if (new > 0) add("${Formatter.formatShortFileSize(context, s.bytes)} saved to $destination.")
         if (s.skipped > 0) add("${photos(s.skipped)} were already on this phone.")
+        if (s.earlier > 0) {
+            add(
+                "${photos(s.earlier)} saved before the app was reinstalled were already here, so they were left as they were." +
+                    if (access != MediaAccess.All) " Android hides them from the app; allow access to photos and videos and " +
+                        "it spots them without downloading them again." else "",
+            )
+        }
         if (s.failures.isNotEmpty()) {
             add("${s.failures.size} could not be copied:")
             s.failures.take(5).forEach { add("${it.name}: ${it.reason}") }
@@ -236,6 +248,11 @@ private fun ColumnScope.Finished(s: ImportState.Done, destination: String, onDon
                     context.startActivity(view)
                 } catch (_: ActivityNotFoundException) {
                 }
+            }
+        }
+        if (s.earlier > 0 && access != MediaAccess.All) {
+            OutlinedButton(onClick = askAccess, modifier = Modifier.fillMaxWidth().testTag("allow-media-access")) {
+                Text("Allow access to photos")
             }
         }
         OutlinedButton(onClick = onDone, modifier = Modifier.fillMaxWidth()) { Text("Done") }
