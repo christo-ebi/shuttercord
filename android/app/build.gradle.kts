@@ -150,6 +150,8 @@ dependencies {
     androidTestImplementation(libs.androidx.test.runner)
     androidTestImplementation(libs.androidx.test.rules)
     androidTestImplementation(libs.androidx.test.ext.junit)
+    // Android's own dialogs and share sheet, outside the app.
+    androidTestImplementation(libs.androidx.uiautomator)
 }
 
 // ---- The Rust core (crates/fx-ffi): built with cargo-ndk, bindings from UniFFI ----

@@ -43,6 +43,7 @@ class CameraLinkService : Service() {
             ACTION_DISCONNECT -> cameras.disconnect()
             ACTION_STOP_IMPORT -> cameras.stopImport()
             ACTION_STOP_SHARING -> cameras.setShareLocation(false)
+            ACTION_STOP_SHUTTER -> cameras.releaseTileShutter()
         }
         val status = cameras.link.value
         // Must be called promptly after startForegroundService, even if we stop right away.
@@ -104,6 +105,8 @@ class CameraLinkService : Service() {
         )
         val action = if (s.importing) {
             NotificationCompat.Action(0, "Stop import", self(ACTION_STOP_IMPORT, 1))
+        } else if (s.shutterOnly) {
+            NotificationCompat.Action(0, "Stop", self(ACTION_STOP_SHUTTER, 4))
         } else if (s.sharingOnly) {
             NotificationCompat.Action(0, "Stop sharing", self(ACTION_STOP_SHARING, 3))
         } else {
@@ -138,11 +141,12 @@ class CameraLinkService : Service() {
         private const val ACTION_DISCONNECT = "disconnect"
         private const val ACTION_STOP_IMPORT = "stop-import"
         private const val ACTION_STOP_SHARING = "stop-sharing"
+        private const val ACTION_STOP_SHUTTER = "stop-shutter"
 
         /**
          * Start the service whenever the app holds a link. Call once, from the
-         * Application. Links only start from the app's own UI, so the app is in the
-         * foreground when the service starts.
+         * Application. Links start from the app's own UI or its Quick Settings tile,
+         * both of which may start a foreground service.
          */
         fun follow(context: Context, scope: CoroutineScope, link: kotlinx.coroutines.flow.StateFlow<LinkStatus?>) {
             val nm = context.getSystemService(NotificationManager::class.java)

@@ -66,6 +66,15 @@ the App Store listing and FUJIFILM's wireless guide on 2026-11-21.
   pairing and import use a short title bar; text and buttons stop at a readable
   width on tablets. UI test `landscape`. Checked on the emulator only.
 - [x] Accessibility checks on every screen the UI tests reach; 48 dp touch targets.
+- [x] Share and delete the phone's copy from the viewer (2026-12-14): once a file
+  is saved, Share opens Android's share sheet and the bin deletes the phone's copy
+  (Android asks first; a chosen folder gets our own question). The camera's file is
+  never touched. Phone-sized copies (`_S`) count as saved. UI test `shareAndDeleteSavedCopy`.
+- [x] Quick Settings shutter tile (2026-12-14): a tap takes one photo over
+  Bluetooth without opening the app; the first tap connects (up to 20 s), then the
+  link stays up 3 minutes ("Shutter ready" notification with Stop). Starting the
+  foreground service from a tile tap is allowed by Android. UI test
+  `quickSettingsShutter`. **Check on the camera.**
 - [x] Release build (2026-12-13): the release key lives outside git in
   `~/.android/xt200-release.jks`, its passwords in
   `~/.android/xt200-release.properties` (or the file named by `XT200_SIGNING`);

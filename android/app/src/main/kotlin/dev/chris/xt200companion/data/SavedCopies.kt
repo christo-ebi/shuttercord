@@ -13,8 +13,8 @@ import androidx.core.net.toUri
  * ([target]), by name and size: a file renamed or edited since is not found.
  */
 object SavedCopies {
-    /** The saved copy of `name` (`size` bytes, taken on `day` like `2026-10-17`), or null. */
-    fun find(context: Context, target: SaveTarget, layout: FolderLayout, name: String, size: Long, day: String?): Uri? =
+    /** The saved copy of `name` (`size` bytes, any size if null; taken on `day` like `2026-10-17`), or null. */
+    fun find(context: Context, target: SaveTarget, layout: FolderLayout, name: String, size: Long?, day: String?): Uri? =
         runCatching {
             when (target) {
                 is SaveTarget.Media -> inMedia(context, target.root, name, size)
@@ -23,7 +23,7 @@ object SavedCopies {
         }.getOrNull()
 
     /** Anywhere under `<root>/X-T200/`, whatever the folder layout was then. */
-    private fun inMedia(context: Context, root: MediaRoot, name: String, size: Long): Uri? {
+    private fun inMedia(context: Context, root: MediaRoot, name: String, size: Long?): Uri? {
         val video = mimeOf(name).startsWith("video/")
         val collection = if (video) {
             MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
@@ -31,16 +31,16 @@ object SavedCopies {
             MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
         }
         val base = if (video) root.movies else root.pictures
-        val selection = "${MediaStore.MediaColumns.DISPLAY_NAME} = ? AND ${MediaStore.MediaColumns.SIZE} = ? AND " +
-            "${MediaStore.MediaColumns.RELATIVE_PATH} LIKE ?"
-        val args = arrayOf(name, size.toString(), "$base/X-T200/%")
+        val bySize = if (size != null) "${MediaStore.MediaColumns.SIZE} = ? AND " else ""
+        val selection = "${MediaStore.MediaColumns.DISPLAY_NAME} = ? AND $bySize${MediaStore.MediaColumns.RELATIVE_PATH} LIKE ?"
+        val args = listOfNotNull(name, size?.toString(), "$base/X-T200/%").toTypedArray()
         return context.contentResolver.query(collection, arrayOf(MediaStore.MediaColumns._ID), selection, args, null)?.use {
             if (it.moveToFirst()) Uri.withAppendedPath(collection, it.getLong(0).toString()) else null
         }
     }
 
     /** In the chosen folder, in the subfolder the current layout gives the file. */
-    private fun inFolder(context: Context, tree: Uri, layout: FolderLayout, name: String, size: Long, day: String?): Uri? {
+    private fun inFolder(context: Context, tree: Uri, layout: FolderLayout, name: String, size: Long?, day: String?): Uri? {
         val resolver = context.contentResolver
         fun child(parentId: String, wanted: String, dir: Boolean): Pair<String, Long>? {
             val uri = DocumentsContract.buildChildDocumentsUriUsingTree(tree, parentId)
@@ -60,6 +60,12 @@ object SavedCopies {
             dirId = child(dirId, part, dir = true)?.first ?: return null
         }
         val (id, found) = child(dirId, name, dir = false) ?: return null
-        return if (found == size) DocumentsContract.buildDocumentUriUsingTree(tree, id) else null
+        return if (size == null || found == size) DocumentsContract.buildDocumentUriUsingTree(tree, id) else null
     }
+}
+
+/** The name a phone-sized copy is saved under: `DSCF0001.JPG` → `DSCF0001_S.JPG`. */
+fun phoneSizedName(name: String): String {
+    val dot = name.lastIndexOf('.')
+    return if (dot <= 0) name + "_S" else name.substring(0, dot) + "_S" + name.substring(dot)
 }

@@ -114,7 +114,21 @@ data class LinkStatus(
     val sharingOnly: Boolean = false,
     /** Location sharing is on: the service must be allowed to read the location in the background. */
     val withLocation: Boolean = false,
+    /** Only the Quick Settings shutter holds the link: offer "Stop". */
+    val shutterOnly: Boolean = false,
 )
+
+/** What a tap on the Quick Settings shutter tile did. */
+enum class TileShot {
+    /** Pressed and released. */
+    Taken,
+    /** No camera paired. */
+    NotPaired,
+    /** The camera is connected over Wi-Fi or USB, which holds its Bluetooth. */
+    Busy,
+    /** The Bluetooth link didn't come up in time (camera off or asleep). */
+    NoAnswer,
+}
 
 sealed interface PairingState {
     /** Showing the instructions. */
@@ -631,8 +645,8 @@ class CameraRepository(
 
     /** Non-null while the app is connected or connecting: the process must stay alive. */
     val link: StateFlow<LinkStatus?> by lazy {
-        val sharing = combine(_share, _locationSentAt, ::Pair)
-        combine(_state, _import, remoteActive, _saved, sharing) { state, import, remote, saved, (share, sentAt) ->
+        val sharing = combine(_share, _locationSentAt, tileShutter, ::Triple)
+        combine(_state, _import, remoteActive, _saved, sharing) { state, import, remote, saved, (share, sentAt, tile) ->
             val name = saved?.model?.let(::modelName) ?: "camera"
             val location = share.active
             when {
@@ -660,6 +674,11 @@ class CameraRepository(
                     },
                     sharingOnly = true,
                     withLocation = true,
+                )
+                tile && saved != null -> LinkStatus(
+                    title = "Shutter ready",
+                    text = "Bluetooth stays connected to $name for a few minutes",
+                    shutterOnly = true,
                 )
                 else -> null
             }
@@ -753,6 +772,47 @@ class CameraRepository(
         shutterOpen.value = open
     }
 
+    /** The Quick Settings tile holds the link, for [TILE_HOLD_MS] after its last tap. */
+    private val tileShutter = MutableStateFlow(false)
+
+    /** The Quick Settings shutter holds the Bluetooth link. */
+    val tileShutterHeld: StateFlow<Boolean> = tileShutter.asStateFlow()
+    private var tileRelease: Job? = null
+
+    /**
+     * One shot from the Quick Settings tile: bring the Bluetooth link up if needed
+     * (the camera must be on, or wake on a half-press), press and release. The link
+     * then stays up a while so the next tap is instant.
+     */
+    suspend fun tileShot(): TileShot = withContext(Dispatchers.Main.immediate) {
+        if (_saved.value == null) return@withContext TileShot.NotPaired
+        val busy = _state.value.let { it is ConnectionState.Connecting || it is ConnectionState.Connected && !it.usb } || remoteActive.value
+        if (busy) return@withContext TileShot.Busy
+        tileRelease?.cancel()
+        tileShutter.value = true
+        try {
+            val up = withTimeoutOrNull(TILE_CONNECT_MS) { _linkUp.first { it } } != null
+            if (!up) return@withContext TileShot.NoAnswer
+            if (!shutter(ShutterAction.PRESS)) return@withContext TileShot.NoAnswer
+            delay(TILE_PRESS_MS)
+            shutter(ShutterAction.RELEASE)
+            TileShot.Taken
+        } finally {
+            // Never leave the shutter held; let go of the link after a while.
+            if (_linkUp.value) shutter(ShutterAction.RELEASE)
+            tileRelease = scope.launch {
+                delay(TILE_HOLD_MS)
+                tileShutter.value = false
+            }
+        }
+    }
+
+    /** Let go of the link the tile holds (the notification's Stop). */
+    fun releaseTileShutter() {
+        tileRelease?.cancel()
+        tileShutter.value = false
+    }
+
     /** Remote Release over Bluetooth. False if the link isn't up (nothing is sent). */
     fun shutter(action: ShutterAction): Boolean = feed.shutter(action).also {
         if (!it) Diagnostics.info("shutter", "$action not sent: Bluetooth not connected")
@@ -814,7 +874,8 @@ class CameraRepository(
                 pairing is PairingState.Searching
         }
         scope.launch {
-            combine(allowed, busy, _saved, _simulated, shutterOpen) { blocked, busy, saved, _, shutter ->
+            val shutterWanted = combine(shutterOpen, tileShutter) { open, tile -> open || tile }
+            combine(allowed, busy, _saved, _simulated, shutterWanted) { blocked, busy, saved, _, shutter ->
                 val c = core
                 when {
                     blocked != null && !shutter -> SharePlan.Show(blocked)
@@ -979,16 +1040,28 @@ class CameraRepository(
 
     /**
      * The phone's copy of a file on the card, saved by an earlier import to where
-     * imports go now (same name and size), or null. Used to play movies.
+     * imports go now (same name and size, or its phone-sized copy), or null. Used
+     * to play movies, and to share or delete the copy.
      */
     suspend fun savedCopy(handle: Int): Uri? {
         val info = photo(handle) ?: return null
         val s = settings.saving.value
         val target = if (info.kind == PhotoKind.MOVIE) s.videos ?: s.photos else s.photos
         return withContext(Dispatchers.IO) {
-            SavedCopies.find(context, target, s.layout, info.name, info.size.toLong(), info.captured?.take(10))
+            val day = info.captured?.take(10)
+            SavedCopies.find(context, target, s.layout, info.name, info.size.toLong(), day)
+                // A phone-sized copy (DSCF0001_S.JPG) is smaller than the camera's file.
+                ?: if (info.kind == PhotoKind.JPEG) SavedCopies.find(context, target, s.layout, phoneSizedName(info.name), null, day) else null
         }
     }
+
+    private val _copiesChanged = MutableStateFlow(0)
+
+    /** Goes up when a saved copy is deleted from the phone, so screens look again. */
+    val copiesChanged: StateFlow<Int> = _copiesChanged.asStateFlow()
+
+    /** A saved copy was deleted (Share and delete in the viewer). */
+    fun copyDeleted() = _copiesChanged.update { it + 1 }
 
     /** The photo's EXIF orientation (1–8), as [preview] turned it. 1 if unknown. */
     suspend fun orientation(handle: Int): Int {
@@ -1069,6 +1142,11 @@ class CameraRepository(
         const val CATALOG_EVERY_MS = 400L
         val SIM_USB_PHOTOS = 40u
         const val SHARE_RETRY_MIN_MS = 5_000L
+
+        /** The tile waits this long for the Bluetooth link, keeps it this long after a tap, and holds the button this long. */
+        const val TILE_CONNECT_MS = 20_000L
+        const val TILE_HOLD_MS = 3 * 60_000L
+        const val TILE_PRESS_MS = 250L
         const val SHARE_RETRY_MAX_MS = 60_000L
         const val BLUETOOTH_HANDOVER_MS = 800L
         val SCAN_SECONDS = 20u

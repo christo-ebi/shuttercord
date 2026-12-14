@@ -82,9 +82,6 @@ import dev.chris.xt200companion.data.PhotoDetails
 import dev.chris.xt200companion.ui.components.PhotoBackdrop
 import dev.chris.xt200companion.ui.components.sharedPhoto
 import dev.chris.xt200companion.ui.components.clockText
-import dev.chris.xt200companion.data.ImportState
-import android.net.Uri
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
 import java.util.Locale
@@ -261,9 +258,7 @@ private fun FullResolutionBadge() {
  */
 @Composable
 private fun Movie(cameras: CameraRepository, handle: Int, current: Boolean, corner: androidx.compose.ui.unit.Dp, movie: MovieState) {
-    // Look for the phone's copy again after each import.
-    val importing by cameras.import.collectAsStateWithLifecycle()
-    val saved by produceState<Uri?>(null, handle, importing is ImportState.Done) { value = cameras.savedCopy(handle) }
+    val saved = rememberSavedCopy(cameras, handle)
     val length by produceState<Long?>(null, handle) { value = cameras.movieLength(handle) }
     val playing = movie.playing == handle
     LaunchedEffect(current) { if (!current && playing) movie.onClose() }
@@ -343,13 +338,19 @@ private fun Details(cameras: CameraRepository, handle: Int, info: PhotoInfo?, on
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
-        Button(
-            onClick = { onDownload(listOf(handle)) },
-            modifier = Modifier.fillMaxWidth().height(ButtonDefaults.MediumContainerHeight),
-        ) {
-            Icon(Icons.Rounded.Download, contentDescription = "Download to phone")
-            Spacer(Modifier.width(8.dp))
-            Text("Save to phone", style = MaterialTheme.typography.titleMedium)
+        // Once saved, the phone's copy can be shared or deleted instead.
+        val copy = rememberSavedCopy(cameras, handle)
+        if (copy != null && info != null) {
+            PhoneCopyActions(cameras, info.name, copy)
+        } else {
+            Button(
+                onClick = { onDownload(listOf(handle)) },
+                modifier = Modifier.fillMaxWidth().height(ButtonDefaults.MediumContainerHeight),
+            ) {
+                Icon(Icons.Rounded.Download, contentDescription = "Download to phone")
+                Spacer(Modifier.width(8.dp))
+                Text("Save to phone", style = MaterialTheme.typography.titleMedium)
+            }
         }
         val d = details
         if (d != null) {

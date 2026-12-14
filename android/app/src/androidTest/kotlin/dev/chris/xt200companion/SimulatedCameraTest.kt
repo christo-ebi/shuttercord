@@ -35,6 +35,9 @@ import android.provider.MediaStore
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.rule.GrantPermissionRule
+import androidx.test.uiautomator.By
+import androidx.test.uiautomator.UiDevice
+import androidx.test.uiautomator.Until
 import org.junit.Assert.assertEquals
 import org.junit.Before
 import org.junit.Rule
@@ -534,6 +537,70 @@ class SimulatedCameraTest {
         rule.waitUntilExactlyOneExists(hasTestTag("movie-player"), timeoutMillis = 10_000)
         rule.onNodeWithContentDescription("Close video").performClick()
         rule.waitUntilExactlyOneExists(hasTestTag("play-movie"), timeoutMillis = 5_000)
+    }
+
+    /** A photo on the phone shares through Android's share sheet and deletes after Android asks. */
+    @Test
+    fun shareAndDeleteSavedCopy() {
+        clearImported()
+        pairSimulated()
+        openGallery()
+        rule.onNodeWithTag("thumb-1").performClick()
+        rule.waitUntilExactlyOneExists(hasText("DSCF0048.JPG"), timeoutMillis = 10_000)
+        rule.onNodeWithText("Save to phone").performClick()
+        rule.waitUntilExactlyOneExists(hasText("1 photo imported"), timeoutMillis = 30_000)
+        rule.onNodeWithText("Done").performClick()
+        rule.waitUntilExactlyOneExists(hasTestTag("share-copy"), timeoutMillis = 10_000)
+        rule.onNodeWithText("Save to phone").assertDoesNotExist()
+
+        val device = UiDevice.getInstance(InstrumentationRegistry.getInstrumentation())
+        rule.onNodeWithTag("share-copy").performClick()
+        // Android's share sheet opens (outside the app); leave it.
+        assert(device.wait(Until.hasObject(By.pkg(java.util.regex.Pattern.compile(".*intentresolver|android"))), 10_000))
+        device.pressBack()
+        rule.waitUntilExactlyOneExists(hasTestTag("delete-copy"), timeoutMillis = 10_000)
+
+        rule.onNodeWithTag("delete-copy").performClick()
+        // Android asks before an app deletes a shared photo.
+        val allow = device.wait(Until.findObject(By.text(java.util.regex.Pattern.compile("(?i)allow|delete|move to trash"))), 10_000)
+        assert(allow != null) { "no delete confirmation" }
+        allow.click()
+        rule.waitUntilExactlyOneExists(hasText("Save to phone"), timeoutMillis = 10_000)
+        val pictures = MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+        val out = InstrumentationRegistry.getInstrumentation().uiAutomation.executeShellCommand(
+            "content query --uri $pictures --projection _display_name",
+        ).let { pfd -> android.os.ParcelFileDescriptor.AutoCloseInputStream(pfd).bufferedReader().readText() }
+        assert("DSCF0048.JPG" !in out) { out }
+    }
+
+    /**
+     * The Quick Settings tile takes a photo over Bluetooth with the app in the
+     * background: it brings the link up, presses, and keeps it a while.
+     */
+    @Test
+    fun quickSettingsShutter() {
+        pairSimulated()
+        val app = rule.activity.application as XtApplication
+        val logs = java.io.File(app.filesDir, "logs")
+        fun shots() = logs.listFiles().orEmpty().sumOf { f -> f.readLines().count { "shot: Taken" in it } }
+        val before = shots()
+        val tile = "${app.packageName}/.link.ShutterTileService"
+        val device = UiDevice.getInstance(InstrumentationRegistry.getInstrumentation())
+        device.executeShellCommand("cmd statusbar add-tile $tile")
+        try {
+            device.pressHome()
+            device.executeShellCommand("cmd statusbar click-tile $tile")
+            val deadline = System.currentTimeMillis() + 30_000
+            while (shots() == before && System.currentTimeMillis() < deadline) Thread.sleep(250)
+            assertEquals(before + 1, shots())
+            // The link stays up for the next tap, held by the foreground service.
+            assert(app.cameras.tileShutterHeld.value)
+            assert(app.cameras.link.value?.shutterOnly == true) { "${app.cameras.link.value}" }
+        } finally {
+            device.executeShellCommand("cmd statusbar remove-tile $tile")
+            device.executeShellCommand("cmd statusbar collapse")
+            rule.runOnUiThread { app.cameras.releaseTileShutter() }
+        }
     }
 
     /** Phone-sized photos: the camera's smaller copy, saved under its own name. */
