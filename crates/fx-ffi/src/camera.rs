@@ -113,6 +113,15 @@ pub(crate) fn camera_info(s: &Session) -> CameraInfo {
     }
 }
 
+/// The film simulation recorded in a JPEG's maker notes ("Classic Chrome"), from
+/// the file or its start; `None` without them.
+#[uniffi::export]
+pub fn film_simulation(jpeg: Vec<u8>) -> Option<String> {
+    fx_proto::exif::from_jpeg(&jpeg)?
+        .film_simulation()
+        .map(str::to_owned)
+}
+
 /// How much of a movie's `moov` atom is read for its length (`mvhd` comes first).
 const MOVIE_HEADER_READ: u32 = 4 * 1024;
 /// Top-level atoms looked at before giving up (a movie has four or five).
@@ -361,6 +370,29 @@ impl Camera {
                 })
                 .await?;
                 Ok(fx_proto::exif::orientation_from_head(&head).unwrap_or(1))
+            })
+        })
+        .await
+    }
+
+    /// A JPEG's EXIF, read from the original's first 70 KB: its start up to the
+    /// Exif segment (with the maker notes), closed as a tiny JPEG; empty for other
+    /// files or without one. For when the preview's EXIF is missing or cut down.
+    pub async fn exif(&self, handle: u32) -> Result<Vec<u8>, CameraError> {
+        let real = self.real(handle)?;
+        with_session(&self.session, move |s| {
+            Box::pin(async move {
+                let info = s.object_info(real).await?;
+                if !matches!(photo_info(real, &info).kind, PhotoKind::Jpeg) {
+                    return Ok(Vec::new());
+                }
+                let want = info
+                    .compressed_size
+                    .min(fx_proto::exif::HEAD_WITH_MAKER_NOTES);
+                let mut head = Vec::with_capacity(want as usize);
+                s.download_partial(real, 0, want, &mut |c, _| head.extend_from_slice(c))
+                    .await?;
+                Ok(fx_proto::exif::exif_only(&head).unwrap_or_default())
             })
         })
         .await
@@ -636,6 +668,34 @@ mod tests {
             );
             cam.end_session().await;
         }
+    }
+
+    /// Each simulated photo records one of the X-T200's film simulations; the
+    /// preview keeps them, and [`Camera::exif`] reads them from the file's start.
+    #[tokio::test]
+    async fn film_simulation_from_the_maker_notes() {
+        for cam in [
+            open_simulated_camera(12).await.unwrap(),
+            open_simulated_usb_camera(12).await.unwrap(),
+        ] {
+            let mut seen = Vec::new();
+            for h in 1..=cam.photo_count() {
+                if cam.photo(h).await.unwrap().kind != PhotoKind::Jpeg {
+                    assert!(cam.exif(h).await.unwrap().is_empty());
+                    continue;
+                }
+                let film = film_simulation(cam.exif(h).await.unwrap()).expect("film simulation");
+                assert_eq!(
+                    film_simulation(cam.preview(h).await.unwrap()).as_deref(),
+                    Some(film.as_str())
+                );
+                seen.push(film);
+            }
+            assert!(seen.iter().any(|f| f == "Classic Chrome"), "{seen:?}");
+            assert!(seen.iter().any(|f| f == "Monochrome + R"), "{seen:?}");
+            cam.end_session().await;
+        }
+        assert_eq!(film_simulation(b"not a jpeg".to_vec()), None);
     }
 
     /// Swiping away drops a download part-way: the session must stay in step.

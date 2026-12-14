@@ -74,6 +74,57 @@ impl Exif {
     }
 }
 
+/// Maker-note tags that say which film simulation took a photo.
+pub mod fuji_tag {
+    /// Saturation; for monochrome simulations, which one (and its filter).
+    pub const SATURATION: u16 = 0x1003;
+    /// Film mode, for the colour simulations.
+    pub const FILM_MODE: u16 = 0x1401;
+}
+
+/// Bytes from a JPEG's start that hold its whole Exif segment (at most 64 KB) with
+/// the maker notes, and an APP0 before it.
+pub const HEAD_WITH_MAKER_NOTES: u32 = 70 * 1024;
+
+impl Exif {
+    /// The film simulation, named as on the camera: "Classic Chrome", "Monochrome + R".
+    /// The X-T200's values were checked against photos (spec/wifi.md); the other
+    /// models' come from ExifTool's published Fujifilm tag table.
+    pub fn film_simulation(&self) -> Option<&'static str> {
+        let saturation = self.fuji(fuji_tag::SATURATION).and_then(Value::first);
+        let mono = match saturation.map_or(-1, |v| v as i64) {
+            0x300 => Some("Monochrome"),
+            0x301 => Some("Monochrome + R"),
+            0x302 => Some("Monochrome + Ye"),
+            0x303 => Some("Monochrome + G"),
+            0x310 => Some("Sepia"),
+            0x500 => Some("ACROS"),
+            0x501 => Some("ACROS + R"),
+            0x502 => Some("ACROS + Ye"),
+            0x503 => Some("ACROS + G"),
+            _ => None,
+        };
+        mono.or_else(|| self.film_mode())
+    }
+
+    fn film_mode(&self) -> Option<&'static str> {
+        Some(match self.fuji(fuji_tag::FILM_MODE)?.first()? as i64 {
+            0x000 => "PROVIA / Standard",
+            0x120 => "ASTIA / Soft",
+            0x200 | 0x400 => "Velvia / Vivid",
+            0x500 => "PRO Neg. Std",
+            0x501 => "PRO Neg. Hi",
+            0x600 => "Classic Chrome",
+            0x700 => "ETERNA / Cinema",
+            0x800 => "Classic Neg.",
+            0x900 => "ETERNA Bleach Bypass",
+            0xA00 => "Nostalgic Neg.",
+            0xB00 => "REALA ACE",
+            _ => return None,
+        })
+    }
+}
+
 /// The EXIF orientation (1–8; 1 is upright, 6 and 8 are portrait) from the first
 /// bytes of a JPEG. The tag sits in IFD0 right after the header, so a few KB do,
 /// although the whole APP1 segment (with its embedded thumbnail) is far longer.
@@ -99,6 +150,31 @@ pub fn orientation_from_head(head: &[u8]) -> Option<u16> {
             return None;
         }
         pos += 2 + len;
+    }
+    None
+}
+
+/// The start of a JPEG up to and including its APP1 Exif segment, closed with an
+/// end-of-image marker: a tiny "JPEG" that EXIF readers accept. `None` if the
+/// segment isn't whole in `head` (or there is none before the image data).
+pub fn exif_only(head: &[u8]) -> Option<Vec<u8>> {
+    if head.get(..2)? != [0xFF, 0xD8] {
+        return None;
+    }
+    let mut pos = 2;
+    while pos + 4 <= head.len() {
+        if head[pos] != 0xFF || head[pos + 1] == 0xDA {
+            return None;
+        }
+        let len = u16::from_be_bytes([head[pos + 2], head[pos + 3]]) as usize;
+        let end = pos + 2 + len;
+        let body = head.get(pos + 4..end)?;
+        if head[pos + 1] == 0xE1 && body.starts_with(b"Exif\0\0") {
+            let mut out = head[..end].to_vec();
+            out.extend([0xFF, 0xD9]);
+            return Some(out);
+        }
+        pos = end;
     }
     None
 }
@@ -361,5 +437,53 @@ mod tests {
         assert_eq!(e.fuji(0x1401), Some(&Value::Numbers(vec![1536.0])));
         assert_eq!(e.fuji(0x1023), Some(&Value::Numbers(vec![3000.0, 2000.0])));
         assert!(from_jpeg(b"not a jpeg").is_none());
+        // 0x1401 = 0x600, no saturation tag.
+        assert_eq!(e.film_simulation(), Some("Classic Chrome"));
+        // Cut down to the Exif segment, it still reads the same.
+        let mut long = jpeg.clone();
+        long.extend([0xAB; 100]);
+        let only = exif_only(&long).unwrap();
+        assert_eq!(only.len(), jpeg.len() - 4 + 2);
+        assert!(only.ends_with(&[0xFF, 0xD9]));
+        assert_eq!(from_jpeg(&only), Some(e.clone()));
+        assert_eq!(exif_only(&jpeg[..20]), None);
+    }
+
+    fn with_fuji(tags: &[(u16, f64)]) -> Exif {
+        Exif {
+            tags: vec![],
+            fuji: tags
+                .iter()
+                .map(|(t, v)| (*t, Value::Numbers(vec![*v])))
+                .collect(),
+        }
+    }
+
+    /// The X-T200's simulations as its photos record them (spec/wifi.md).
+    #[test]
+    fn film_simulations() {
+        let colour = |mode: u32| {
+            with_fuji(&[(0x1003, 0x8000 as f64), (0x1401, mode as f64)]).film_simulation()
+        };
+        assert_eq!(colour(0), Some("PROVIA / Standard"));
+        assert_eq!(colour(0x200), Some("Velvia / Vivid"));
+        assert_eq!(colour(0x120), Some("ASTIA / Soft"));
+        assert_eq!(colour(0x501), Some("PRO Neg. Hi"));
+        assert_eq!(colour(0x500), Some("PRO Neg. Std"));
+        assert_eq!(colour(0x600), Some("Classic Chrome"));
+        assert_eq!(colour(0x123), None);
+        let mono = |sat: u32| with_fuji(&[(0x1003, sat as f64)]).film_simulation();
+        assert_eq!(mono(0x300), Some("Monochrome"));
+        assert_eq!(mono(0x310), Some("Sepia"));
+        assert_eq!(mono(0x302), Some("Monochrome + Ye"));
+        assert_eq!(mono(0x301), Some("Monochrome + R"));
+        assert_eq!(mono(0x303), Some("Monochrome + G"));
+        // A monochrome photo may still carry a film mode; the filter wins.
+        assert_eq!(
+            with_fuji(&[(0x1003, 0x301 as f64), (0x1401, 0.0)]).film_simulation(),
+            Some("Monochrome + R")
+        );
+        // Nothing to go on.
+        assert_eq!(with_fuji(&[]).film_simulation(), None);
     }
 }

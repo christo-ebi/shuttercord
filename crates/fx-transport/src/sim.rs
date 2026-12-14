@@ -110,12 +110,14 @@ impl SimCamera {
         let date = |i: u32| format!("202610{:02}T{:02}{:02}00", 17 + i / 16, 9 + i % 12, i % 60);
         for i in 0..n_jpeg {
             // Every fifth one held upright, as the camera stores it: unturned pixels
-            // and an EXIF orientation (a thumbnail without one).
-            let data = if i % 5 == 2 {
-                with_orientation(jpeg(600, 400, i), 6)
-            } else {
-                jpeg(600, 400, i)
-            };
+            // and an EXIF orientation (a thumbnail without one). Each has the
+            // maker notes of one of the camera's film simulations, in turn.
+            let upright = (i % 5 == 2).then_some(6);
+            let data = with_exif(
+                jpeg(600, 400, i),
+                upright,
+                FILM_SIMULATIONS[i as usize % FILM_SIMULATIONS.len()],
+            );
             let thumb = jpeg(160, 120, i);
             objects.push(SimObject {
                 handle: 100 + i,
@@ -730,17 +732,57 @@ pub fn live_view_frame(n: u32) -> Vec<u8> {
     out
 }
 
-/// `jpeg` with an APP1 Exif segment holding just an orientation, right after SOI.
-pub fn with_orientation(jpeg: Vec<u8>, orientation: u16) -> Vec<u8> {
+/// The X-T200's film simulations as its maker notes record them: (saturation
+/// `0x1003`, film mode `0x1401`), in the camera's menu order (spec/wifi.md).
+pub const FILM_SIMULATIONS: [(u16, u16); 11] = [
+    (0, 0x000), // PROVIA / Standard
+    (0, 0x200), // Velvia / Vivid
+    (0, 0x120), // ASTIA / Soft
+    (0x300, 0), // Monochrome
+    (0x310, 0), // Sepia
+    (0, 0x501), // PRO Neg. Hi
+    (0, 0x500), // PRO Neg. Std
+    (0x302, 0), // Monochrome + Ye
+    (0x301, 0), // Monochrome + R
+    (0x303, 0), // Monochrome + G
+    (0, 0x600), // Classic Chrome
+];
+
+/// `jpeg` with an APP1 Exif segment right after SOI: an orientation (if any) and
+/// Fujifilm maker notes with a film simulation (`(saturation, film mode)`).
+pub fn with_exif(jpeg: Vec<u8>, orientation: Option<u16>, film: (u16, u16)) -> Vec<u8> {
+    fn entry(out: &mut Vec<u8>, tag: u16, kind: u16, count: u32, value: u32) {
+        out.extend(tag.to_le_bytes());
+        out.extend(kind.to_le_bytes());
+        out.extend(count.to_le_bytes());
+        out.extend(value.to_le_bytes());
+    }
+    const SHORT: u16 = 3;
+    const LONG: u16 = 4;
+    const UNDEFINED: u16 = 7;
+    // The maker note: "FUJIFILM", the offset of its IFD, two SHORT entries.
+    let mut note = b"FUJIFILM".to_vec();
+    note.extend(12u32.to_le_bytes());
+    note.extend(2u16.to_le_bytes());
+    entry(&mut note, 0x1003, SHORT, 1, film.0 as u32);
+    entry(&mut note, 0x1401, SHORT, 1, film.1 as u32);
+    note.extend(0u32.to_le_bytes());
+
     let mut tiff = b"II*\0".to_vec();
     tiff.extend(8u32.to_le_bytes());
-    tiff.extend(1u16.to_le_bytes());
-    tiff.extend(0x0112u16.to_le_bytes());
-    tiff.extend(3u16.to_le_bytes());
-    tiff.extend(1u32.to_le_bytes());
-    tiff.extend(orientation.to_le_bytes());
-    tiff.extend([0, 0]);
+    let n0 = 1 + orientation.is_some() as u16;
+    let exif_at = 8 + 2 + 12 * n0 as u32 + 4;
+    tiff.extend(n0.to_le_bytes());
+    if let Some(o) = orientation {
+        entry(&mut tiff, 0x0112, SHORT, 1, o as u32);
+    }
+    entry(&mut tiff, 0x8769, LONG, 1, exif_at);
     tiff.extend(0u32.to_le_bytes());
+    let note_at = exif_at + 2 + 12 + 4;
+    tiff.extend(1u16.to_le_bytes());
+    entry(&mut tiff, 0x927C, UNDEFINED, note.len() as u32, note_at);
+    tiff.extend(0u32.to_le_bytes());
+    tiff.extend(note);
     let mut out = jpeg[..2].to_vec();
     out.extend([0xFF, 0xE1]);
     out.extend(((2 + 6 + tiff.len()) as u16).to_be_bytes());

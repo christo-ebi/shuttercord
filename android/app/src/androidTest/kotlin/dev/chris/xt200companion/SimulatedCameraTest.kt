@@ -132,6 +132,8 @@ class SimulatedCameraTest {
 
         rule.onNodeWithTag("thumb-1").performClick()
         rule.waitUntilExactlyOneExists(hasText("DSCF0048.JPG"), timeoutMillis = 10_000)
+        // Its film simulation, from Fujifilm's maker notes.
+        rule.waitUntilExactlyOneExists(hasTestTag("film-simulation") and hasText("Monochrome"), timeoutMillis = 10_000)
     }
 
     /** Remove imported files, as the shell (files from an uninstalled copy are invisible to this one). */

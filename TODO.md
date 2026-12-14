@@ -41,7 +41,11 @@ the App Store listing and FUJIFILM's wireless guide on 2026-11-21.
 
 ## Our own plans (docs/android-plan.md)
 
-- [x] Viewer details card (EXIF from the preview, when the camera keeps it) (0.5.0). Film simulation not shown yet.
+- [x] Viewer details card (EXIF from the preview, when the camera keeps it) (0.5.0).
+  Film simulation (2026-12-14) from Fujifilm's maker notes (`0x1401`, `0x1003`; the
+  X-T200's values as checked in spec/wifi.md). If the preview lacks the maker notes,
+  the original's Exif segment is read (first 70 KB). **Check on the camera:** does
+  its Wi-Fi resized copy keep the maker notes?
 - [x] Gallery grouped by day, filters including "New" (0.5.x). Sticky day headers, video/RAF badges (0.5.5).
 - [x] Settings screen: theme (System/Light/Dark/Black), colours, save location for
   photos and videos (Pictures, DCIM, or any folder), folder layout, clock, location,

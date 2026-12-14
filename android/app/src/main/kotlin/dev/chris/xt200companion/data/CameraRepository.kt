@@ -997,7 +997,17 @@ class CameraRepository(
         val cam = camera ?: return null
         if (photo(handle)?.kind == PhotoKind.MOVIE) return thumbnail(handle)
         val bytes = guarded(cam) { cam.preview(handle.toUInt()) } ?: return null
-        withContext(Dispatchers.Default) { PhotoDetails.read(bytes) }?.let { details.put(handle, it) }
+        val fromPreview = withContext(Dispatchers.Default) { PhotoDetails.read(bytes) }
+        fromPreview?.let { details.put(handle, it) }
+        if (fromPreview?.complete != true) {
+            // The camera's resized copy may lack the maker notes (film simulation) or
+            // all its EXIF: read them from the original's start, after the picture.
+            scope.launch {
+                val head = guarded(cam) { cam.exif(handle.toUInt()) } ?: return@launch
+                if (head.isEmpty() || camera !== cam) return@launch
+                withContext(Dispatchers.Default) { PhotoDetails.read(head) }?.let { details.put(handle, it) }
+            }
+        }
         return decode(bytes, hardware = true, orientation = orientation(cam, handle))
     }
 
@@ -1071,7 +1081,7 @@ class CameraRepository(
 
     private val details = LruCache<Int, PhotoDetails>(200)
 
-    /** Exposure details from the photo's EXIF, once its [preview] has loaded (if the camera kept them). */
+    /** Exposure details from the photo's EXIF, once its [preview] has loaded (or the original's start). */
     fun details(handle: Int): PhotoDetails? = details.get(handle)
 
     /**

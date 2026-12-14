@@ -1,6 +1,7 @@
 package dev.chris.xt200companion.data
 
 import android.media.ExifInterface
+import dev.chris.xt200companion.core.filmSimulation
 import java.io.ByteArrayInputStream
 import kotlin.math.roundToInt
 
@@ -13,10 +14,16 @@ data class PhotoDetails(
     val lens: String? = null,
     val latitude: Double? = null,
     val longitude: Double? = null,
+    /** The film simulation, e.g. "Classic Chrome" (from Fujifilm's maker notes). */
+    val film: String? = null,
 ) {
-    val empty: Boolean get() = listOf(aperture, shutter, iso, focal, lens).all { it == null } && latitude == null
+    val empty: Boolean get() = listOf(aperture, shutter, iso, focal, lens, film).all { it == null } && latitude == null
+
+    /** Whether the camera's maker notes were there to read. */
+    val complete: Boolean get() = film != null
 
     companion object {
+        /** From a JPEG or its Exif segment ([Camera.exif]); null if it says nothing. */
         fun read(jpeg: ByteArray): PhotoDetails? = runCatching {
             val exif = ExifInterface(ByteArrayInputStream(jpeg))
             val f = exif.getAttributeDouble(ExifInterface.TAG_F_NUMBER, 0.0)
@@ -32,6 +39,7 @@ data class PhotoDetails(
                 lens = exif.getAttribute("LensModel")?.trim()?.takeIf { it.isNotEmpty() },
                 latitude = latLong?.get(0)?.toDouble(),
                 longitude = latLong?.get(1)?.toDouble(),
+                film = filmSimulation(jpeg),
             ).takeUnless { it.empty }
         }.getOrNull()
     }

@@ -49,6 +49,8 @@ import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Fullscreen
 import androidx.compose.material.icons.rounded.FullscreenExit
 import androidx.compose.material.icons.rounded.LocationOn
+import androidx.compose.material.icons.rounded.CameraRoll
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -321,10 +323,11 @@ private fun Dots(current: Int, count: Int) {
 
 @Composable
 private fun Details(cameras: CameraRepository, handle: Int, info: PhotoInfo?, onDownload: (List<Int>) -> Unit) {
-    // EXIF arrives with the preview; look again shortly after the page settles.
+    // EXIF arrives with the preview, the maker notes maybe a moment later (from
+    // the original); look again until they're in, for a few seconds.
     val details by produceState<PhotoDetails?>(cameras.details(handle), handle) {
-        repeat(20) {
-            cameras.details(handle)?.let { value = it; return@produceState }
+        repeat(40) {
+            cameras.details(handle)?.let { value = it; if (it.complete) return@produceState }
             kotlinx.coroutines.delay(250)
         }
     }
@@ -357,13 +360,23 @@ private fun Details(cameras: CameraRepository, handle: Int, info: PhotoInfo?, on
             Surface(shape = RoundedCornerShape(24.dp), color = MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.92f)) {
                 Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text("SHOT WITH", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceAround) {
-                        Stat(d.aperture, "Aperture")
-                        Stat(d.shutter, "Shutter")
-                        Stat(d.iso, "ISO")
-                        Stat(d.focal, "Focal")
+                    if (listOf(d.aperture, d.shutter, d.iso, d.focal).any { it != null }) {
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceAround) {
+                            Stat(d.aperture, "Aperture")
+                            Stat(d.shutter, "Shutter")
+                            Stat(d.iso, "ISO")
+                            Stat(d.focal, "Focal")
+                        }
                     }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        d.film?.let {
+                            AssistChip(
+                                onClick = {},
+                                label = { Text(it, maxLines = 1) },
+                                leadingIcon = { Icon(Icons.Rounded.CameraRoll, "Film simulation", Modifier.size(18.dp)) },
+                                modifier = Modifier.testTag("film-simulation"),
+                            )
+                        }
                         d.lens?.let { AssistChip(onClick = {}, label = { Text(it, maxLines = 1) }) }
                         if (d.latitude != null && d.longitude != null) {
                             AssistChip(
