@@ -416,7 +416,9 @@ pub fn decode_fuji_events(b: &[u8]) -> Vec<(u16, u32)> {
         return vec![];
     };
     b[2..]
-        .chunks_exact(6)
+        .as_chunks::<6>()
+        .0
+        .iter()
         .take(n)
         .map(|c| {
             (

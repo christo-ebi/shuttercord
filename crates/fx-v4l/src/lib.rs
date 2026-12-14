@@ -307,7 +307,7 @@ impl Drop for Capture {
 /// BT.601 limited-range YUYV (YUV 4:2:2) to RGBA.
 pub fn yuyv_to_rgba(src: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(src.len() * 2);
-    for px in src.chunks_exact(4) {
+    for px in src.as_chunks::<4>().0 {
         let (y0, u, y1, v) = (
             px[0] as f32,
             px[1] as f32 - 128.0,

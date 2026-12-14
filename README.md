@@ -45,7 +45,7 @@ and everything over Wi-Fi (phase 3) are next.
 
 ## Build and run
 
-Needs Rust 1.85+. No system `-dev` packages are required. Bluetooth needs a running
+Needs Rust 1.88+. No system `-dev` packages are required. Bluetooth needs a running
 `bluetoothd` with a powered adapter.
 
 ```bash

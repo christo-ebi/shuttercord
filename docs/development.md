@@ -6,7 +6,7 @@ How to build, run, test and extend the project day to day.
 
 ## Setup
 
-- **Rust 1.85+** (edition 2024). No system `-dev` packages are needed: USB uses
+- **Rust 1.88+** (edition 2024). No system `-dev` packages are needed: USB uses
   usbfs through `nusb`, and Bluetooth uses D-Bus through `zbus`. Both are pure Rust.
 - For Bluetooth: `bluetoothd` running and the adapter powered (`bluetoothctl show`).
 - Debug builds compile dependencies at `opt-level = 2` (see the root `Cargo.toml`).

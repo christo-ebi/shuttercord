@@ -861,7 +861,7 @@ async fn run_import(
             current = format!("[{}/{count}] {path}", index + 1);
         }
         ImportProgress::Bytes { done, total, .. } => {
-            let pct = if total > 0 { done * 100 / total } else { 100 };
+            let pct = (done * 100).checked_div(total).unwrap_or(100);
             eprint!("\r\x1b[2K{current}  {pct:>3}%");
             let _ = std::io::stderr().flush();
         }
@@ -959,7 +959,7 @@ fn webcam(cmd: &WebcamCommand) -> Result<()> {
 fn write_ppm(out: &Path, w: u32, h: u32, rgba: &[u8]) -> Result<()> {
     let out = out.with_extension("ppm");
     let mut data = format!("P6\n{w} {h}\n255\n").into_bytes();
-    data.extend(rgba.chunks_exact(4).flat_map(|p| [p[0], p[1], p[2]]));
+    data.extend(rgba.as_chunks::<4>().0.iter().flat_map(|p| [p[0], p[1], p[2]]));
     std::fs::write(&out, data)?;
     println!("(YUYV device: saved as {})", out.display());
     Ok(())

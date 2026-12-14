@@ -161,8 +161,10 @@ pub mod fuji {
                 let camera_guid: [u8; 16] = r.bytes(16)?.try_into().unwrap();
                 let units: Vec<u16> = r
                     .remaining()
-                    .chunks_exact(2)
-                    .map(|c| u16::from_le_bytes([c[0], c[1]]))
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
+                    .map(|c| u16::from_le_bytes(*c))
                     .take_while(|&u| u != 0)
                     .collect();
                 InitReply::Ack(InitAck {
