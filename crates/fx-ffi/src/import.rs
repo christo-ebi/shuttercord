@@ -8,9 +8,10 @@ use std::{
     os::fd::FromRawFd,
     path::{Path, PathBuf},
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicBool, Ordering},
     },
+    time::{Duration, Instant},
 };
 
 use fx_session::{ImportProgress, ImportSink, import_into, relative_for};
@@ -155,21 +156,58 @@ impl Drop for StopOnDrop {
     }
 }
 
-/// An open pending entry.
-pub(crate) struct FdPart(BufWriter<File>);
+/// An open pending entry. Time spent writing adds to the sink's [`PhoneTime`].
+pub(crate) struct FdPart(BufWriter<File>, Arc<Mutex<PhoneTime>>);
 
 impl Write for FdPart {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        self.0.write(buf)
+        let t = Instant::now();
+        let r = self.0.write(buf);
+        self.1.lock().unwrap().write += t.elapsed();
+        r
     }
     fn flush(&mut self) -> io::Result<()> {
-        self.0.flush()
+        let t = Instant::now();
+        let r = self.0.flush();
+        self.1.lock().unwrap().write += t.elapsed();
+        r
+    }
+}
+
+/// Where an import's time went on the phone's side, while the camera waited:
+/// asking whether a file is there, creating its entry, writing, and finishing
+/// (flushing to storage and publishing). Logged per file, to compare with the
+/// whole time on a real phone.
+#[derive(Debug, Default, Clone, Copy)]
+pub(crate) struct PhoneTime {
+    check: Duration,
+    begin: Duration,
+    write: Duration,
+    finish: Duration,
+}
+
+impl PhoneTime {
+    fn total(&self) -> Duration {
+        self.check + self.begin + self.write + self.finish
     }
 }
 
 /// Kotlin's sink as an `fx_session::ImportSink`, with the capture time of the
-/// file going through it (files go one at a time).
-struct FfiSink(Arc<dyn ImportSinkFfi>, Option<String>);
+/// file going through it (files go one at a time), timing its calls.
+struct FfiSink(
+    Arc<dyn ImportSinkFfi>,
+    Option<String>,
+    Arc<Mutex<PhoneTime>>,
+);
+
+impl FfiSink {
+    fn timed<T>(&self, slot: fn(&mut PhoneTime) -> &mut Duration, f: impl FnOnce() -> T) -> T {
+        let t = Instant::now();
+        let r = f();
+        *slot(&mut self.2.lock().unwrap()) += t.elapsed();
+        r
+    }
+}
 
 fn rel(p: &Path) -> String {
     p.to_string_lossy().into_owned()
@@ -179,36 +217,49 @@ impl ImportSink for FfiSink {
     type Part = FdPart;
 
     fn exists(&mut self, path: &Path, size: u64, exact_size: bool) -> io::Result<bool> {
-        Ok(self.0.exists(rel(path), size, exact_size, self.1.clone())?)
+        let captured = self.1.clone();
+        Ok(self.timed(
+            |t| &mut t.check,
+            || self.0.exists(rel(path), size, exact_size, captured),
+        )?)
     }
 
     fn begin(&mut self, path: &Path, size: u64) -> io::Result<FdPart> {
-        let fd = self.0.begin(rel(path), size, self.1.clone())?;
+        let captured = self.1.clone();
+        let fd = self.timed(|t| &mut t.begin, || self.0.begin(rel(path), size, captured))?;
         if fd < 0 {
             return Err(io::Error::other(format!("invalid file descriptor {fd}")));
         }
         // SAFETY: the sink's contract hands ownership of this open fd to Rust.
         let file = unsafe { File::from_raw_fd(fd) };
-        Ok(FdPart(BufWriter::with_capacity(1 << 20, file)))
+        Ok(FdPart(
+            BufWriter::with_capacity(1 << 20, file),
+            self.2.clone(),
+        ))
     }
 
     fn commit(&mut self, part: FdPart, path: &Path) -> io::Result<PathBuf> {
-        let closed = part
-            .0
-            .into_inner()
-            .map_err(|e| e.into_error())
-            .and_then(|f| f.sync_all());
-        if let Err(e) = closed {
-            self.0.abort(rel(path));
-            return Err(e);
-        }
-        match self.0.commit(rel(path)) {
-            Ok(location) => Ok(PathBuf::from(location)),
-            Err(e) => {
-                self.0.abort(rel(path));
-                Err(e.into())
-            }
-        }
+        self.timed(
+            |t| &mut t.finish,
+            || {
+                let closed = part
+                    .0
+                    .into_inner()
+                    .map_err(|e| e.into_error())
+                    .and_then(|f| f.sync_all());
+                if let Err(e) = closed {
+                    self.0.abort(rel(path));
+                    return Err(e);
+                }
+                match self.0.commit(rel(path)) {
+                    Ok(location) => Ok(PathBuf::from(location)),
+                    Err(e) => {
+                        self.0.abort(rel(path));
+                        Err(e.into())
+                    }
+                }
+            },
+        )
     }
 
     fn abort(&mut self, part: FdPart, path: &Path) {
@@ -263,7 +314,9 @@ pub(crate) async fn run(
     listener: Arc<dyn ImportListener>,
     cancel: &ImportCancel,
 ) -> Result<ImportSummary, CameraError> {
-    let mut sink = FfiSink(sink, None);
+    let mut sink = FfiSink(sink, None, Arc::default());
+    let started = Instant::now();
+    let mut phone = PhoneTime::default();
     let mut summary = ImportSummary::default();
     // Where each file of this import goes: two files with one name (the camera's
     // numbering was reset) must not land on, or be skipped as, the same file.
@@ -301,6 +354,8 @@ pub(crate) async fn run(
         let info = photo_info(handle, &entry.info);
         tracing::debug!(name = %info.name, "importing");
         sink.1 = info.captured;
+        *sink.2.lock().unwrap() = PhoneTime::default();
+        let file_started = Instant::now();
         let report = import_into(
             s,
             std::slice::from_ref(&entry),
@@ -312,6 +367,26 @@ pub(crate) async fn run(
         )
         .await;
         drop(guard);
+        let spent = *sink.2.lock().unwrap();
+        phone.check += spent.check;
+        phone.begin += spent.begin;
+        phone.write += spent.write;
+        phone.finish += spent.finish;
+        if report.bytes > 0 {
+            let wall = file_started.elapsed();
+            tracing::info!(
+                "imported {}: {} in {} · {} (phone {}: check {}, create {}, write {}, finish {})",
+                info.name,
+                mb(report.bytes),
+                secs(wall),
+                rate(report.bytes, wall),
+                secs(spent.total()),
+                secs(spent.check),
+                secs(spent.begin),
+                secs(spent.write),
+                secs(spent.finish),
+            );
+        }
         summary.copied += report.copied.len() as u32;
         summary.skipped += report.skipped as u32;
         summary.bytes += report.bytes;
@@ -341,7 +416,32 @@ pub(crate) async fn run(
             });
         }
     }
+    let wall = started.elapsed();
+    tracing::info!(
+        "import: {} files, {} in {} · {} (phone {}: check {}, create {}, write {}, finish {})",
+        summary.copied,
+        mb(summary.bytes),
+        secs(wall),
+        rate(summary.bytes, wall),
+        secs(phone.total()),
+        secs(phone.check),
+        secs(phone.begin),
+        secs(phone.write),
+        secs(phone.finish),
+    );
     Ok(summary)
+}
+
+fn mb(bytes: u64) -> String {
+    format!("{:.2} MB", bytes as f64 / 1e6)
+}
+
+fn secs(d: Duration) -> String {
+    format!("{:.2} s", d.as_secs_f64())
+}
+
+fn rate(bytes: u64, d: Duration) -> String {
+    format!("{:.2} MB/s", bytes as f64 / 1e6 / d.as_secs_f64().max(1e-6))
 }
 
 /// `DSCF0001.JPG`, 2 → `DSCF0001-2.JPG`.

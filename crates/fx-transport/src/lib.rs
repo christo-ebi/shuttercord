@@ -38,6 +38,18 @@ pub enum TransportError {
 pub trait PtpTransport: Send {
     fn send(&mut self, data: &[u8]) -> impl Future<Output = Result<(), TransportError>> + Send;
     fn recv(&mut self) -> impl Future<Output = Result<Vec<u8>, TransportError>> + Send;
+    /// Like [`recv`](Self::recv), appending to `out` instead of returning a new
+    /// buffer. Links that can read straight into `out` (TCP) override it.
+    fn recv_into(
+        &mut self,
+        out: &mut Vec<u8>,
+    ) -> impl Future<Output = Result<(), TransportError>> + Send {
+        async move {
+            let chunk = self.recv().await?;
+            out.extend_from_slice(&chunk);
+            Ok(())
+        }
+    }
     /// Human-readable description of the link, for logs and the UI.
     fn describe(&self) -> String;
     /// How long `send`/`recv` wait (e.g. longer while the camera shows a prompt).
@@ -72,6 +84,15 @@ impl PtpTransport for AnyTransport {
             Self::Wifi(t) => t.recv().await,
             #[cfg(feature = "sim")]
             Self::Sim(t) => t.recv().await,
+        }
+    }
+
+    async fn recv_into(&mut self, out: &mut Vec<u8>) -> Result<(), TransportError> {
+        match self {
+            Self::Usb(t) => t.recv_into(out).await,
+            Self::Wifi(t) => t.recv_into(out).await,
+            #[cfg(feature = "sim")]
+            Self::Sim(t) => t.recv_into(out).await,
         }
     }
 

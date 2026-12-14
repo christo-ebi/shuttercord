@@ -226,9 +226,7 @@ impl<T: PtpTransport> PtpSession<T> {
     }
 
     async fn fill(&mut self) -> Result<(), SessionError> {
-        let chunk = self.transport.recv().await?;
-        self.leftover.extend_from_slice(&chunk);
-        Ok(())
+        Ok(self.transport.recv_into(&mut self.leftover).await?)
     }
 
     async fn read_exact(&mut self, n: usize) -> Result<Vec<u8>, SessionError> {

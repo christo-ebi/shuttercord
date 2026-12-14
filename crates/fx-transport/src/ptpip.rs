@@ -91,16 +91,25 @@ impl PtpTransport for PtpIpTransport {
     }
 
     async fn recv(&mut self) -> Result<Vec<u8>, TransportError> {
-        let mut buf = vec![0u8; 256 * 1024];
-        let n = tokio::time::timeout(self.timeout, self.stream.read(&mut buf))
+        let mut buf = Vec::new();
+        self.recv_into(&mut buf).await?;
+        Ok(buf)
+    }
+
+    /// Reads straight into `out`'s spare room: no zeroed buffer per read, which
+    /// costs a phone noticeable CPU at Wi-Fi's few-KB reads (about a fifth of the
+    /// receive time on an emulator).
+    async fn recv_into(&mut self, out: &mut Vec<u8>) -> Result<(), TransportError> {
+        out.reserve(RECV_ROOM);
+        let start = out.len();
+        let n = tokio::time::timeout(self.timeout, self.stream.read_buf(out))
             .await
             .map_err(|_| TransportError::Timeout)??;
         if n == 0 {
             return Err(TransportError::Disconnected);
         }
-        buf.truncate(n);
-        tracing::trace!(len = n, "recv {}", hex_head(&buf));
-        Ok(buf)
+        tracing::trace!(len = n, "recv {}", hex_head(&out[start..]));
+        Ok(())
     }
 
     fn set_timeout(&mut self, timeout: Duration) {
@@ -117,6 +126,9 @@ impl PtpTransport for PtpIpTransport {
         self.label.clone()
     }
 }
+
+/// Room made for each read: one camera data packet's worth on a good link.
+const RECV_ROOM: usize = 256 * 1024;
 
 /// The camera's live view socket (TCP 55742), opened after InitiateOpenCapture.
 pub struct LiveViewStream {
@@ -321,6 +333,44 @@ mod tests {
             .unwrap();
         assert_eq!(rest, b"bye");
         assert!(t.send(b"more").await.is_err());
+    }
+
+    /// A download arrives in pieces of whatever size; `recv_into` appends each.
+    #[tokio::test]
+    async fn recv_into_appends_every_piece() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let data: Vec<u8> = (0..3_000_017u32).map(|i| (i * 7 % 251) as u8).collect();
+        let sent = data.clone();
+        tokio::spawn(async move {
+            let (mut s, _) = listener.accept().await.unwrap();
+            for piece in sent.chunks(1_461) {
+                s.write_all(piece).await.unwrap();
+            }
+        });
+        let stream = crate::tcp::connect(
+            Ipv4Addr::LOCALHOST,
+            port,
+            &crate::tcp::NetRoute::System,
+            Duration::from_secs(2),
+        )
+        .await
+        .unwrap();
+        let mut t = PtpIpTransport {
+            stream,
+            timeout: Duration::from_secs(2),
+            label: "loopback".into(),
+        };
+        let mut got = b"before".to_vec();
+        while got.len() < 6 + data.len() {
+            t.recv_into(&mut got).await.unwrap();
+        }
+        assert_eq!(&got[..6], b"before");
+        assert!(got[6..] == data[..]);
+        assert!(matches!(
+            t.recv_into(&mut got).await,
+            Err(TransportError::Disconnected)
+        ));
     }
 
     #[tokio::test]

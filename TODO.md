@@ -91,6 +91,15 @@ the App Store listing and FUJIFILM's wireless guide on 2026-11-21.
 
 - [ ] Wi-Fi imports run at ~2.2 MB/s on the phone (with a low-latency Wi-Fi lock;
   1.5 without) against 4.4 MB/s from a laptop. Find the per-file overhead.
+  Done without the camera (2026-12-14): the core logs each file's time split
+  between the camera and the phone ("imported DSCF0001.JPG: 7.05 MB in 1.62 s ·
+  4.35 MB/s (phone 0.06 s: check, create, write, finish)") and a total for the
+  import; share a diagnostics report after an import. On the emulator the phone's
+  part is ~40 ms a file (finish ~25, create ~12, check ~5), a few percent of a
+  7 MB photo, so the gap is more likely the phone's Wi-Fi. Reads now go straight
+  into the session's buffer (no zeroed 256 KB buffer per read: ~20 % less CPU
+  receiving on the emulator). Next, if "finish" is big on the phone: publish
+  each file while the next one downloads.
 - [ ] Joining the camera's network takes Android 15–30 s (scanning).
 - [ ] After a Wi-Fi session, or while its screen sleeps, the camera stops answering
   over Bluetooth until woken (half-press). Retries now wait for its advertisement
