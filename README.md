@@ -1,6 +1,6 @@
-# X-T200 Companion
+# CamFX
 
-An open alternative to FUJIFILM Camera Remote for the X-T200. See
+An open companion app for the FUJIFILM X-T200 (formerly "X-T200 Companion"). See
 [xt200-companion-plan.md](xt200-companion-plan.md) for the research and roadmap.
 
 **Android app:** browse and import over Wi-Fi or USB, remote shooting with live

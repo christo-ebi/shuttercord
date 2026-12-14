@@ -1,6 +1,6 @@
 # Privacy
 
-X-T200 Companion talks to your camera and nothing else. It has no account, no
+CamFX talks to your camera and nothing else. It has no account, no
 ads, no analytics and no servers. Nothing leaves your phone unless you send it.
 
 ## What the app uses, and why

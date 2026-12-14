@@ -323,7 +323,7 @@ fun SettingsScreen(
         SectionLabel("About")
         GroupCard {
             SettingRow(
-                Icons.Rounded.Info, MaterialShapes.Cookie9Sided, "X-T200 Companion",
+                Icons.Rounded.Info, MaterialShapes.Cookie9Sided, "CamFX",
                 "Version ${BuildConfig.VERSION_NAME} · not affiliated with FUJIFILM",
             )
             GroupDivider()

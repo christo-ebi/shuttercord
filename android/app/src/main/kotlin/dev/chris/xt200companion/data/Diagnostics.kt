@@ -50,9 +50,9 @@ object Diagnostics {
             listFiles()?.forEach { it.delete() }
         }
         val stamp = LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss"))
-        val out = File(dir, "xt200-companion-diagnostics-$stamp.txt")
+        val out = File(dir, "camfx-diagnostics-$stamp.txt")
         out.bufferedWriter().use { w ->
-            w.appendLine("X-T200 Companion diagnostics")
+            w.appendLine("CamFX diagnostics")
             w.appendLine("App ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})")
             w.appendLine("Phone ${Build.MANUFACTURER} ${Build.MODEL} · Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})")
             w.appendLine("Created ${LocalDateTime.now()}")

@@ -1,4 +1,4 @@
-# Using X-T200 Companion (Android)
+# Using CamFX (Android)
 
 An app for the FUJIFILM X-T200: browse and import the card over Wi-Fi or a cable,
 shoot remotely with live view, press the shutter over Bluetooth, and tag photos
