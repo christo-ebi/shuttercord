@@ -36,6 +36,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -57,6 +58,9 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.chris.xt200companion.core.ShutterAction
 import dev.chris.xt200companion.data.CameraRepository
 import dev.chris.xt200companion.data.ConnectionState
+import dev.chris.xt200companion.data.TimerTarget
+import dev.chris.xt200companion.ui.components.TimerButton
+import dev.chris.xt200companion.ui.components.statusText
 
 /**
  * Remote Release over Bluetooth: the camera's shutter button on the phone, with no
@@ -82,6 +86,12 @@ fun ShutterScreen(cameras: CameraRepository, onBack: () -> Unit) {
     val haptics = LocalHapticFeedback.current
     var shots by remember { mutableIntStateOf(0) }
     var note by remember { mutableStateOf<String?>(null) }
+    // The shutter is held by hand (not a tap that started or stopped the timer).
+    var holding by remember { mutableStateOf(false) }
+
+    val plan by cameras.timerPlan.collectAsStateWithLifecycle()
+    val lastRun by cameras.timer.run.collectAsStateWithLifecycle()
+    val timed = lastRun?.takeIf { it.running && it.target == TimerTarget.Bluetooth }
 
     fun send(action: ShutterAction) {
         note = if (cameras.shutter(action)) null else "Not connected yet: nothing was sent."
@@ -116,23 +126,44 @@ fun ShutterScreen(cameras: CameraRepository, onBack: () -> Unit) {
     val shutter = @Composable {
         HoldButton(
             size = 200.dp,
-            enabled = up,
-            label = "Shutter",
+            // A running timer can be stopped even while the link is down.
+            enabled = up || timed != null,
+            label = if (timed != null) "Stop the timer" else "Shutter",
+            text = when {
+                timed == null -> "Shutter"
+                timed.secondsLeft > 0 -> "${timed.secondsLeft}"
+                else -> "…"
+            },
+            hint = if (timed != null) "Tap to stop" else null,
             tag = "bt-shutter",
             onDown = {
                 haptics.performHapticFeedback(HapticFeedbackType.Confirm)
-                send(ShutterAction.PRESS)
+                holding = false
+                when {
+                    timed != null -> cameras.timer.stop()
+                    !plan.off -> {
+                        note = null
+                        cameras.startTimer(TimerTarget.Bluetooth)
+                    }
+                    else -> {
+                        holding = true
+                        send(ShutterAction.PRESS)
+                    }
+                }
             },
             onUp = {
-                send(ShutterAction.RELEASE)
-                if (note == null) shots++
+                if (holding) {
+                    holding = false
+                    send(ShutterAction.RELEASE)
+                    if (note == null) shots++
+                }
             },
         )
     }
     val noteText = @Composable { modifier: Modifier ->
         Text(
-            note ?: when (shots) {
-                0 -> "Hold to focus, then press"
+            note ?: lastRun.statusText(TimerTarget.Bluetooth) ?: when (shots) {
+                0 -> if (plan.off) "Hold to focus, then press" else "Press to start the timer"
                 1 -> "1 press sent"
                 else -> "$shots presses sent"
             },
@@ -141,10 +172,13 @@ fun ShutterScreen(cameras: CameraRepository, onBack: () -> Unit) {
             modifier = modifier.testTag("shutter-note"),
         )
     }
+    val timerButton = @Composable {
+        TimerButton(plan, enabled = timed == null, onChange = cameras::setTimerPlan)
+    }
     val focus = @Composable {
         HoldButton(
             size = 72.dp,
-            enabled = up,
+            enabled = up && timed == null,
             label = "Focus",
             tag = "bt-focus",
             onDown = {
@@ -163,7 +197,10 @@ fun ShutterScreen(cameras: CameraRepository, onBack: () -> Unit) {
             // Landscape: words on the left, the shutter in the middle, focus on the right.
             Row(Modifier.fillMaxSize().padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f).fillMaxHeight()) {
-                    back()
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        back()
+                        timerButton()
+                    }
                     Column(Modifier.weight(1f).padding(horizontal = 16.dp), verticalArrangement = Arrangement.Center) {
                         heading(TextAlign.Start)
                         Spacer(Modifier.height(16.dp))
@@ -175,7 +212,11 @@ fun ShutterScreen(cameras: CameraRepository, onBack: () -> Unit) {
             }
         } else {
             Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
-                Row(Modifier.fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.CenterVertically) { back() }
+                Row(Modifier.fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    back()
+                    Spacer(Modifier.weight(1f))
+                    timerButton()
+                }
                 Column(Modifier.padding(horizontal = 24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                     heading(TextAlign.Center)
                 }
@@ -203,7 +244,13 @@ private fun HoldButton(
     onDown: () -> Unit,
     onUp: () -> Unit,
     icon: Boolean = false,
+    text: String = label,
+    /** A second, smaller line. */
+    hint: String? = null,
 ) {
+    // The gesture outlives recompositions: always call the latest ones.
+    val down by rememberUpdatedState(onDown)
+    val up by rememberUpdatedState(onUp)
     var held by remember { mutableStateOf(false) }
     val squash by animateFloatAsState(if (held) 0.9f else 1f, label = "squash")
     val colors = MaterialTheme.colorScheme
@@ -222,8 +269,8 @@ private fun HoldButton(
                 // Accessibility: a tap is a press and release.
                 onClick {
                     if (!enabled) return@onClick false
-                    onDown()
-                    onUp()
+                    down()
+                    up()
                     true
                 }
             }
@@ -231,10 +278,10 @@ private fun HoldButton(
                 if (!enabled) return@pointerInput
                 detectTapGestures(onPress = {
                     held = true
-                    onDown()
+                    down()
                     tryAwaitRelease()
                     held = false
-                    onUp()
+                    up()
                 })
             },
     ) {
@@ -242,7 +289,13 @@ private fun HoldButton(
             if (icon) {
                 Icon(Icons.Rounded.CenterFocusStrong, null, Modifier.size(32.dp))
             } else {
-                Text(label, style = MaterialTheme.typography.titleLarge)
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text(
+                        text,
+                        style = if (hint == null) MaterialTheme.typography.titleLarge else MaterialTheme.typography.displayLargeEmphasized,
+                    )
+                    hint?.let { Text(it, style = MaterialTheme.typography.labelLarge) }
+                }
             }
         }
     }

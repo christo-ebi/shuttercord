@@ -21,9 +21,16 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.filterIsInstance
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.mapNotNull
+import kotlinx.coroutines.flow.merge
+import kotlinx.coroutines.flow.onSubscription
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 /** What the remote screen shows. */
 sealed interface LiveStatus {
@@ -95,6 +102,22 @@ class LiveSession(
     }
 
     fun shoot() = remote?.shoot()
+
+    /** Take a photo and wait for how it went (the timer's shots). */
+    suspend fun shootAndWait(): Shot {
+        if (_status.value is LiveStatus.Ended) return Shot.Over
+        if (_status.value !is LiveStatus.Live || _state.value?.shooting == true) return Shot.Missed
+        val result = _events.onSubscription { shoot() }.mapNotNull {
+            when (it) {
+                RemoteEvent.Shot -> Shot.Taken
+                is RemoteEvent.Failed -> Shot.Missed
+                RemoteEvent.Shooting -> null
+            }
+        }
+        val ended = _status.filterIsInstance<LiveStatus.Ended>().map { Shot.Over }
+        return withTimeoutOrNull(SHOT_TIMEOUT_MS) { merge(result, ended).first() } ?: Shot.Missed
+    }
+
     fun focusAt(x: Float, y: Float) = remote?.focusAt(x, y)
     fun set(code: UShort, value: UInt) = remote?.set(code, value)
 
@@ -141,5 +164,10 @@ class LiveSession(
             ?: return@withContext null
         pool[slot] = bmp
         bmp.asImageBitmap()
+    }
+
+    private companion object {
+        /** Longer than the camera's longest timed exposure (30 s) and saving it. */
+        const val SHOT_TIMEOUT_MS = 90_000L
     }
 }

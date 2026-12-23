@@ -57,6 +57,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.yield
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -117,6 +118,8 @@ data class LinkStatus(
     val withLocation: Boolean = false,
     /** Only the Quick Settings shutter holds the link: offer "Stop". */
     val shutterOnly: Boolean = false,
+    /** The self-timer or interval shooting runs: offer "Stop timer". */
+    val timer: Boolean = false,
 )
 
 /** What a tap on the Quick Settings shutter tile did. */
@@ -261,6 +264,7 @@ class CameraRepository(
     /** Switch between the simulated camera and the real one. Drops any connection. */
     fun useSimulator(on: Boolean) {
         if (_simulated.value == on) return
+        timer.stop()
         stopRemote()
         disconnect()
         pairJob?.cancel()
@@ -303,6 +307,7 @@ class CameraRepository(
     /** Forget the paired camera (every saved pairing of the current mode) on this phone. */
     fun forget() {
         val c = core ?: return
+        timer.stop()
         stopRemote()
         disconnect()
         savedJob?.cancel()
@@ -663,8 +668,13 @@ class CameraRepository(
 
     /** Non-null while the app is connected or connecting: the process must stay alive. */
     val link: StateFlow<LinkStatus?> by lazy {
-        val sharing = combine(_share, _locationSentAt, tileShutter, ::Triple)
-        combine(_state, _import, remoteActive, _saved, sharing) { state, import, remote, saved, (share, sentAt, tile) ->
+        val sharing = combine(_share, _locationSentAt, ::Pair)
+        // Without the seconds: the notification only changes with each photo.
+        val timerRun = timer.run.map { r -> r?.takeIf { it.running }?.copy(secondsLeft = 0) }.distinctUntilChanged()
+        val shutter = combine(tileShutter, timerRun, ::Pair)
+        combine(_state, _import, remoteActive, _saved, combine(sharing, shutter, ::Pair)) { state, import, remote, saved, (sharingNow, shutterNow) ->
+            val (share, sentAt) = sharingNow
+            val (tile, timed) = shutterNow
             val name = saved?.model?.let(::modelName) ?: "camera"
             val location = share.active
             when {
@@ -674,6 +684,12 @@ class CameraRepository(
                     progress = import.progress,
                     importing = true,
                     withLocation = location,
+                )
+                timed != null -> LinkStatus(
+                    title = if (timed.plan.interval) "Interval shooting with $name" else "Self-timer on $name",
+                    text = timed.progressText(),
+                    withLocation = location,
+                    timer = true,
                 )
                 remote -> LinkStatus("Remote shooting", "Live view from $name", withLocation = location)
                 state is ConnectionState.Connected ->
@@ -732,6 +748,7 @@ class CameraRepository(
     /** Leave remote shooting, staying connected for the gallery (no second OK on the camera). */
     fun leaveRemote() {
         val session = live ?: return
+        timer.stop(TimerTarget.Remote)
         live = null
         remoteActive.value = false
         scope.launch {
@@ -742,9 +759,67 @@ class CameraRepository(
 
     /** Leave remote shooting and close the connection. */
     fun stopRemote() {
+        timer.stop(TimerTarget.Remote)
         live?.stop()
         live = null
         remoteActive.value = false
+    }
+
+    // Self-timer and interval shooting
+
+    private val _timerPlan = MutableStateFlow(TimerPlan())
+
+    /** What a tap on either shutter does. Not kept between runs of the app. */
+    val timerPlan: StateFlow<TimerPlan> = _timerPlan.asStateFlow()
+
+    fun setTimerPlan(plan: TimerPlan) {
+        _timerPlan.value = plan
+        timer.clear()
+    }
+
+    /** Keeps the phone awake enough to press on time with the screen off. */
+    private val timerWake by lazy {
+        context.getSystemService(android.os.PowerManager::class.java)
+            .newWakeLock(android.os.PowerManager.PARTIAL_WAKE_LOCK, "xt200:timer")
+            .apply { setReferenceCounted(false) }
+    }
+
+    /** Runs in the repository, not a screen: rotating or leaving the shutter doesn't stop it. */
+    val timer = ShotTimer(scope) { target ->
+        when (target) {
+            TimerTarget.Bluetooth -> if (pressOnce()) Shot.Taken else Shot.Missed
+            TimerTarget.Remote -> live?.shootAndWait() ?: Shot.Over
+        }.also { Diagnostics.info("timer", "$target: $it") }
+    }
+
+    fun startTimer(target: TimerTarget) = timer.start(_timerPlan.value, target)
+
+    init {
+        scope.launch {
+            timer.run.map { r -> r?.takeIf { it.running }?.let { it.plan to it.taken + it.missed } }
+                .distinctUntilChanged()
+                .collect { running ->
+                    // Renewed with every shot, so it can never outlive a stuck timer for long.
+                    if (running != null) {
+                        val (plan, _) = running
+                        timerWake.acquire(maxOf(plan.delaySec, plan.everySec) * 1000L + TIMER_WAKE_SPARE_MS)
+                    } else if (timerWake.isHeld) {
+                        timerWake.release()
+                    }
+                }
+        }
+    }
+
+    /** Press and release over Bluetooth; false if the link isn't up. */
+    private suspend fun pressOnce(): Boolean {
+        if (!shutter(ShutterAction.PRESS)) return false
+        try {
+            delay(TILE_PRESS_MS)
+        } finally {
+            // Never leave the shutter held.
+            shutter(ShutterAction.RELEASE)
+        }
+        return true
     }
 
     // Location sharing
@@ -811,13 +886,9 @@ class CameraRepository(
         try {
             val up = withTimeoutOrNull(TILE_CONNECT_MS) { _linkUp.first { it } } != null
             if (!up) return@withContext TileShot.NoAnswer
-            if (!shutter(ShutterAction.PRESS)) return@withContext TileShot.NoAnswer
-            delay(TILE_PRESS_MS)
-            shutter(ShutterAction.RELEASE)
-            TileShot.Taken
+            if (pressOnce()) TileShot.Taken else TileShot.NoAnswer
         } finally {
-            // Never leave the shutter held; let go of the link after a while.
-            if (_linkUp.value) shutter(ShutterAction.RELEASE)
+            // Let go of the link after a while.
             tileRelease = scope.launch {
                 delay(TILE_HOLD_MS)
                 tileShutter.value = false
@@ -893,8 +964,12 @@ class CameraRepository(
             state is ConnectionState.Connecting || state is ConnectionState.Connected && !state.usb || remote || clock ||
                 pairing is PairingState.Searching
         }
+        // Wi-Fi, pairing and the clock sync take the camera's Bluetooth: its timer can't go on.
+        scope.launch { busy.collect { if (it) timer.stop(TimerTarget.Bluetooth) } }
         scope.launch {
-            val shutterWanted = combine(shutterOpen, tileShutter) { open, tile -> open || tile }
+            val shutterWanted = combine(shutterOpen, tileShutter, timer.run) { open, tile, run ->
+                open || tile || run?.let { it.running && it.target == TimerTarget.Bluetooth } == true
+            }
             combine(allowed, busy, _saved, _simulated, shutterWanted) { blocked, busy, saved, _, shutter ->
                 val c = core
                 when {
@@ -1177,6 +1252,8 @@ class CameraRepository(
         const val TILE_CONNECT_MS = 20_000L
         const val TILE_HOLD_MS = 3 * 60_000L
         const val TILE_PRESS_MS = 250L
+        /** How long the wake lock outlasts the next timed shot. */
+        private const val TIMER_WAKE_SPARE_MS = 120_000L
         const val SHARE_RETRY_MAX_MS = 60_000L
         const val BLUETOOTH_HANDOVER_MS = 800L
         val SCAN_SECONDS = 20u

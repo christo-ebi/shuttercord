@@ -67,6 +67,7 @@ class SimulatedCameraTest {
             cameras.setShareLocation(false)
             cameras.forget()
             cameras.forgetImported()
+            cameras.setTimerPlan(dev.chris.xt200companion.data.TimerPlan())
             dev.chris.xt200companion.core.setSimulatedFault(dev.chris.xt200companion.core.SimulatedFault.None)
             val app = rule.activity.application as XtApplication
             app.settings.update { it.copy(mode = dev.chris.xt200companion.data.ThemeMode.System, smoothMotion = true) }
@@ -690,6 +691,73 @@ class SimulatedCameraTest {
         openGallery()
     }
 
+    /** Choose the self-timer and interval in the timer's sheet. */
+    private fun setTimer(delay: Int, every: Int) {
+        rule.onNodeWithTag("timer").performClick()
+        rule.waitUntilExactlyOneExists(hasTestTag("timer-delay-$delay"), timeoutMillis = 5_000)
+        rule.onNodeWithTag("timer-delay-$delay").performClick()
+        rule.onNodeWithTag("timer-every-$every").performClick()
+        rule.onNodeWithTag("timer-every-$every").assertIsSelected()
+        // Back, not the scrim: the sheet covers the scrim's middle.
+        UiDevice.getInstance(InstrumentationRegistry.getInstrumentation()).pressBack()
+        rule.waitUntilDoesNotExist(hasTestTag("timer-delay-$delay"), timeoutMillis = 5_000)
+    }
+
+    /**
+     * Interval shooting over Bluetooth goes on when the screen is left (the
+     * notification offers Stop), and a tap on the shutter ends it.
+     */
+    @Test
+    fun intervalOverBluetooth() {
+        val timer = (rule.activity.application as XtApplication).cameras.timer
+        pairSimulated()
+        rule.onNodeWithTag("open-shutter").performScrollTo().performClick()
+        rule.waitUntilExactlyOneExists(hasText("Connected · aim the camera and press"), timeoutMillis = 30_000)
+        setTimer(delay = 2, every = 2)
+        rule.onNodeWithTag("bt-shutter").performClick()
+        rule.waitUntilExactlyOneExists(hasContentDescription("Stop the timer"), timeoutMillis = 5_000)
+        rule.waitUntil(15_000) { timer.run.value!!.taken >= 1 }
+
+        rule.onNodeWithContentDescription("Back").performClick()
+        rule.waitUntilExactlyOneExists(hasTestTag("open-shutter"), timeoutMillis = 5_000)
+        val before = timer.run.value!!.taken
+        rule.waitUntil(15_000) { timer.run.value!!.taken >= before + 2 }
+        val cameras = (rule.activity.application as XtApplication).cameras
+        assert(cameras.link.value?.timer == true) { "${cameras.link.value}" }
+
+        rule.onNodeWithTag("open-shutter").performScrollTo().performClick()
+        rule.waitUntilExactlyOneExists(hasContentDescription("Stop the timer"), timeoutMillis = 5_000)
+        rule.onNodeWithTag("bt-shutter").performClick()
+        rule.waitUntilExactlyOneExists(hasTestTag("shutter-note") and hasText("Timer ended", substring = true), timeoutMillis = 5_000)
+        assertEquals(0, timer.run.value!!.missed)
+        assert(!timer.run.value!!.running)
+        rule.onNodeWithContentDescription("Back").performClick()
+        // The link lets go so Wi-Fi can connect.
+        openGallery()
+    }
+
+    /** The self-timer on Remote takes one photo; an interval ends when Remote is left. */
+    @Test
+    fun timerOnRemote() {
+        val timer = (rule.activity.application as XtApplication).cameras.timer
+        pairSimulated()
+        tab("Remote")
+        rule.waitUntilExactlyOneExists(hasText("PROVIA", substring = true), timeoutMillis = 15_000)
+        setTimer(delay = 2, every = 0)
+        rule.onNodeWithTag("shutter").performClick()
+        rule.waitUntilExactlyOneExists(hasTestTag("timer-status") and hasText("Photo in", substring = true), timeoutMillis = 5_000)
+        rule.waitUntilExactlyOneExists(hasText("Photo saved on the card"), timeoutMillis = 15_000)
+        rule.waitUntil(5_000) { !timer.run.value!!.running }
+        rule.waitUntilExactlyOneExists(hasText("1375 left"), timeoutMillis = 5_000)
+
+        setTimer(delay = 0, every = 5)
+        rule.onNodeWithTag("shutter").performClick()
+        rule.waitUntil(30_000) { timer.run.value!!.taken >= 2 }
+        rule.onNodeWithContentDescription("Back").performClick()
+        rule.waitUntil(5_000) { !timer.run.value!!.running }
+        rule.waitUntilExactlyOneExists(hasText("Disconnect"), timeoutMillis = 10_000)
+    }
+
     /** What a thumb taps is at least 48 dp, measured on the element itself (not what's in view). */
     @Test
     fun touchTargets() {
@@ -709,7 +777,7 @@ class SimulatedCameraTest {
         tab("Home")
         rule.onNodeWithTag("open-shutter").performScrollTo().performClick()
         rule.waitUntilExactlyOneExists(hasText("Connected · aim the camera and press"), timeoutMillis = 30_000)
-        listOf("bt-shutter", "bt-focus").forEach(::big)
+        listOf("bt-shutter", "bt-focus", "timer").forEach(::big)
     }
 
     /** Sideways, the bar becomes a rail, the viewer puts its details beside the photo, and Remote keeps the live view whole. */

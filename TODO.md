@@ -87,6 +87,14 @@ the App Store listing and FUJIFILM's wireless guide on 2026-11-21.
   link stays up 3 minutes ("Shutter ready" notification with Stop). Starting the
   foreground service from a tile tap is allowed by Android. UI test
   `quickSettingsShutter`. **Check on the camera.**
+- [x] Self-timer and interval shooting (2026-12-23, 0.6.0): a Timer button on Remote
+  and the Bluetooth shutter. Shots are due at fixed times from the start; one that
+  can't be taken counts as missed and the next goes ahead. Over Bluetooth it holds
+  the link and a wake lock and goes on in the background ("Stop timer" in the
+  notification). Unit tests `ShotTimerTest`; UI tests `intervalOverBluetooth`,
+  `timerOnRemote`. **Check on the camera:** that a 250 ms Bluetooth press takes one
+  photo after focusing, how short an interval it keeps up with, and whether the
+  link keeps it from powering off.
 - [x] Release build (2026-12-13): the release key lives outside git in
   `~/.android/xt200-release.jks`, its passwords in
   `~/.android/xt200-release.properties` (or the file named by `XT200_SIGNING`);
@@ -106,8 +114,9 @@ the App Store listing and FUJIFILM's wireless guide on 2026-11-21.
   part is ~40 ms a file (finish ~25, create ~12, check ~5), a few percent of a
   7 MB photo, so the gap is more likely the phone's Wi-Fi. Reads now go straight
   into the session's buffer (no zeroed 256 KB buffer per read: ~20 % less CPU
-  receiving on the emulator). Next, if "finish" is big on the phone: publish
-  each file while the next one downloads.
+  receiving on the emulator). Since 2026-12-23 each file is flushed and published
+  while the next one downloads (one at a time), so "finish … alongside" no longer
+  adds to the import unless "after waiting" shows the phone falling behind.
 - [ ] Joining the camera's network takes Android 15–30 s (scanning).
 - [ ] After a Wi-Fi session, or while its screen sleeps, the camera stops answering
   over Bluetooth until woken (half-press). Retries now wait for its advertisement

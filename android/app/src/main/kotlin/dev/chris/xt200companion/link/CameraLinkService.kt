@@ -43,6 +43,7 @@ class CameraLinkService : Service() {
             ACTION_DISCONNECT -> cameras.disconnect()
             ACTION_STOP_IMPORT -> cameras.stopImport()
             ACTION_STOP_SHARING -> cameras.setShareLocation(false)
+            ACTION_STOP_TIMER -> cameras.timer.stop()
             ACTION_STOP_SHUTTER -> cameras.releaseTileShutter()
         }
         val status = cameras.link.value
@@ -105,6 +106,8 @@ class CameraLinkService : Service() {
         )
         val action = if (s.importing) {
             NotificationCompat.Action(0, "Stop import", self(ACTION_STOP_IMPORT, 1))
+        } else if (s.timer) {
+            NotificationCompat.Action(0, "Stop timer", self(ACTION_STOP_TIMER, 5))
         } else if (s.shutterOnly) {
             NotificationCompat.Action(0, "Stop", self(ACTION_STOP_SHUTTER, 4))
         } else if (s.sharingOnly) {
@@ -141,6 +144,7 @@ class CameraLinkService : Service() {
         private const val ACTION_DISCONNECT = "disconnect"
         private const val ACTION_STOP_IMPORT = "stop-import"
         private const val ACTION_STOP_SHARING = "stop-sharing"
+        private const val ACTION_STOP_TIMER = "stop-timer"
         private const val ACTION_STOP_SHUTTER = "stop-shutter"
 
         /**

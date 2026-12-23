@@ -55,6 +55,14 @@ undoes it.
   (a few seconds; the camera must be on, or wake it with a half-press). Then the
   connection stays up for three minutes, so later taps are instant.
 
+- **Self-timer and interval**: the **Timer** button on Remote and on the Bluetooth
+  shutter sets a delay (2, 5 or 10 seconds) and an interval (a photo every 2
+  seconds to 5 minutes, 10 to 300 photos or until stopped). Press the shutter to
+  start, and again to stop. Over Bluetooth the interval goes on when you leave the
+  screen or turn the phone's screen off; the notification has a **Stop timer**
+  button. On Remote it ends when you leave Remote. For long intervals, turn off the
+  camera's auto power off.
+
 ## Location and clock
 
 - **Share location** sends the phone's position to the camera over Bluetooth, and

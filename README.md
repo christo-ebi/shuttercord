@@ -4,7 +4,7 @@ An open companion app for the FUJIFILM X-T200 (formerly "X-T200 Companion"). See
 [xt200-companion-plan.md](xt200-companion-plan.md) for the research and roadmap.
 
 **Android app:** browse and import over Wi-Fi or USB, remote shooting with live
-view, a Bluetooth shutter (also as a Quick Settings tile), location sharing and
+view, a Bluetooth shutter (also as a Quick Settings tile), a self-timer and interval shooting, location sharing and
 clock sync, for Android 16+. Code in [android/](android/); how to use it in the
 [user guide](docs/user-guide.md); what it stores in [PRIVACY.md](PRIVACY.md).
 

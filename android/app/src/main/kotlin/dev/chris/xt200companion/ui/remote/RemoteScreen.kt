@@ -104,6 +104,9 @@ import dev.chris.xt200companion.core.RemoteState
 import dev.chris.xt200companion.data.CameraRepository
 import dev.chris.xt200companion.data.LiveSession
 import dev.chris.xt200companion.data.LiveStatus
+import dev.chris.xt200companion.data.TimerTarget
+import dev.chris.xt200companion.ui.components.TimerButton
+import dev.chris.xt200companion.ui.components.statusText
 
 /** The camera's live view frame is 4:3 with the 3:2 picture letterboxed inside it. */
 private const val FRAME_ASPECT = 4f / 3f
@@ -120,13 +123,19 @@ fun RemoteScreen(cameras: CameraRepository, onBack: () -> Unit) {
     val state by session.state.collectAsStateWithLifecycle()
     val haptics = LocalHapticFeedback.current
     val snackbar = remember { SnackbarHostState() }
+    val plan by cameras.timerPlan.collectAsStateWithLifecycle()
+    val lastRun by cameras.timer.run.collectAsStateWithLifecycle()
+    val timed = lastRun?.takeIf { it.running && it.target == TimerTarget.Remote }
     var showSettings by rememberSaveable { mutableStateOf(false) }
 
     LaunchedEffect(session) {
         session.events.collect { e ->
             when (e) {
                 RemoteEvent.Shooting -> haptics.performHapticFeedback(HapticFeedbackType.Confirm)
-                RemoteEvent.Shot -> snackbar.showSnackbar("Photo saved on the card")
+                // Interval shooting counts its photos itself; a message each would pile up.
+                RemoteEvent.Shot -> if (cameras.timer.run.value?.let { it.running && it.plan.interval } != true) {
+                    snackbar.showSnackbar("Photo saved on the card")
+                }
                 is RemoteEvent.Failed -> snackbar.showSnackbar(e.reason)
             }
         }
@@ -182,6 +191,19 @@ fun RemoteScreen(cameras: CameraRepository, onBack: () -> Unit) {
                 modifier = modifier.testTag("readout"),
             )
         }
+        val timerStatus = @Composable { modifier: Modifier ->
+            lastRun.statusText(TimerTarget.Remote)?.let {
+                Text(
+                    it,
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    modifier = modifier.testTag("timer-status"),
+                )
+            }
+        }
+        val timerButton = @Composable {
+            TimerButton(plan, enabled = live && timed == null, onChange = cameras::setTimerPlan)
+        }
         val shotsLeft = @Composable {
             state?.shotsLeft?.let {
                 Text("$it left", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.labelLarge)
@@ -194,9 +216,16 @@ fun RemoteScreen(cameras: CameraRepository, onBack: () -> Unit) {
                 modifier = Modifier.size(64.dp),
             ) { Icon(Icons.Rounded.Tune, contentDescription = "Settings") }
             Shutter(
-                enabled = live && state?.shooting != true,
+                enabled = timed != null || live && state?.shooting != true,
                 busy = state?.shooting == true,
-                onClick = { session.shoot() },
+                countdown = timed?.secondsLeft,
+                onClick = {
+                    when {
+                        timed != null -> cameras.timer.stop()
+                        !plan.off -> cameras.startTimer(TimerTarget.Remote)
+                        else -> session.shoot()
+                    }
+                },
             )
             FilledTonalIconButton(
                 onClick = { session.focusAt(0.5f, 0.5f) },
@@ -217,6 +246,8 @@ fun RemoteScreen(cameras: CameraRepository, onBack: () -> Unit) {
                     AnimatedVisibility(live, enter = fadeIn(), exit = fadeOut()) { LivePill(true) }
                     readout(Modifier)
                     shotsLeft()
+                    timerButton()
+                    timerStatus(Modifier)
                 }
                 liveView(Modifier.fillMaxHeight().aspectRatio(FRAME_ASPECT, matchHeightConstraintsFirst = true))
                 Box(Modifier.weight(1f).fillMaxHeight(), contentAlignment = Alignment.CenterEnd) {
@@ -261,8 +292,10 @@ fun RemoteScreen(cameras: CameraRepository, onBack: () -> Unit) {
                     Spacer(Modifier.weight(1f))
                     shotsLeft()
                     Spacer(Modifier.size(12.dp))
+                    timerButton()
                 }
                 readout(Modifier.padding(start = 8.dp, top = 8.dp, end = 8.dp))
+                timerStatus(Modifier.padding(start = 8.dp, top = 8.dp, end = 8.dp))
             }
 
             // Bottom: a floating toolbar with settings, the shutter and focus.
@@ -320,7 +353,13 @@ private fun LivePill(live: Boolean) {
  * tick), and spins back a little after each shot.
  */
 @Composable
-private fun Shutter(enabled: Boolean, busy: Boolean, onClick: () -> Unit) {
+private fun Shutter(
+    enabled: Boolean,
+    busy: Boolean,
+    /** Seconds to the timer's next photo (0 while it is taken); null when no timer runs: a tap then stops it. */
+    countdown: Int?,
+    onClick: () -> Unit,
+) {
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
     val haptics = LocalHapticFeedback.current
@@ -339,11 +378,20 @@ private fun Shutter(enabled: Boolean, busy: Boolean, onClick: () -> Unit) {
         modifier = Modifier
             .size(92.dp)
             .graphicsLayer { scaleX = scale; scaleY = scale; rotationZ = turn }
-            .semantics { contentDescription = if (busy) "Taking a photo" else "Take a photo" }
+            .semantics { 
+                contentDescription = when {
+                    countdown != null -> "Stop the timer"
+                    busy -> "Taking a photo"
+                    else -> "Take a photo"
+                }
+            }
             .testTag("shutter"),
     ) {
         Box(contentAlignment = Alignment.Center) {
-            if (busy) {
+            if (countdown != null && countdown > 0) {
+                // The button turns after each shot; the number must stay upright.
+                Text("$countdown", style = MaterialTheme.typography.headlineMediumEmphasized, modifier = Modifier.graphicsLayer { rotationZ = -turn })
+            } else if (busy) {
                 LoadingIndicator(color = MaterialTheme.colorScheme.onPrimary)
             } else {
                 Box(Modifier.size(58.dp).clip(CircleShape).background(MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.18f)))
