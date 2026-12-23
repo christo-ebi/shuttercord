@@ -19,7 +19,9 @@ use fx_session::{ImportProgress, ImportSink, import_into, relative_for};
 use crate::{CameraError, PlatformError, camera::SharedSession, camera::photo_info};
 
 /// Where imported files go (Kotlin), e.g. MediaStore under `Pictures/X-T200/`.
-/// Called from a Rust worker thread; each call may block briefly.
+/// Called from Rust worker threads; each call may block briefly. A file's `commit`
+/// can run while the next file's `exists`, `begin` and writing do; two commits never
+/// overlap.
 #[uniffi::export(with_foreign)]
 pub trait ImportSinkFfi: Send + Sync {
     /// Is `relative_path` (`2026-10-17/DSCF0001.JPG`) already there with `size` bytes?
@@ -174,10 +176,10 @@ impl Write for FdPart {
     }
 }
 
-/// Where an import's time went on the phone's side, while the camera waited:
-/// asking whether a file is there, creating its entry, writing, and finishing
-/// (flushing to storage and publishing). Logged per file, to compare with the
-/// whole time on a real phone.
+/// Where an import's time went on the phone's side: asking whether a file is
+/// there, creating its entry and writing (the camera waits for these), and
+/// finishing (flushing to storage and publishing), which runs beside the next
+/// file's download. Logged per file, to compare with the whole time on a real phone.
 #[derive(Debug, Default, Clone, Copy)]
 pub(crate) struct PhoneTime {
     check: Duration,
@@ -187,17 +189,21 @@ pub(crate) struct PhoneTime {
 }
 
 impl PhoneTime {
+    /// While the camera waited.
     fn total(&self) -> Duration {
-        self.check + self.begin + self.write + self.finish
+        self.check + self.begin + self.write
     }
 }
 
 /// Kotlin's sink as an `fx_session::ImportSink`, with the capture time of the
-/// file going through it (files go one at a time), timing its calls.
+/// file going through it (files are fetched one at a time), timing its calls.
+/// `commit` only sets the complete file aside in the last field: [`run`] has a
+/// [`Finishing`] publish it while the next file downloads.
 struct FfiSink(
     Arc<dyn ImportSinkFfi>,
     Option<String>,
     Arc<Mutex<PhoneTime>>,
+    Option<(FdPart, String)>,
 );
 
 impl FfiSink {
@@ -239,32 +245,60 @@ impl ImportSink for FfiSink {
     }
 
     fn commit(&mut self, part: FdPart, path: &Path) -> io::Result<PathBuf> {
-        self.timed(
-            |t| &mut t.finish,
-            || {
-                let closed = part
-                    .0
-                    .into_inner()
-                    .map_err(|e| e.into_error())
-                    .and_then(|f| f.sync_all());
-                if let Err(e) = closed {
-                    self.0.abort(rel(path));
-                    return Err(e);
-                }
-                match self.0.commit(rel(path)) {
-                    Ok(location) => Ok(PathBuf::from(location)),
-                    Err(e) => {
-                        self.0.abort(rel(path));
-                        Err(e.into())
-                    }
-                }
-            },
-        )
+        self.3 = Some((part, rel(path)));
+        Ok(path.to_path_buf())
     }
 
     fn abort(&mut self, part: FdPart, path: &Path) {
         drop(part);
         self.0.abort(rel(path));
+    }
+}
+
+/// Flush a complete file to storage and publish it; thrown away if that fails.
+fn publish(sink: &dyn ImportSinkFfi, part: FdPart, path: String) -> io::Result<String> {
+    let done = part
+        .0
+        .into_inner()
+        .map_err(|e| e.into_error())
+        .and_then(|f| f.sync_all())
+        .and_then(|()| Ok(sink.commit(path.clone())?));
+    if done.is_err() {
+        sink.abort(path);
+    }
+    done
+}
+
+/// A fetched file being published on a blocking thread, while the camera already
+/// sends the next one. It reports its own `Finished` or `Failed` event. At most one
+/// runs at a time, so a slow phone holds the downloads back instead of piling up files.
+struct Finishing {
+    task: tokio::task::JoinHandle<io::Result<String>>,
+    name: String,
+    bytes: u64,
+}
+
+impl Finishing {
+    /// Wait for it and count the file.
+    async fn settle(self, summary: &mut ImportSummary) {
+        let done = match self.task.await {
+            Ok(r) => r.map_err(|e| e.to_string()),
+            Err(e) => {
+                tracing::error!("saving {} panicked: {e}", self.name);
+                Err("Internal error while saving the file.".into())
+            }
+        };
+        match done {
+            Ok(location) => {
+                summary.copied += 1;
+                summary.bytes += self.bytes;
+                summary.locations.push(location);
+            }
+            Err(reason) => summary.failed.push(ImportFailure {
+                name: self.name,
+                reason,
+            }),
+        }
     }
 }
 
@@ -304,7 +338,8 @@ fn event(p: ImportProgress, index: u32, count: u32) -> ImportEvent {
 
 /// Import `handles` one file at a time, taking the session lock per file so
 /// thumbnails and previews can interleave. `phone_sized`: JPEGs as the camera's
-/// resized copies (Wi-Fi only).
+/// resized copies (Wi-Fi only). A fetched file is published while the next one
+/// downloads; every file is published (or thrown away) before this returns.
 pub(crate) async fn run(
     shared: &SharedSession,
     handles: Vec<u32>,
@@ -314,10 +349,60 @@ pub(crate) async fn run(
     listener: Arc<dyn ImportListener>,
     cancel: &ImportCancel,
 ) -> Result<ImportSummary, CameraError> {
-    let mut sink = FfiSink(sink, None, Arc::default());
     let started = Instant::now();
-    let mut phone = PhoneTime::default();
+    let phone = Arc::new(Mutex::new(PhoneTime::default()));
     let mut summary = ImportSummary::default();
+    let mut finishing = None;
+    let fetched = fetch_all(
+        shared,
+        handles,
+        by_date,
+        phone_sized,
+        sink,
+        listener,
+        cancel,
+        &phone,
+        &mut summary,
+        &mut finishing,
+    )
+    .await;
+    // Also when the camera went away: the last whole file is kept.
+    if let Some(f) = finishing.take() {
+        f.settle(&mut summary).await;
+    }
+    fetched?;
+    let phone = *phone.lock().unwrap();
+    let wall = started.elapsed();
+    tracing::info!(
+        "import: {} files, {} in {} · {} (phone {}: check {}, create {}, write {}; finish {} alongside)",
+        summary.copied,
+        mb(summary.bytes),
+        secs(wall),
+        rate(summary.bytes, wall),
+        secs(phone.total()),
+        secs(phone.check),
+        secs(phone.begin),
+        secs(phone.write),
+        secs(phone.finish),
+    );
+    Ok(summary)
+}
+
+/// The downloads of [`run`]. On return the last file may still be in `finishing`.
+#[allow(clippy::too_many_arguments)]
+async fn fetch_all(
+    shared: &SharedSession,
+    handles: Vec<u32>,
+    by_date: bool,
+    phone_sized: bool,
+    sink: Arc<dyn ImportSinkFfi>,
+    listener: Arc<dyn ImportListener>,
+    cancel: &ImportCancel,
+    phone: &Arc<Mutex<PhoneTime>>,
+    summary: &mut ImportSummary,
+    finishing: &mut Option<Finishing>,
+) -> Result<(), CameraError> {
+    let mut sink = FfiSink(sink, None, Arc::default(), None);
     // Where each file of this import goes: two files with one name (the camera's
     // numbering was reset) must not land on, or be skipped as, the same file.
     let mut used = std::collections::HashSet::new();
@@ -363,39 +448,71 @@ pub(crate) async fn run(
             by_date,
             phone_sized,
             Some(&cancel.flag),
-            &mut |p| listener.on_event(event(p, index, count)),
+            &mut |p| {
+                // Only fetched so far: `Finishing` reports it once published.
+                if !matches!(p, ImportProgress::Finished { .. }) {
+                    listener.on_event(event(p, index, count));
+                }
+            },
         )
         .await;
         drop(guard);
+        let fetch = file_started.elapsed();
         let spent = *sink.2.lock().unwrap();
-        phone.check += spent.check;
-        phone.begin += spent.begin;
-        phone.write += spent.write;
-        phone.finish += spent.finish;
-        if report.bytes > 0 {
-            let wall = file_started.elapsed();
-            tracing::info!(
-                "imported {}: {} in {} · {} (phone {}: check {}, create {}, write {}, finish {})",
-                info.name,
-                mb(report.bytes),
-                secs(wall),
-                rate(report.bytes, wall),
-                secs(spent.total()),
-                secs(spent.check),
-                secs(spent.begin),
-                secs(spent.write),
-                secs(spent.finish),
-            );
+        {
+            let mut all = phone.lock().unwrap();
+            all.check += spent.check;
+            all.begin += spent.begin;
+            all.write += spent.write;
         }
-        summary.copied += report.copied.len() as u32;
         summary.skipped += report.skipped as u32;
-        summary.bytes += report.bytes;
-        summary.locations.extend(
-            report
-                .copied
-                .iter()
-                .map(|p| p.to_string_lossy().into_owned()),
-        );
+        if let Some((part, path)) = sink.3.take() {
+            let waiting = Instant::now();
+            if let Some(f) = finishing.take() {
+                f.settle(summary).await;
+            }
+            let waited = waiting.elapsed();
+            let (to, listener, phone) = (sink.0.clone(), listener.clone(), phone.clone());
+            let (name, bytes) = (info.name.clone(), report.bytes);
+            let task = tokio::task::spawn_blocking(move || {
+                let t = Instant::now();
+                let done = publish(&*to, part, path);
+                let finish = t.elapsed();
+                phone.lock().unwrap().finish += finish;
+                match &done {
+                    Ok(location) => {
+                        tracing::info!(
+                            "imported {name}: {} in {} · {} (phone {}: check {}, create {}, write {}; finish {} alongside, after waiting {})",
+                            mb(bytes),
+                            secs(fetch),
+                            rate(bytes, fetch),
+                            secs(spent.total()),
+                            secs(spent.check),
+                            secs(spent.begin),
+                            secs(spent.write),
+                            secs(finish),
+                            secs(waited),
+                        );
+                        listener.on_event(ImportEvent::Finished {
+                            index,
+                            name,
+                            location: location.clone(),
+                        });
+                    }
+                    Err(e) => listener.on_event(ImportEvent::Failed {
+                        index,
+                        name,
+                        reason: e.to_string(),
+                    }),
+                }
+                done
+            });
+            *finishing = Some(Finishing {
+                task,
+                name: info.name.clone(),
+                bytes: report.bytes,
+            });
+        }
         let lost_link = report
             .failed
             .iter()
@@ -416,20 +533,7 @@ pub(crate) async fn run(
             });
         }
     }
-    let wall = started.elapsed();
-    tracing::info!(
-        "import: {} files, {} in {} · {} (phone {}: check {}, create {}, write {}, finish {})",
-        summary.copied,
-        mb(summary.bytes),
-        secs(wall),
-        rate(summary.bytes, wall),
-        secs(phone.total()),
-        secs(phone.check),
-        secs(phone.begin),
-        secs(phone.write),
-        secs(phone.finish),
-    );
-    Ok(summary)
+    Ok(())
 }
 
 fn mb(bytes: u64) -> String {
@@ -467,6 +571,12 @@ pub(crate) mod tests {
         /// The capture time each path was asked about with.
         pub captured: Mutex<HashMap<String, Option<String>>>,
         pub fail: Option<String>,
+        /// Publishing this one fails.
+        pub fail_commit: Option<String>,
+        /// How long publishing a file takes.
+        pub slow: Duration,
+        /// Files being published now, and the most there ever were.
+        pub busy: Mutex<(u32, u32)>,
     }
 
     impl FileStore {
@@ -481,6 +591,9 @@ pub(crate) mod tests {
                 aborted: Mutex::default(),
                 captured: Mutex::default(),
                 fail: None,
+                fail_commit: None,
+                slow: Duration::ZERO,
+                busy: Mutex::default(),
             })
         }
         pub fn pending(&self, rel: &str) -> PathBuf {
@@ -510,6 +623,18 @@ pub(crate) mod tests {
             Ok(File::create(self.pending(&r)).unwrap().into_raw_fd())
         }
         fn commit(&self, r: String) -> Result<String, PlatformError> {
+            {
+                let mut busy = self.busy.lock().unwrap();
+                busy.0 += 1;
+                busy.1 = busy.1.max(busy.0);
+            }
+            std::thread::sleep(self.slow);
+            self.busy.lock().unwrap().0 -= 1;
+            if self.fail_commit.as_deref() == Some(r.as_str()) {
+                return Err(PlatformError::Failed {
+                    reason: "could not publish".into(),
+                });
+            }
             let size = std::fs::metadata(self.pending(&r)).unwrap().len();
             self.published.lock().unwrap().insert(r.clone(), size);
             Ok(format!("content://media/{r}"))
@@ -623,6 +748,50 @@ pub(crate) mod tests {
         // The session is fine afterwards.
         assert!(cam.thumbnail(1).await.is_ok());
         std::fs::remove_dir_all(&s.dir).unwrap();
+    }
+
+    /// A file is published while the next one downloads, one at a time, and one that
+    /// can't be published fails alone.
+    #[tokio::test]
+    async fn publishing_overlaps_the_next_download() {
+        let cam = open_simulated_camera(4).await.unwrap();
+        let bad = cam.photo(2).await.unwrap().name; // the third of four, oldest first
+        let mut store = FileStore::new("overlap");
+        let s = Arc::get_mut(&mut store).unwrap();
+        s.slow = Duration::from_millis(300);
+        s.fail_commit = Some(bad.clone());
+        let events = Arc::new(Events::default());
+        let r = cam
+            .import(
+                None,
+                false,
+                false,
+                store.clone(),
+                events.clone(),
+                ImportCancel::new(),
+            )
+            .await
+            .unwrap();
+        assert_eq!((r.copied, r.locations.len(), r.failed.len()), (3, 3, 1));
+        assert_eq!(r.failed[0].name, bad);
+        assert!(r.failed[0].reason.contains("could not publish"));
+        assert_eq!(*store.aborted.lock().unwrap(), [bad]);
+        assert_eq!(*store.busy.lock().unwrap(), (0, 1));
+        let events = events.0.lock().unwrap();
+        let at = |f: &dyn Fn(&ImportEvent) -> bool| events.iter().position(f).unwrap();
+        let second = at(&|e| matches!(e, ImportEvent::Started { index: 1, .. }));
+        let first_done = at(&|e| matches!(e, ImportEvent::Finished { index: 0, .. }));
+        assert!(second < first_done, "{events:?}");
+        let finished = events
+            .iter()
+            .filter(|e| matches!(e, ImportEvent::Finished { .. }))
+            .count();
+        let failed = events
+            .iter()
+            .filter(|e| matches!(e, ImportEvent::Failed { .. }))
+            .count();
+        assert_eq!((finished, failed), (3, 1));
+        std::fs::remove_dir_all(&store.dir).unwrap();
     }
 
     #[test]

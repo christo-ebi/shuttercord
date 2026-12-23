@@ -261,9 +261,11 @@ async fn cancelled_then_resumed_copies_each_file_once() {
         .await
         .unwrap();
     assert!(r.cancelled);
-    assert_eq!(r.copied, 4);
+    // The fifth may have been fetched while the fourth was published.
+    let copied = r.copied;
+    assert!((4..=5).contains(&copied), "{r:?}");
     let r = import_all(&cam, true, store.clone()).await;
-    assert_eq!((r.copied, r.skipped), (6, 4));
+    assert_eq!((r.copied, r.skipped), (10 - copied, copied));
     assert_eq!(published(&store).len(), 10);
     cam.end_session().await;
     std::fs::remove_dir_all(&store.dir).unwrap();
@@ -273,6 +275,7 @@ async fn cancelled_then_resumed_copies_each_file_once() {
 struct BadStore {
     inner: Arc<FileStore>,
     begins: AtomicUsize,
+    commits: AtomicUsize,
 }
 
 impl ImportSinkFfi for BadStore {
@@ -292,7 +295,7 @@ impl ImportSinkFfi for BadStore {
         }
     }
     fn commit(&self, r: String) -> Result<String, PlatformError> {
-        if self.begins.load(Ordering::Relaxed) == 2 {
+        if self.commits.fetch_add(1, Ordering::Relaxed) == 0 {
             return Err(PlatformError::Failed {
                 reason: "the phone's storage did not keep it".into(),
             });
@@ -311,6 +314,7 @@ async fn failing_storage_fails_single_files_only() {
     let store = Arc::new(BadStore {
         inner: inner.clone(),
         begins: AtomicUsize::new(0),
+        commits: AtomicUsize::new(0),
     });
     let r = cam
         .import(

@@ -29,7 +29,7 @@ class FolderSink(
     private val dirs = ConcurrentHashMap<String, String>().apply { put("", rootId) }
 
     /** Directory id → (name → size) of the files in it. */
-    private val listings = ConcurrentHashMap<String, MutableMap<String, Long>>()
+    private val listings = ConcurrentHashMap<String, ConcurrentHashMap<String, Long>>()
 
     /** Relative path → the `.part` document being written. */
     private val pending = ConcurrentHashMap<String, Uri>()
@@ -50,8 +50,9 @@ class FolderSink(
         } ?: throw PlatformException.Failed("Can't read the chosen folder; choose it again in Settings.")
     }
 
-    private fun listing(dirId: String): MutableMap<String, Long> = listings.getOrPut(dirId) {
-        children(dirId).filterNot { it.dir }.associate { it.name to it.size }.toMutableMap()
+    /** A file is finished while the next one is looked up, so both threads use it. */
+    private fun listing(dirId: String): ConcurrentHashMap<String, Long> = listings.getOrPut(dirId) {
+        ConcurrentHashMap(children(dirId).filterNot { it.dir }.associate { it.name to it.size })
     }
 
     /** The document id of `path` (e.g. `2026-10-17`), created if [create]. */
