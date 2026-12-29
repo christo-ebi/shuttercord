@@ -609,9 +609,14 @@ class SimulatedCameraTest {
         rule.onNode(hasText("before the app was reinstalled", substring = true)).assertExists()
         rule.onNodeWithTag("allow-media-access").performScrollTo().performClick()
         val device = UiDevice.getInstance(InstrumentationRegistry.getInstrumentation())
-        val allowAll = device.wait(Until.findObject(By.text(java.util.regex.Pattern.compile("(?i)allow all"))), 10_000)
-        assert(allowAll != null) { "no permission dialog" }
-        allowAll.click()
+        val allowAll = By.text(java.util.regex.Pattern.compile("(?i)allow all"))
+        assert(device.wait(Until.hasObject(allowAll), 10_000)) { "no permission dialog" }
+        // Android drops a tap while the dialog is still sliding in: tap until it's gone.
+        for (attempt in 1..5) {
+            val button = device.findObject(allowAll) ?: break
+            runCatching { button.click() } // gone meanwhile
+            if (device.wait(Until.gone(allowAll), 2_000)) break
+        }
         rule.waitUntil(10_000) { app.cameras.mediaAccess.value == dev.chris.xt200companion.data.MediaAccess.All }
         rule.waitUntilDoesNotExist(hasTestTag("allow-media-access"), timeoutMillis = 5_000)
         // Rebuilt from the phone's folders.

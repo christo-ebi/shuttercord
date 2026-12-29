@@ -32,8 +32,8 @@ android {
         applicationId = "dev.chris.xt200companion"
         minSdk = 36
         targetSdk = 37
-        versionCode = 11
-        versionName = "0.6.0"
+        versionCode = 12
+        versionName = "0.6.1"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 

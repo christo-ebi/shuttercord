@@ -57,6 +57,16 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.toShape
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.foundation.indication
+import androidx.compose.foundation.interaction.InteractionSource
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.PressInteraction
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.material3.ripple
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.graphicsLayer
+import kotlinx.coroutines.flow.map
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
@@ -310,20 +320,35 @@ fun BoxScope.FloatingNavBar(
                 @Composable
                 fun Item(i: Int, item: NavItem, modifier: Modifier) {
                     val on = i == selected
+                    val touches = remember { MutableInteractionSource() }
+                    val pressed by touches.collectIsPressedAsState()
+                    val press by animateFloatAsState(
+                        if (pressed) 0.86f else 1f,
+                        spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMedium),
+                        label = "press",
+                    )
                     Column(
-                        modifier.selectable(on, role = Role.Tab) {
+                        // The whole slot takes the touch, but only the pill around the icon
+                        // shows it: a ripple over the slot would end at hard straight edges.
+                        modifier.selectable(on, interactionSource = touches, indication = null, role = Role.Tab) {
                             if (!on) haptics.performHapticFeedback(HapticFeedbackType.SegmentTick)
                             onSelect(i)
                         },
                         horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
-                        Spacer(Modifier.height(15.dp))
-                        Icon(
-                            if (on) item.selectedIcon else item.icon,
-                            contentDescription = null,
-                            tint = if (on) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        Spacer(Modifier.height(9.dp))
+                        Spacer(Modifier.height(10.dp))
+                        Box(
+                            Modifier.size(pill, 34.dp).clip(CircleShape).indication(rememberCentred(touches, pill, 34.dp), ripple()),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                if (on) item.selectedIcon else item.icon,
+                                contentDescription = null,
+                                modifier = Modifier.graphicsLayer { scaleX = press; scaleY = press },
+                                tint = if (on) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Spacer(Modifier.height(4.dp))
                         Text(
                             item.label,
                             style = MaterialTheme.typography.labelMedium,
@@ -341,6 +366,26 @@ fun BoxScope.FloatingNavBar(
                     Row(Modifier.fillMaxSize()) {
                         items.forEachIndexed { i, item -> Item(i, item, Modifier.weight(1f).fillMaxHeight()) }
                     }
+                }
+            }
+        }
+    }
+}
+
+/** [source]'s touches as if they landed in the middle of a [width] × [height] shape. */
+@Composable
+private fun rememberCentred(source: InteractionSource, width: Dp, height: Dp): InteractionSource {
+    val centre = with(LocalDensity.current) { Offset(width.toPx() / 2, height.toPx() / 2) }
+    return remember(source, centre) {
+        object : InteractionSource {
+            private val presses = mutableMapOf<PressInteraction.Press, PressInteraction.Press>()
+            override val interactions = source.interactions.map { i ->
+                // A release or cancel must name the press the ripple was given.
+                when (i) {
+                    is PressInteraction.Press -> PressInteraction.Press(centre).also { presses[i] = it }
+                    is PressInteraction.Release -> presses.remove(i.press)?.let(PressInteraction::Release) ?: i
+                    is PressInteraction.Cancel -> presses.remove(i.press)?.let(PressInteraction::Cancel) ?: i
+                    else -> i
                 }
             }
         }
