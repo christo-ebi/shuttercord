@@ -58,6 +58,11 @@ class SimulatedCameraTest {
     @get:Rule(order = 1)
     val rule = createAndroidComposeRule<MainActivity>()
 
+    /** Runs a shell command and waits until it has finished (closing its output early wouldn't). */
+    private fun shell(command: String): String =
+        InstrumentationRegistry.getInstrumentation().uiAutomation.executeShellCommand(command)
+            .let { android.os.ParcelFileDescriptor.AutoCloseInputStream(it).bufferedReader().use { r -> r.readText() } }
+
     /** The camera link and pairings outlive an activity, and tests share them: start unpaired. */
     @Before
     fun unpaired() {
@@ -140,16 +145,16 @@ class SimulatedCameraTest {
     /** Remove imported files, as the shell (files from an uninstalled copy are invisible to this one). */
     private fun clearImported() {
         val pictures = MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
-        InstrumentationRegistry.getInstrumentation().uiAutomation.executeShellCommand(
+        shell(
             "content delete --uri $pictures --where substr(relative_path,1,16)='Pictures/X-T200/'",
-        ).close()
-        InstrumentationRegistry.getInstrumentation().uiAutomation.executeShellCommand(
+        )
+        shell(
             "content delete --uri $pictures --where substr(relative_path,1,12)='DCIM/X-T200/'",
-        ).close()
+        )
         val movies = MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
-        InstrumentationRegistry.getInstrumentation().uiAutomation.executeShellCommand(
+        shell(
             "content delete --uri $movies --where substr(relative_path,1,14)='Movies/X-T200/'",
-        ).close()
+        )
         Thread.sleep(1_000)
     }
 
@@ -235,10 +240,10 @@ class SimulatedCameraTest {
         val pictures = MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
         // As the shell: earlier runs' files belong to a since-uninstalled copy of the app,
         // which this install may neither see nor delete.
-        InstrumentationRegistry.getInstrumentation().uiAutomation.executeShellCommand(
+        shell(
             // No spaces: the command is split on whitespace, without a shell to honour quotes.
             "content delete --uri $pictures --where substr(relative_path,1,16)='Pictures/X-T200/'",
-        ).close()
+        )
         Thread.sleep(1_000)
 
         pairSimulated()
@@ -260,9 +265,9 @@ class SimulatedCameraTest {
     @Test
     fun recreatedMidImportAndViewing() {
         val pictures = MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
-        InstrumentationRegistry.getInstrumentation().uiAutomation.executeShellCommand(
+        shell(
             "content delete --uri $pictures --where substr(relative_path,1,16)='Pictures/X-T200/'",
-        ).close()
+        )
         Thread.sleep(1_000)
         pairSimulated()
         rule.onNodeWithText("Import new photos").performScrollTo().performClick()
@@ -570,9 +575,9 @@ class SimulatedCameraTest {
         allow.click()
         rule.waitUntilExactlyOneExists(hasText("Save to phone"), timeoutMillis = 10_000)
         val pictures = MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
-        val out = InstrumentationRegistry.getInstrumentation().uiAutomation.executeShellCommand(
+        val out = shell(
             "content query --uri $pictures --projection _display_name",
-        ).let { pfd -> android.os.ParcelFileDescriptor.AutoCloseInputStream(pfd).bufferedReader().readText() }
+        )
         assert("DSCF0048.JPG" !in out) { out }
     }
 
@@ -595,9 +600,9 @@ class SimulatedCameraTest {
 
         // "Reinstall": the copy now belongs to an app that's gone; the history is empty.
         val pictures = MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
-        InstrumentationRegistry.getInstrumentation().uiAutomation.executeShellCommand(
+        shell(
             "content update --uri $pictures --bind owner_package_name:s:com.example.gone --where _display_name='DSCF0048.JPG'",
-        ).close()
+        )
         val app = rule.activity.application as XtApplication
         rule.runOnUiThread { app.cameras.forgetImported() }
         rule.onNodeWithContentDescription("Back").performClick()
@@ -670,9 +675,9 @@ class SimulatedCameraTest {
         rule.onNodeWithTag("download-selected").performClick()
         rule.waitUntilExactlyOneExists(hasText("1 photo imported"), timeoutMillis = 30_000)
         val pictures = MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
-        val out = InstrumentationRegistry.getInstrumentation().uiAutomation.executeShellCommand(
+        val out = shell(
             "content query --uri $pictures --projection _display_name",
-        ).let { pfd -> android.os.ParcelFileDescriptor.AutoCloseInputStream(pfd).bufferedReader().readText() }
+        )
         assert("_display_name=DSCF0047_S.JPG" in out) { out }
         // Not the original under the camera's name.
         assert(!Regex("_display_name=DSCF0047\\.JPG\\b").containsMatchIn(out)) { out }
