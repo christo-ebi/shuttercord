@@ -93,6 +93,7 @@ import dev.chris.xt200companion.data.ConnectionState
 import dev.chris.xt200companion.data.ImportState
 import dev.chris.xt200companion.data.modelName
 import dev.chris.xt200companion.link.UsbCamera
+import dev.chris.xt200companion.ui.LocalNavSide
 import dev.chris.xt200companion.ui.NavBarClearance
 import dev.chris.xt200companion.ui.components.compactHeight
 import dev.chris.xt200companion.ui.components.readableWidth
@@ -187,6 +188,17 @@ private fun Hero(
             )
         } else {
             PhotoBackdrop(image, Modifier.matchParentSize(), alpha = 0.85f)
+        }
+        // Beside the rail the backdrop would start with a hard edge: fade it in instead.
+        if (LocalNavSide.current) {
+            Box(
+                Modifier.matchParentSize().background(
+                    Brush.horizontalGradient(
+                        0f to MaterialTheme.colorScheme.background,
+                        0.3f to MaterialTheme.colorScheme.background.copy(alpha = 0f),
+                    ),
+                ),
+            )
         }
         Column(
             Modifier

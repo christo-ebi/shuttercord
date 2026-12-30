@@ -3,6 +3,12 @@
 An open companion app for the FUJIFILM X-T200 (formerly "X-T200 Companion"). See
 [xt200-companion-plan.md](xt200-companion-plan.md) for the research and roadmap.
 
+> CamFX is an independent project. It is not affiliated with, endorsed by or supported
+> by FUJIFILM. FUJIFILM and X-T200 are trademarks of their owner, used here only to say
+> which camera the app works with.
+
+![Home, Gallery, the photo viewer and Remote in the Android app, shown with the simulated camera](docs/images/app-screens.png)
+
 **Android app:** browse and import over Wi-Fi or USB, remote shooting with live
 view, a Bluetooth shutter (also as a Quick Settings tile), a self-timer and interval shooting, location sharing and
 clock sync, for Android 16+. Code in [android/](android/); how to use it in the
@@ -17,18 +23,19 @@ Bluetooth LE (phase 2) pairs, syncs the clock and location, and starts the camer
 Wi-Fi, all built from captures of the official app (`spec/ble.md`). Pairing and
 clock sync are confirmed on a real X-T200. Over Wi-Fi (phase 3), `fxctl --wifi`
 lists and downloads photos, and `fxctl wifi live` streams live view (640×480 at
-~30 fps) (`spec/wifi.md`). Remote Release
-and everything over Wi-Fi (phase 3) are next.
+~30 fps) (`spec/wifi.md`). The Bluetooth
+shutter is built but not yet checked on a real camera. What is still missing is in
+[TODO.md](TODO.md).
 
-| Works now | Waiting on captures |
-| --- | --- |
-| USB CARD READER: list, thumbnails, download, import (new files only, per-day folders) | X-T200 USB product IDs (udev rule matches the whole FUJIFILM vendor ID for now) |
-| USB WEBCAM: live preview via `uvcvideo` (MJPEG, YUYV fallback) | BLE pairing, time/location sync, remote shutter |
-| BLE probe: scan, GATT map dump, watch notifications | Remote Release over BLE |
-| BLE pairing, clock and location sync, Wi-Fi start for live view or import | Remote shooting over Wi-Fi |
-| Wi-Fi live view: `fxctl wifi live` (640×480 JPEG, ~30 fps) | Live view in the desktop app |
-| Wi-Fi: `fxctl --wifi info / ls / get / import` (BLE wake, join, Fuji handshake, gallery) | Faster Wi-Fi downloads; RAF over Wi-Fi |
-| Simulated camera for development without hardware | Wi-Fi PTP/IP: remote shooting, live view, wireless import |
+Works now:
+
+- USB CARD READER: list, thumbnails, download, import (new files only, per-day folders)
+- USB WEBCAM: live preview via `uvcvideo` (MJPEG, YUYV fallback)
+- BLE probe: scan, GATT map dump, watch notifications
+- BLE pairing, clock and location sync, Wi-Fi start for live view or import
+- Wi-Fi live view: `fxctl wifi live` (640×480 JPEG, ~30 fps)
+- Wi-Fi: `fxctl --wifi info / ls / get / import` (BLE wake, join, Fuji handshake, gallery)
+- Simulated camera for development without hardware
 
 ## Layout
 
@@ -108,3 +115,8 @@ is given. `FormatStore`, `ResetDevice` and writes to property 0xD17F are always 
 
 No Fujifilm code, binaries or decompiled material. Every protocol fact lives in
 `spec/` with its source (plan §2). See [THIRD_PARTY.md](THIRD_PARTY.md).
+
+## Licence
+
+[MIT](LICENSE). The bundled Poppins fonts are under the
+[SIL Open Font License 1.1](android/app/src/main/assets/licenses/Poppins-OFL.txt).

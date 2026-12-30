@@ -4,3 +4,4 @@ target/
 bugreport*.zip
 *.btsnoop
 btsnoop_hci.log*
+.nyc_output/
