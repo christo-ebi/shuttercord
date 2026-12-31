@@ -139,7 +139,7 @@ class SimulatedCameraTest {
         rule.onNodeWithTag("thumb-1").performClick()
         rule.waitUntilExactlyOneExists(hasText("DSCF0048.JPG"), timeoutMillis = 10_000)
         // Its film simulation, from Fujifilm's maker notes.
-        rule.waitUntilExactlyOneExists(hasTestTag("film-simulation") and hasText("Monochrome"), timeoutMillis = 10_000)
+        rule.waitUntilExactlyOneExists(hasTestTag("film-simulation") and hasText("Classic Chrome"), timeoutMillis = 10_000)
     }
 
     /** Remove imported files, as the shell (files from an uninstalled copy are invisible to this one). */
@@ -462,9 +462,9 @@ class SimulatedCameraTest {
     fun portraitPhotoIsUpright() {
         pairSimulated()
         openGallery()
-        // DSCF0048 is one of the simulator's upright photos (EXIF orientation 6, 600 × 400 stored).
+        // DSCF0048 is one of the simulator's upright photos (EXIF orientation 6, 960 × 640 stored).
         rule.onNodeWithTag("thumb-1").performClick()
-        rule.waitUntilExactlyOneExists(hasText("400 × 600", substring = true), timeoutMillis = 10_000)
+        rule.waitUntilExactlyOneExists(hasText("640 × 960", substring = true), timeoutMillis = 10_000)
         // Zoomed in and held: the original loads for full detail; the page stays put.
         rule.onNodeWithTag("photo-1").performTouchInput { doubleClick() }
         rule.mainClock.advanceTimeBy(1_500)
@@ -472,7 +472,7 @@ class SimulatedCameraTest {
         Thread.sleep(2_000)
         rule.onNodeWithTag("photo-1").assertIsDisplayed()
         rule.onNodeWithTag("photo-1").performTouchInput { doubleClick() }
-        rule.waitUntilExactlyOneExists(hasText("400 × 600", substring = true), timeoutMillis = 5_000)
+        rule.waitUntilExactlyOneExists(hasText("640 × 960", substring = true), timeoutMillis = 5_000)
     }
 
     /** Videos and RAW files are marked in the grid; scrolled down, a day header stays at the top. */

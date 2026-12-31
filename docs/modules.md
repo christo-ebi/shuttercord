@@ -66,6 +66,7 @@ No I/O and no async code. Decoders return an error on bad input and never panic.
 | `ptpip.rs` | `PtpIpTransport`, `LiveViewStream` and `EventStream` for Wi-Fi |
 | `tcp.rs` | `NetRoute`: keeps connections on the camera's network |
 | `sim.rs`, `sim_ble.rs` | The simulated camera: a card with photos, one RAW file and one video; remote mode; Bluetooth |
+| `sim_photos/` | Its 48 pictures, drawn by `examples/sim_photos.rs` (no real photographs) |
 
 Good to know:
 

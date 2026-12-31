@@ -39,6 +39,50 @@ pub enum SimFault {
 /// The simulated card's movie.
 const MOVIE: &[u8] = include_bytes!("sim_movie.mov");
 
+/// Distinct photos the simulated card has; a longer list repeats them.
+pub const PHOTOS: u32 = 48;
+
+/// The photos and their thumbnails, oldest first, as the camera would store them
+/// but without Exif. Drawn by `examples/sim_photos.rs`.
+const PICTURES: [(&[u8], &[u8]); PHOTOS as usize] = {
+    macro_rules! pictures {
+        ($($n:literal)*) => {
+            [$((
+                include_bytes!(concat!("sim_photos/", $n, ".jpg")),
+                include_bytes!(concat!("sim_photos/", $n, "t.jpg")),
+            )),*]
+        };
+    }
+    pictures!(
+        "01" "02" "03" "04" "05" "06" "07" "08" "09" "10" "11" "12"
+        "13" "14" "15" "16" "17" "18" "19" "20" "21" "22" "23" "24"
+        "25" "26" "27" "28" "29" "30" "31" "32" "33" "34" "35" "36"
+        "37" "38" "39" "40" "41" "42" "43" "44" "45" "46" "47" "48"
+    )
+};
+
+/// What the live view looks at: wider than a frame, so the view can pan.
+const LIVE_VIEW: &[u8] = include_bytes!("sim_photos/live.jpg");
+
+/// Whether photo `i` (0 is the oldest) was taken with the camera held upright.
+pub fn is_upright(i: u32) -> bool {
+    i % PHOTOS % 5 == 2
+}
+
+/// The film simulation photo `i` (0 is the oldest) was taken with: each one once,
+/// then mostly colour. The pictures are drawn to match.
+pub fn film_simulation_of(i: u32) -> (u16, u16) {
+    const COLOUR: [usize; 6] = [1, 0, 5, 10, 2, 6];
+    FILM_SIMULATIONS[match i as usize % PHOTOS as usize {
+        i @ 0..=10 => i,
+        20 => 3,
+        35 => 9,
+        // The newest photo.
+        47 => 10,
+        i => COLOUR[i % COLOUR.len()],
+    }]
+}
+
 /// Bytes the app reads from a JPEG's start for its EXIF orientation; reads this
 /// small (orientation, a movie's header) are not file chunks.
 const ORIENTATION_READ: u32 = 4 * 1024;
@@ -110,15 +154,14 @@ impl SimCamera {
         let date = |i: u32| format!("202610{:02}T{:02}{:02}00", 17 + i / 16, 9 + i % 12, i % 60);
         for i in 0..n_jpeg {
             // Every fifth one held upright, as the camera stores it: unturned pixels
-            // and an EXIF orientation (a thumbnail without one). Each has the
-            // maker notes of one of the camera's film simulations, in turn.
-            let upright = (i % 5 == 2).then_some(6);
+            // and an EXIF orientation (a thumbnail without one).
+            let (picture, thumb) = PICTURES[(i % PHOTOS) as usize];
             let data = with_exif(
-                jpeg(600, 400, i),
-                upright,
-                FILM_SIMULATIONS[i as usize % FILM_SIMULATIONS.len()],
+                picture.to_vec(),
+                is_upright(i).then_some(6),
+                film_simulation_of(i),
             );
-            let thumb = jpeg(160, 120, i);
+            let thumb = thumb.to_vec();
             objects.push(SimObject {
                 handle: 100 + i,
                 info: ObjectInfo {
@@ -129,8 +172,8 @@ impl SimCamera {
                     thumb_compressed_size: thumb.len() as u32,
                     thumb_pix_width: 160,
                     thumb_pix_height: 120,
-                    image_pix_width: 600,
-                    image_pix_height: 400,
+                    image_pix_width: 960,
+                    image_pix_height: 640,
                     image_bit_depth: 24,
                     parent_object: 2,
                     filename: format!("DSCF{:04}.JPG", i + 1),
@@ -165,7 +208,7 @@ impl SimCamera {
             fmt::UNDEFINED,
             3 * 1024 * 1024 + 17,
         ));
-        // A real movie (3 s, 320×180, H.264; made with ffmpeg's test pattern), so
+        // A real movie (3 s, 640×360, H.264; from `examples/sim_photos.rs`), so
         // its length can be read and a saved copy plays. Its header is at the end.
         let mut movie = blob(
             901,
@@ -174,14 +217,14 @@ impl SimCamera {
             0,
         );
         movie.data = MOVIE.to_vec();
-        movie.thumb = jpeg(160, 120, n_jpeg + 1);
+        movie.thumb = PICTURES[13].1.to_vec(); // the same lake
         movie.info.compressed_size = movie.data.len() as u32;
         movie.info.thumb_format = fmt::EXIF_JPEG;
         movie.info.thumb_compressed_size = movie.thumb.len() as u32;
         movie.info.thumb_pix_width = 160;
         movie.info.thumb_pix_height = 120;
-        movie.info.image_pix_width = 320;
-        movie.info.image_pix_height = 180;
+        movie.info.image_pix_width = 640;
+        movie.info.image_pix_height = 360;
         objects.push(movie);
         let mut cam = Self {
             objects,
@@ -706,25 +749,39 @@ impl PtpTransport for SimCamera {
     }
 }
 
-/// One 640×480 live view frame for the simulated remote mode: a slowly drifting
-/// gradient with a bar sweeping across, so motion and frame rate are visible.
+/// One 640×480 live view frame for the simulated remote mode: misty hills, the
+/// camera swaying slowly from side to side, with birds crossing so that the frame
+/// rate is visible.
 pub fn live_view_frame(n: u32) -> Vec<u8> {
-    let (w, h) = (640u32, 480u32);
-    let hue = (n as f32 * 0.6) % 360.0;
-    let bar = (n * 6) % w;
-    let img = image::RgbImage::from_fn(w, h, |x, y| {
-        // Letterboxed like the camera's 3:2 picture in a 4:3 frame.
-        if !(53..427).contains(&y) {
-            return image::Rgb([0, 0, 0]);
-        }
-        if x.abs_diff(bar) < 4 {
-            return image::Rgb([235, 235, 235]);
-        }
-        let t = x as f32 / w as f32;
-        let v = 0.3 + 0.6 * (1.0 - (y - 53) as f32 / 374.0);
-        let (r, g, b) = hsv((hue + 90.0 * t) % 360.0, 0.5, v);
-        image::Rgb([r, g, b])
+    static SCENE: std::sync::OnceLock<image::RgbImage> = std::sync::OnceLock::new();
+    let scene = SCENE.get_or_init(|| {
+        image::load_from_memory_with_format(LIVE_VIEW, image::ImageFormat::Jpeg)
+            .expect("embedded live view picture")
+            .to_rgb8()
     });
+    // Letterboxed like the camera's 3:2 picture in a 4:3 frame.
+    const TOP: u32 = 53;
+    let mut img = image::RgbImage::new(640, 480);
+    let room = (scene.width() - img.width()) as f32;
+    let left = room * (0.5 - 0.5 * (n as f32 * 0.012).cos());
+    let part = image::imageops::crop_imm(scene, left as u32, 0, 640, scene.height());
+    image::imageops::replace(&mut img, &*part, 0, TOP as i64);
+    for (k, (ahead, height)) in [(0, 96.0), (34, 112.0), (58, 88.0)].into_iter().enumerate() {
+        // A pair of beating wings, a few pixels thick.
+        let x0 = ((n * 3 + ahead) % 720) as f32 - 40.0;
+        let y0 = height + 7.0 * (n as f32 * 0.05 + k as f32).sin();
+        let beat = (n as f32 * 0.55 + k as f32 * 1.7).sin();
+        for dx in -11i32..=11 {
+            let t = dx.abs() as f32 / 11.0;
+            let y = y0 - 8.0 * beat * t * (1.6 - t) + 3.0 * t * t;
+            for thick in 0..(3 - (t * 2.0) as i32) {
+                let (x, y) = (x0 as i32 + dx, y as i32 + thick);
+                if (0..640).contains(&x) {
+                    img.put_pixel(x as u32, y as u32, image::Rgb([38, 52, 50]));
+                }
+            }
+        }
+    }
     let mut out = Vec::new();
     image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 70)
         .encode_image(&img)
@@ -817,7 +874,7 @@ fn resized(original: &[u8]) -> Vec<u8> {
     }
 }
 
-/// A recognisable test image: a gradient whose hue shifts with `seed`, with a frame number bar.
+/// A plain test image for the odd files of [`SimCamera::messy_card`]: a gradient whose hue shifts with `seed`, with a frame number bar.
 fn jpeg(w: u32, h: u32, seed: u32) -> Vec<u8> {
     let hue = (seed * 47 % 360) as f32;
     let img = image::RgbImage::from_fn(w, h, |x, y| {

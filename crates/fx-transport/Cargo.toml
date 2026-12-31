@@ -19,3 +19,7 @@ image = { version = "0.25", default-features = false, features = ["jpeg"], optio
 default = ["sim"]
 # In-memory PTP responder for tests, demos and UI work without a camera.
 sim = ["dep:image"]
+
+[[example]]
+name = "sim_photos"
+required-features = ["sim"]

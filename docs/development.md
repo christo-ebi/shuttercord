@@ -35,6 +35,19 @@ XT200_SIM_WIFI=24 XT200_SIM_LATENCY_MS=100 cargo run -p fx-desktop -- --sim
 
 Set `XDG_CACHE_HOME` to an empty folder to start without saved thumbnails.
 
+### Change the simulated camera's pictures
+
+The photos, the live view and the video's frames are drawn by a small program, so the
+project contains no real photographs. To change a scene, edit
+`crates/fx-transport/examples/sim_photos.rs` and run it again (about a minute):
+
+```bash
+cargo run --release -p fx-transport --example sim_photos
+```
+
+Give it a folder to get the video's frames too; it then prints the `ffmpeg` command that
+turns them into `sim_movie.mov`.
+
 ### Check a layout quickly
 
 The Linux app can take a screenshot of itself and exit:
