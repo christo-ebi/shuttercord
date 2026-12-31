@@ -1,5 +1,8 @@
 # To do
 
+> **Historical document, not kept up to date.** See [History](README.md) and the current
+> [documentation](../README.md).
+
 Features still missing compared with FUJIFILM Camera Remote (the official app
 for the X-T200; XApp does not support it), plus our own plans. Checked against
 the App Store listing and FUJIFILM's wireless guide on 2026-11-21.

@@ -1,5 +1,8 @@
 # X-T200 Companion App — Research & Plan
 
+> **Historical document, not kept up to date.** See [History](README.md) and the current
+> [documentation](../README.md).
+
 *As of 17 Oct 2026 · Chris*
 
 An open alternative to FUJIFILM Camera Remote for the **X-T200**: a Linux desktop app and an Android app that share one Rust core, talking to the camera over **USB, Bluetooth LE and Wi-Fi**.

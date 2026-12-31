@@ -1,21 +1,34 @@
 # Third-party notices
 
-No third-party protocol code has been ported yet. The USB slice is built only from
-public standards:
+CamFX itself is [MIT licensed](LICENSE). This page credits the standards, projects and
+components it builds on. No protocol code has been copied from another project.
+
+## Public standards
 
 - ISO 15740 (PTP) and the USB Still Image Capture Device Definition
-- CIPA DC-005 (PTP/IP generic framing)
+- CIPA DC-005 (PTP/IP)
 - ITU T.81 Annex K (default JPEG Huffman tables)
-- Linux kernel UAPI `linux/videodev2.h` (V4L2 struct layouts)
-- Bluetooth SIG Assigned Numbers (company IDs, standard GATT UUIDs) and the BlueZ D-Bus API docs
+- Linux kernel headers: `linux/videodev2.h` (V4L2)
+- Bluetooth SIG Assigned Numbers, and the BlueZ D-Bus API documentation
 
-Fuji BLE UUIDs in `spec/gatt.yaml` are listed from the project plan (which cites
-libfuji) as hints only.
+## Projects that provided protocol facts
 
-## libfuji (MIT) — protocol facts used as hints
+Facts from these projects were used as hints. The `source` and `note` fields in
+[`spec/`](spec/) say which ones, and what has been confirmed on an X-T200.
+
+### furble (MIT)
+
+https://github.com/gkoh/furble: the shape of the Bluetooth shutter messages.
+
+### ExifTool
+
+https://exiftool.org: the published tables of FUJIFILM's photo metadata tags, used to read
+the film simulation. No ExifTool code is used.
+
+### libfuji (MIT)
 
 From https://github.com/petabyt/libfuji (read 2026-10-17, commit 34af78a), each
-confirmed on an X-T200 before use (`spec/wifi.md`):
+confirmed on an X-T200 before use ([`spec/wifi.md`](spec/wifi.md)):
 
 - The PTP/IP init request layout on port 55740: version `0x8F53E4F2` first, then a
   16-byte GUID, then a fixed 54-byte UTF-16LE client name (82 bytes in total), and
@@ -33,13 +46,13 @@ No libfuji source code is copied. libfuji's licence:
     Permission is hereby granted, free of charge, to any person obtaining a copy of
     this software … (full text: https://github.com/petabyt/libfuji/blob/master/LICENSE)
 
-When logic from libfuji (MIT) or libpict (Apache-2.0) is ported (plan §2), add its
-copyright notice and licence text here, and keep libpict's NOTICE.
+If code from libfuji (MIT) or libpict (Apache-2.0) is ever ported, its copyright notice and
+licence text must be added here, along with libpict's NOTICE file.
+
+## Bundled components
 
 Rust crate dependencies keep their own licences (see `cargo tree`).
 
-## Android app: bundled fonts and libraries
-
-- **Poppins** (Indian Type Foundry), SIL Open Font License 1.1: `android/app/src/main/res/font/poppins_*.ttf`, subset to Latin, punctuation and symbols (fontTools `pyftsubset`) to keep the app small; other scripts fall back to the system font. Licence text: `android/app/src/main/assets/licenses/Poppins-OFL.txt` (also shipped inside the app) and `docs/design/mockup-src/fonts/OFL.txt`.
+- **Poppins** (Indian Type Foundry), SIL Open Font License 1.1: `android/app/src/main/res/font/poppins_*.ttf`, subset to Latin, punctuation and symbols (fontTools `pyftsubset`) to keep the app small; other scripts fall back to the system font. Licence text: `android/app/src/main/assets/licenses/Poppins-OFL.txt` (also shipped inside the app) and `docs/history/design/mockup-src/fonts/OFL.txt`.
 - **material-color-utilities** (Kotlin port by MaterialKolor, of Google's Material Color Utilities), Apache License 2.0: colour schemes from a photo's colour.
 - The app's look is inspired by the general style of ArchiveTune (GPL-3.0). No code, assets or branding from it are used.

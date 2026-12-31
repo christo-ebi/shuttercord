@@ -1,10 +1,10 @@
 # PTP code tables. Every entry cites its source; build.rs in fx-proto turns this
 # file into Rust tables. Vendor (Fujifilm) codes only go in after a capture on
-# the X-T200 confirms them (see xt200-companion-plan.md §2, "Spec as the record").
+# the X-T200 confirms them (see docs/history/research-plan.md §2, "Spec as the record").
 #
 # Sources:
 #   iso15740 — ISO 15740:2013 (PTP), public standard
-#   plan     — xt200-companion-plan.md §10.1 (blocklist), itself citing libfuji as a hint
+#   plan     — docs/history/research-plan.md §10.1 (blocklist), itself citing libfuji as a hint
 
 operations:
   - { code: 0x1001, name: GetDeviceInfo, source: iso15740 }

@@ -4,6 +4,6 @@
 # then replug the camera.
 #
 # Matches the whole FUJIFILM vendor ID (0x04CB) because the X-T200's product IDs
-# are not captured yet (xt200-companion-plan.md §10.3). Narrow to the product IDs
+# are not captured yet (docs/history/research-plan.md §10.3). Narrow to the product IDs
 # once they are known.
 SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="04cb", MODE="0660", TAG+="uaccess"

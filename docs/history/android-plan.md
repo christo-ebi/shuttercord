@@ -1,5 +1,8 @@
 # Android app plan
 
+> **Historical document, not kept up to date.** See [History](README.md) and the current
+> [documentation](../README.md).
+
 Status (2026-11-21): A0–A5 done in code; untested on real hardware. The app
 pairs, syncs the clock, connects over Wi-Fi to the gallery or remote, imports
 into MediaStore, and keeps the link alive with a foreground service. It runs on
@@ -12,7 +15,7 @@ Next: the first session on the real X-T200 and phone (A6), then hardening.
 The goal is a **rock-solid, stable Android app that replaces FUJIFILM Camera
 Remote** for the X-T200, with a UI that is fluid, smooth, clean, organised and
 modern. This page turns plan §8 and phase 4b of
-[xt200-companion-plan.md](../xt200-companion-plan.md) into concrete steps.
+[research-plan.md](research-plan.md) into concrete steps.
 
 ## Decisions
 

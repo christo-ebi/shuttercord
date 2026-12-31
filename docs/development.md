@@ -1,277 +1,171 @@
-# Development guide
+# Development
 
-How to build, run, test and extend the project day to day.
+Day-to-day work on CamFX. Set up your tools with the [build guide](build.md) first, and see
+[CONTRIBUTING.md](../CONTRIBUTING.md) for the ground rules.
 
----
+- [Work without a camera](#work-without-a-camera)
+- [Work with a real camera](#work-with-a-real-camera)
+- [Testing](#testing)
+- [Common changes](#common-changes)
+- [Conventions](#conventions)
 
-## Setup
+## Work without a camera
 
-- **Rust 1.88+** (edition 2024). No system `-dev` packages are needed: USB uses
-  usbfs through `nusb`, and Bluetooth uses D-Bus through `zbus`. Both are pure Rust.
-- For Bluetooth: `bluetoothd` running and the adapter powered (`bluetoothctl show`).
-- Debug builds compile dependencies at `opt-level = 2` (see the root `Cargo.toml`).
-  Without that, JPEG decoding drops the webcam preview to about 3 fps. Our own crates
-  stay unoptimised for debugging.
+Most work doesn't need an X-T200:
 
-```bash
-cargo build
-```
-
-```bash
-cargo test --workspace
-```
-
-```bash
-cargo clippy --workspace --all-targets
-```
-
----
-
-## Working without a camera
-
-Most work never needs the X-T200:
-
-| What | How |
+| To work on | Run |
 | --- | --- |
-| CLI against the simulator | `cargo run -p fxctl -- --sim ls -l` |
-| GUI against the simulator | `cargo run -p fx-desktop -- --sim` |
-| Webcam code | Any UVC webcam works: `cargo run -p fxctl -- webcam snap -v /dev/video0` |
-| Session logic | Unit tests in `fx-session` use `SimCamera` |
-| Another PTP device | `fxctl --any-vendor info` (many phones and other cameras speak PTP) |
+| The command line | `cargo run -p fxctl -- --sim ls -l` |
+| The Linux app | `cargo run -p fx-desktop -- --sim` |
+| The Android app | Install it on an emulator, then tap **Explore with a simulated camera** |
+| Webcam code | `cargo run -p fxctl -- webcam snap -v /dev/video0`, with any webcam |
 
-### Checking the GUI headlessly
+### Make the simulated camera behave like Wi-Fi
 
-The app can screenshot itself and exit, which is useful for checking layout changes
-or for CI:
-
-```bash
-XT200_SCREENSHOT=/tmp/shot.png XT200_SCREENSHOT_DELAY=4 cargo run -p fx-desktop -- --sim
-```
-
-Add `--webcam --start` to open the webcam tab and start the preview.
-
-Two switches make the simulator behave like the camera over Wi-Fi:
+These work with the Linux app and `--sim`:
 
 | Variable | Effect |
 | --- | --- |
-| `XT200_SIM_LATENCY_MS=100` | Waits this long before each simulated request (Wi-Fi costs ~100 ms each), so the grid loads progressively |
-| `XT200_SIM_WIFI=24` | Lays the card out like the Wi-Fi gallery: this many JPEGs as handles 1..=N, newest first, with the saved listing in use. Raise the number between runs to simulate new photos, lower it to simulate deletions |
+| `XT200_SIM_LATENCY_MS=100` | Delays every request; about 100 ms is typical over Wi-Fi |
+| `XT200_SIM_WIFI=24` | Shows the card as the Wi-Fi gallery does, with 24 photos. Change the number between runs to simulate new or deleted photos |
 
 ```bash
 XT200_SIM_WIFI=24 XT200_SIM_LATENCY_MS=100 cargo run -p fx-desktop -- --sim
 ```
 
-Set `XDG_CACHE_HOME` to a scratch folder to start without saved thumbnails or listings.
+Set `XDG_CACHE_HOME` to an empty folder to start without saved thumbnails.
 
-`XT200_REMOTE_DEMO=1` opens the Live view tab with the remote controls over a still,
-letterboxed frame and sample camera values, for checking their layout. No camera is
-contacted and the buttons do nothing.
+### Check a layout quickly
 
-To check remote shooting on the real camera, `fxctl wifi remote-test` takes a photo per
-setting (ISO, white balance, film simulation, focus points), reads each photo's
-metadata back and compares it with what was asked for. It prints the plan and stops
-unless given `--yes`, because every trial adds a photo to the card; `--only` picks
-groups (`iso`, `ev`, `wb`, `film`, `focus`, `focus-sweep`). `fxctl exif FILE` prints a
-JPEG's EXIF and Fujifilm maker-note tags.
-
----
-
-## Working with the real camera
-
-1. Install the udev rule (see the [README](../README.md#one-time-setup-for-the-real-camera)), then replug the camera.
-2. Stop `gvfs-gphoto2-volume-monitor` on GNOME.
-3. Set the USB MODE on the camera, then run `fxctl devices` to confirm what the host sees.
-4. Use `RUST_LOG=fx_session=trace` to log every PTP command with its transaction ID.
-
-**Keep a scratch SD card in the camera** for anything beyond reads. Card-changing
-commands need `--scratch-card`, and some are never allowed
-([hardware.md §6](hardware.md#6-safety-things-that-can-hurt-the-camera-or-the-card)).
-
-If a transfer is interrupted (cable pulled, timeout), the PTP stream may be out of
-sync. Disconnect and reconnect. `UsbTransport::reset()` exists for automatic
-recovery but isn't wired into the session yet.
-
----
-
-## Probing the camera over Bluetooth LE
-
-This is the laptop half of plan §10.4. Everything here is read-only apart from
-notification subscriptions.
-
-1. Put the camera in **Bluetooth SETTINGS → PAIRING REGISTRATION**, then save
-   what it advertises:
-   ```bash
-   cargo run -p fxctl -- ble scan --json captures/ble/adv/pairing.json
-   ```
-   Repeat with Bluetooth off, normal and already-paired, and diff the
-   `manufacturer_data` for company 0x04D8.
-2. Dump the GATT map without pairing:
-   ```bash
-   cargo run -p fxctl -- ble gatt AA:BB:CC:DD:EE:FF --json captures/ble/gatt/map.json
-   ```
-   Add `--no-read` first if you'd rather not risk a pairing prompt. (Done for the
-   X-T200: legacy pairing, see `spec/ble.md`.)
-3. Watch a notifying characteristic while doing things on the camera:
-   ```bash
-   cargo run -p fxctl -- ble watch AA:BB:CC:DD:EE:FF 4c0020fe-f3b6-40de-acc9-77d129067b14
-   ```
-4. Record what you learn in `spec/ble.md`. When a capture shows what a
-   characteristic does, rename its placeholder in `spec/gatt.yaml` (e.g.
-   `FujiTime_b9bf` → `FujiTimeWrite`); the compiler then flags every use.
-
-### Pairing the laptop
+The Linux app can take a screenshot of itself and exit:
 
 ```bash
-cargo run -p fxctl -- ble pair
+XT200_SCREENSHOT=/tmp/shot.png XT200_SCREENSHOT_DELAY=4 cargo run -p fx-desktop -- --sim
 ```
-Put the camera in **Bluetooth SETTINGS → PAIRING REGISTRATION** first. The camera
-keeps a single pairing destination, so this may replace your phone; pair the
-phone again from Camera Remote afterwards if needed. After pairing, `ble sync` and
-`ble wifi live|import` work without the pairing screen.
 
-### Probing the camera over Wi-Fi (plan §10.5, pass 1)
+Use `--bluetooth` or `--live` to open another tab. `XT200_REMOTE_DEMO=1` shows the remote
+controls with sample values, without a camera.
+
+## Work with a real camera
+
+1. [Set up USB access](install.md#allow-access-to-the-camera-over-usb), then run
+   `fxctl devices` to check that the camera is found.
+2. **Use an SD card you can afford to lose** for anything beyond reading.
+3. To log every command, set `RUST_LOG`:
+
+   ```bash
+   RUST_LOG=fx_session=trace cargo run -p fxctl -- info
+   ```
+
+If a transfer is interrupted, disconnect and reconnect. The link may be out of sync.
+
+**Check remote shooting:** `fxctl wifi remote-test` changes one setting at a time, takes a
+photo, and compares its metadata with what was asked for. Without `--yes` it only prints the
+plan, because each step adds a photo to the card.
+
+## Testing
+
+### Run before every change
+
+From the repository root:
 
 ```bash
-cargo run -p fxctl -- wifi probe --join
+cargo fmt --all --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace
 ```
-Needs a saved pairing (`ble pair`). This wakes the camera's Wi-Fi over BLE, joins
-its open network with NetworkManager, checks TCP 55740/55741/55742/15740, sends a
-standard CIPA Init Command Request, and logs every byte the camera returns. If the
-camera asks, press OK. Then it reconnects your previous Wi-Fi and saves a
-transcript under `captures/wifi/probe-*/`.
 
-- With **one Wi-Fi adapter**, `--join` drops your internet connection for the
-  minute it runs. Run it from a terminal, not from a remote session.
-- For interactive work, give the laptop internet another way (USB tethering from a
-  phone, Ethernet) or add a second Wi-Fi adapter, then pass `--interface`. Sockets
-  are bound to that interface, so the camera's `192.168.0.1` can't be confused with
-  a home router at the same address.
-- NetworkManager keeps a saved profile for the camera's network; remove it with
-  `nmcli connection delete FUJIFILM-X-T200-NNNN` if you like.
+In `android/`:
 
-### Capturing the official app over Wi-Fi (plan §10.5, pass 2)
+```bash
+./gradlew :app:testDebugUnitTest :app:lintDebug
+```
 
-The camera's access point is open, so a monitor-mode capture is plaintext. The
-laptop's own card does the sniffing (Intel AX200 supports monitor mode); it has no
-network connection while capturing.
+CI runs both on every push and pull request, and builds a debug APK. See
+[`ci.yml`](../.github/workflows/ci.yml).
 
-1. Make sure the **phone** is the camera's pairing destination (re-pair from Camera
-   Remote if the laptop was paired last).
-2. Find the camera AP's channel. Run this, then start "Import images selected on
-   app" on the phone:
-   ```bash
-   tools/wifi_capture.sh find-channel
-   ```
-3. Capture on that channel. Once it says "Recording", import **one** photo on the
-   phone, then press Ctrl-C:
-   ```bash
-   sudo tools/wifi_capture.sh capture CHANNEL
-   ```
-   The script always restores managed mode and your previous Wi-Fi connection.
-4. Decode:
-   ```bash
-   python3 -I tools/wifi_pcap_decode.py captures/wifi/app/<file>.pcap spec/ptp.yaml
-   ```
-   This prints a timeline of TCP connections to 192.168.0.1 and every PTP/IP packet
-   (CIPA framing, or USB-style PTP containers where the stream switches to them).
+### Android UI tests
 
-### Decoding an Android HCI snoop log
+> ⚠️ **Only run these on an emulator, never on your own phone.** They delete the `X-T200`
+> folders in Pictures, DCIM and Movies, along with the photos in them, and forget the paired
+> camera.
 
-1. Capture following plan §10.4: turn on the HCI snoop log, restart Bluetooth,
-   use Camera Remote, then run `adb bugreport` and save the zip.
-2. Extract **only** the log from the zip into `captures/` (git ignores both the
-   zip and the log):
-   ```bash
-   unzip -l bugreport.zip | grep -i btsnoop
-   ```
-   ```bash
-   unzip -o -j bugreport.zip 'FS/data/misc/bluetooth/logs/btsnoop_hci.log' -d captures/ble/<feature>/
-   ```
-3. Decode it, following just the camera:
-   ```bash
-   python3 -I tools/btsnoop_decode.py captures/ble/<feature>/btsnoop_hci.log spec/gatt.yaml AA:BB:CC:DD:EE:FF
-   ```
-   This prints a timeline of advertisements, connections, and every ATT
-   read/write/notify with spec names. Match the times against what you did on
-   the phone, then record the findings in `spec/ble.md`.
-
-Delete the bug report zip once the log is extracted: it holds a lot of
-unrelated personal data from the phone.
-
-Any BlueZ device works for exercising this code: a connected mouse or watch shows
-standard services such as Device Information and Battery.
-
----
-
-## Adding a protocol fact
-
-The clean-room rule (plan §2): **no protocol fact enters the code without a spec
-line that says where it came from.**
-
-1. Add the entry to `spec/ptp.yaml`, one entry per line:
-   ```yaml
-   - { code: 0xD212, name: FujiFilmSimulation, source: capture-usb-20261020-1, note: "matches libfuji" }
-   ```
-   For `source`, use a capture ID from `captures/…` or a public standard. A
-   reference project such as libfuji goes in `note` as a hint, not as the source.
-2. Build. The constant appears as `fx_proto::codes::properties::FUJI_FILM_SIMULATION`,
-   and `name(0xD212)` returns `"FujiFilmSimulation"`.
-3. Add a golden-bytes test in `fx-proto` if the fact involves a payload layout.
-
-BLE identifiers go in `spec/gatt.yaml` the same way (`uuid: 0xNNNN` for SIG
-numbers or the full 36-character form). They appear in `fx_proto::ble`.
-
-Model-specific values (product IDs, quirks) go in `fx-model`, with the source noted
-in `spec/usb.md` (or `ble.md` / `wifi.md` later).
-
-## Adding a PTP operation to the session
-
-1. Make sure its code is in `spec/ptp.yaml`.
-2. If it changes camera state, decide its policy in `fx_proto::policy::Policy::check`
-   **first**, and add a test case for it.
-3. Add a method on `PtpSession` that wraps `transaction` or `get_data` and decodes
-   the result with a dataset type.
-4. Teach `SimCamera::handle_command` to answer it, then test it in `fx-session`.
-5. Expose it in `fxctl` and/or the GUI.
-
-## Adding a transport
-
-Implement `PtpTransport` (three methods). `recv` may return any chunking. If the
-link has its own framing (as PTP/IP does), strip it there so the session sees plain
-PTP containers. Add a variant to `AnyTransport` if the apps should offer it.
-
----
-
-## Conventions
-
-- **Errors.** Library crates use `thiserror` enums. Apps use `anyhow`. Messages
-  should tell the user what to do ("set USB MODE → USB CARD READER"), not only what
-  failed.
-- **Async.** Traits use native `async fn` / `impl Future + Send`, with no
-  `async-trait`. Blocking OS calls in async code go through `spawn_blocking`.
-- **Untrusted input.** Everything from the camera is untrusted: decoders bound
-  allocations, and filenames are sanitised before they touch the filesystem.
-- **Formatting.** Run `cargo fmt --all`, and keep clippy clean.
-
-## Testing layers (plan §10.7)
-
-| Layer | Today | Planned |
-| --- | --- | --- |
-| Codec round-trips | ✅ `fx-proto` | Golden fixtures from real captures, `cargo fuzz` |
-| Session against a fake camera | ✅ `SimCamera` | Replaying recorded captures through a fake transport and a fake `BleLink` |
-| BlueZ parsing | ✅ synthetic `Device1` maps | Real advertising captures as fixtures |
-| End to end | Manual, plus the screenshot hook | vcam emulator (separate LGPL process), hardware-in-the-loop with `uhubctl` |
-| Android unit tests and lint | ✅ `./gradlew :app:testDebugUnitTest :app:lintDebug` | |
-| Android UI tests | ✅ `SimulatedCameraTest` against the simulated camera | |
-
-`.github/workflows/ci.yml` runs `cargo fmt --check`, `cargo clippy -D warnings`,
-`cargo test`, and the Android unit tests, lint and a debug build on every push.
-The Android UI tests need an emulator and are run by hand:
+With an emulator running Android 16 or newer, in `android/`:
 
 ```bash
 ANDROID_SERIAL=emulator-5554 ./gradlew :app:connectedDebugAndroidTest
 ```
 
-**Run them on an emulator only.** They delete the `X-T200` folders under Pictures,
-DCIM and Movies and forget the paired camera, so on a real phone they would remove
-your imported photos.
+They take about eight minutes. Close other heavy programs first: a slow emulator can make
+them fail.
+
+### What covers what
+
+| Layer | Tested by |
+| --- | --- |
+| Encoding and decoding, safety policy | Unit tests in `fx-proto` |
+| Sessions, imports and remote control | `fx-session`, against the simulated camera |
+| Pairing and connecting | `fx-flow`, against a simulated Bluetooth camera |
+| Android bindings, cancelling and lost links | `fx-ffi`, including stress tests |
+| Import history and timer logic | Android unit tests |
+| Whole features on screen | `SimulatedCameraTest`, on an emulator |
+| Real hardware | By hand. See [what needs checking](roadmap.md#needs-checking-on-a-real-camera) |
+
+### Baseline profile
+
+The release app includes a profile that makes it start and scroll faster. After large
+interface changes, regenerate it in `android/`, with an emulator running:
+
+```bash
+./gradlew :app:generateReleaseBaselineProfile
+```
+
+## Common changes
+
+### Add a protocol fact
+
+No protocol fact goes into the code without a line in the spec saying where it came from.
+
+1. Add one line to `spec/ptp.yaml`, or `spec/gatt.yaml` for Bluetooth:
+
+   ```yaml
+   - { code: 0xD212, name: FujiEventsList, source: cap-wifi-20261017-init, note: "matches libfuji" }
+   ```
+
+   The `source` is a capture or a public standard. Other projects go in `note`, as hints.
+   Keep each entry on a single line; the build script needs that.
+2. Build. The constant is now available, for example
+   `fx_proto::codes::properties::FUJI_EVENTS_LIST`.
+3. If you decoded a new format, add a test with example bytes, and describe it in `spec/`.
+
+### Add a camera command
+
+1. Add its code to `spec/ptp.yaml`.
+2. If it changes anything on the camera, decide its rule in `fx_proto::policy` **first**, and
+   test that rule.
+3. Add a method to `PtpSession`.
+4. Teach the simulated camera (`fx-transport/src/sim.rs`) to answer it, and test it in
+   `fx-session`.
+5. Use it from `fxctl`, the Linux app or `fx-ffi`.
+
+### Add something to the Android app
+
+1. If it needs new camera behaviour, add that to the core and expose it in `fx-ffi`. The
+   Kotlin bindings are regenerated by the next Gradle build.
+2. Put state and logic in `CameraRepository` or a class next to it, and keep screens free of
+   connection logic.
+3. Add a UI test to `SimulatedCameraTest`.
+
+### Add a new kind of connection
+
+Implement `PtpTransport` for it. `recv` can return any number of bytes. If the link wraps
+messages in its own format, unwrap them there, so the session only sees PTP messages.
+
+## Conventions
+
+- **Error messages say what to do**, not just what failed: "Set USB MODE → USB CARD READER".
+- **Libraries** use typed errors (`thiserror`); programs use `anyhow`.
+- **Nothing from the camera is trusted.** Check sizes before allocating, and clean up file
+  names.
+- **Blocking calls** in async code go through `spawn_blocking`.
+- **No panics across the Android boundary.** Return a `CameraError`.
+- **Format** with `cargo fmt`, and keep Clippy and Android lint free of new warnings.
+- **Write plainly** in code comments, messages and docs.

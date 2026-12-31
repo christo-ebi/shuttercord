@@ -116,7 +116,7 @@ const KNOWN_VENDOR_OPS: &[u16] = &[
     op::GET_OBJECT_PROP_LIST,
 ];
 
-/// Camera settings that may be written in remote mode (docs/remote-control-plan.md,
+/// Camera settings that may be written in remote mode (docs/history/remote-control-plan.md,
 /// phase 3): ISO, white balance and film simulation. Exposure compensation is not
 /// here: the camera refuses direct writes (IncompleteTransfer) and the official app
 /// steps it with 0x902E instead, which is not understood yet (spec/wifi.md).

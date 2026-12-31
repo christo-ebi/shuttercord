@@ -1,34 +1,53 @@
 # Documentation
 
-Read these in order if you're new to the project:
+New here? Start with the [project README](../README.md) for what CamFX is and what works.
 
-| Doc | Read it to learn |
+## Using CamFX
+
+| Page | What it covers |
 | --- | --- |
-| [hardware.md](hardware.md) | How the X-T200 talks to a computer: USB modes, PTP transactions and containers, UVC webcam, BLE and Wi-Fi, and the safety blocklist |
-| [architecture.md](architecture.md) | How the code is layered, the transport seam, transaction and import flows, the desktop runtime model, and where future phases plug in |
-| [modules.md](modules.md) | A crate-by-crate, file-by-file tour with key types and gotchas |
-| [development.md](development.md) | Building, working with or without a camera, adding protocol facts, operations and transports, and conventions |
-| [remote-control-plan.md](remote-control-plan.md) | Proposal for focus, shutter and exposure controls in live view: what the camera exposes, how to identify the rest, safety and phases |
+| [Install](install.md) | Getting the app onto your phone or computer, and setting up the camera |
+| [Android guide](user-guide.md) | Pairing, importing, remote shooting, location, troubleshooting |
+| [Desktop guide](desktop-guide.md) | The Linux app and the `fxctl` command-line tool |
+| [Privacy](../PRIVACY.md) | What the app stores, and why it needs each permission |
 
-Using the Android app: [user-guide.md](user-guide.md). What it stores and why:
-[../PRIVACY.md](../PRIVACY.md).
+## Developing CamFX
 
-Background and roadmap: [../xt200-companion-plan.md](../xt200-companion-plan.md).
+Read these in order if you're new to the code:
+
+| Page | What it covers |
+| --- | --- |
+| [Build](build.md) | Tools you need, building each program, signing a release |
+| [Architecture](architecture.md) | The layers, how data flows, and why it's designed this way |
+| [How the camera talks](hardware.md) | A primer on the X-T200's USB, Bluetooth and Wi-Fi protocols |
+| [Module guide](modules.md) | What each crate and Android package contains |
+| [Development](development.md) | Working without a camera, testing, adding features, conventions |
+| [Protocol research](protocol-research.md) | Capturing and decoding the camera's traffic |
+| [Contributing](../CONTRIBUTING.md) | Ground rules and how to send a change |
+| [Roadmap](roadmap.md) | Known limits, what needs checking, and what's next |
+
+## Reference
+
+- [`spec/`](../spec/): every known protocol fact with its source, for
+  [Bluetooth](../spec/ble.md), [Wi-Fi](../spec/wifi.md) and [USB](../spec/usb.md)
+- [Third-party notices](../THIRD_PARTY.md)
+- [History](history/README.md): the original plans and work log. Useful for *why* a
+  decision was made, but not kept up to date.
 
 ## Glossary
 
 | Term | Meaning |
 | --- | --- |
-| **PTP** | Picture Transfer Protocol (ISO 15740), the camera's file-access protocol over USB |
-| **PTP/IP** | PTP over TCP (CIPA DC-005), which Fuji uses over Wi-Fi |
-| **Container** | One PTP message: a 12-byte header plus a payload (command, data, response or event) |
-| **Transaction** | Command, then optional data, then response, all sharing one transaction ID |
-| **Object handle** | PTP's numeric ID for a file or folder on the card |
-| **Dataset** | A structured payload such as `DeviceInfo` or `ObjectInfo` |
-| **UVC** | USB Video Class, the standard webcam protocol, handled by Linux's `uvcvideo` driver |
-| **V4L2** | Video4Linux2, the Linux API for `/dev/videoN` |
-| **MJPEG** | A video stream where every frame is a JPEG |
-| **ZLP** | Zero-length packet, which marks the end of a USB transfer that fills its last packet exactly |
-| **GATT** | The BLE attribute protocol: services and characteristics identified by UUID |
-| **Scratch card** | A spare SD card for experiments; required for any card-changing command |
-| **Seam** | A trait (`PtpTransport`, later `BleLink` and `NetBinder`) separating platform I/O from shared logic |
+| **PTP** | Picture Transfer Protocol (ISO 15740), how the camera shares files over USB |
+| **PTP/IP** | PTP over a network. The X-T200 uses its own variant over Wi-Fi |
+| **Container** | One PTP message: a 12-byte header plus its content |
+| **Transaction** | One PTP request: a command, optional data, then a response |
+| **Object handle** | The number PTP uses to identify a file or folder on the card |
+| **Dataset** | A structured PTP payload, such as `DeviceInfo` or `ObjectInfo` |
+| **BLE** | Bluetooth Low Energy, used for pairing, the clock, location and the shutter |
+| **GATT** | How a BLE device organises its data: services containing characteristics |
+| **UVC** | USB Video Class, the standard webcam protocol |
+| **V4L2** | The Linux interface for webcams (`/dev/videoN`) |
+| **UniFFI** | The tool that lets the Kotlin app call the Rust core |
+| **Seam** | An interface that each platform implements in its own way, such as "join this Wi-Fi network" |
+| **Simulated camera** | A fake X-T200 inside the core, for trying and testing everything without hardware |

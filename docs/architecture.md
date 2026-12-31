@@ -1,91 +1,116 @@
 # Architecture
 
-This page covers how the code is layered, why it's built that way, and how data
-moves through it. For the hardware background, read [hardware.md](hardware.md)
-first. For each crate's internals, see [modules.md](modules.md).
+How CamFX is put together, how data moves through it, and why. If you haven't worked with
+camera protocols before, read [How the camera talks](hardware.md) as well. For what's in
+each folder, see the [module guide](modules.md).
 
----
+- [The big picture](#the-big-picture)
+- [Design goals](#design-goals)
+- [Layers](#layers)
+- [Platform seams](#platform-seams)
+- [Following a tap: connect and import](#following-a-tap-connect-and-import)
+- [Inside a PTP transaction](#inside-a-ptp-transaction)
+- [Remote shooting](#remote-shooting)
+- [Safety policy](#safety-policy)
+- [The Android app](#the-android-app)
+- [The desktop app](#the-desktop-app)
+- [Protocol tables from the spec](#protocol-tables-from-the-spec)
 
-## 1. Goals that shape the design
+## The big picture
 
-1. **One core, two apps.** A Linux desktop app and (later) an Android app share the
-   same Rust code for every byte on the wire.
-2. **Platform code only opens handles.** Android doesn't let Rust open USB devices,
-   Wi-Fi networks or BLE connections directly. So the core never opens anything
-   itself. It is *handed* a transport.
-3. **Testable without a camera.** A simulated camera sits behind the same seam, so
-   tests, the CLI and the GUI all run on any machine.
-4. **Clean room and safety by construction.** Protocol facts live in `spec/` with
-   sources. Dangerous operations are blocked in code.
-
----
-
-## 2. Layers
+One shared core, written in Rust, knows how to talk to the camera. Three programs use it:
 
 ```mermaid
 flowchart TB
-  subgraph Apps["Apps (Linux)"]
-    D["fx-desktop<br/><i>iced GUI · binary: xt200-companion</i>"]
-    C["fxctl<br/><i>CLI dev tool</i>"]
-  end
-
-  subgraph Core["Shared core (platform-neutral)"]
-    S["fx-session<br/><i>transactions · browse · import</i>"]
-    P["fx-proto<br/><i>pure codecs · policy · no I/O</i>"]
-    M["fx-model<br/><i>per-model facts</i>"]
-    F["fx-flow<br/><i>pair · sync · wake · Wi-Fi connect</i>"]
-    LX["fx-linux<br/><i>BlueZ central · NetworkManager joiner</i>"]
-  end
-
-  T{{"fx-transport :: PtpTransport<br/><i>the seam</i>"}}
-
-  subgraph IO["Linux I/O implementations"]
-    U["UsbTransport<br/><i>nusb / usbfs</i>"]
-    SIM["SimCamera<br/><i>in-memory responder</i>"]
-    V["fx-v4l<br/><i>V4L2 webcam capture</i>"]
-    B["fx-ble-bluez :: BluezLink<br/><i>zbus → BlueZ D-Bus</i>"]
-  end
-
-  BT{{"fx-transport :: BleLink<br/><i>the BLE seam</i>"}}
-
-  SPEC[("spec/ptp.yaml<br/>spec/gatt.yaml")] -. build.rs generates tables .-> P
-
-  D --> S
-  C --> S
-  D --> LX
-  C --> LX
-  LX --> F
-  F --> S
-  D --> V
-  C --> V
-  S --> P
-  S --> T
-  T --> U
-  T --> SIM
-  SIM --> P
-  D --> M
-  C --> M
-  C --> BT
-  BT --> B
-  B --> P
-  U --> CAM[("X-T200<br/>USB CARD READER")]
-  B --> BLE[("X-T200<br/>Bluetooth LE")]
-  V --> UVC[("X-T200<br/>USB WEBCAM via uvcvideo")]
+  A["Android app<br/>Kotlin, Compose"] --> FFI["fx-ffi<br/>Kotlin bindings"]
+  D["Linux app<br/>fx-desktop"] --> LX["fx-linux<br/>Linux Bluetooth and Wi-Fi"]
+  C["fxctl<br/>command line"] --> LX
+  FFI --> CORE["Shared Rust core<br/>flows, sessions, transports, codecs"]
+  LX --> CORE
+  CORE --> CAM[("X-T200")]
 ```
 
-Dependencies only point downward. Two rules keep the layers honest:
+The camera has three links, and each has its own job:
+
+| Link | Used for |
+| --- | --- |
+| **Bluetooth** | Pairing, clock, location, the shutter, and turning on the camera's Wi-Fi |
+| **Wi-Fi** | Browsing, importing, live view and remote shooting |
+| **USB** | Browsing and importing by cable |
+
+Bluetooth is too slow for photos, so a typical session starts there and moves to Wi-Fi.
+
+## Design goals
+
+1. **Write the protocol once.** Every byte sent to the camera comes from the shared core.
+   The apps draw the screens and deal with their platform.
+2. **Let the platform open connections.** Android doesn't let native code open USB devices
+   or join networks. So the core doesn't open them either: it is *handed* a connection.
+3. **Work without a camera.** A simulated camera sits behind the same interfaces, so
+   tests and all three programs run anywhere.
+4. **Be safe by construction.** Dangerous commands are blocked in code, and every protocol
+   fact has a recorded source.
+
+## Layers
+
+Dependencies only point downwards:
+
+```mermaid
+flowchart TB
+  subgraph Programs
+    FFI[fx-ffi]
+    DESK[fx-desktop]
+    CTL[fxctl]
+  end
+  subgraph Flows["Multi-step flows"]
+    FLOW["fx-flow<br/>pair, sync, wake Wi-Fi, connect"]
+    STORE["fx-store<br/>saved pairings"]
+  end
+  subgraph Protocol
+    SESS["fx-session<br/>transactions, import, remote control"]
+    PROTO["fx-proto<br/>codecs and safety policy"]
+  end
+  subgraph Links
+    TRANS["fx-transport<br/>USB, Wi-Fi, simulated camera"]
+    BLUEZ["fx-ble-bluez<br/>Linux Bluetooth"]
+  end
+  FFI --> FLOW
+  DESK --> LINUX["fx-linux"]
+  CTL --> LINUX
+  LINUX --> FLOW
+  LINUX --> BLUEZ
+  FLOW --> SESS
+  FLOW --> STORE
+  SESS --> TRANS
+  SESS --> PROTO
+  TRANS --> PROTO
+  BLUEZ --> TRANS
+```
+
+The diagram leaves out a few direct shortcuts. Two small crates stand to the side:
+`fx-model` holds facts about each camera model, and `fx-v4l` reads webcams on Linux.
+
+Two rules keep the layers clean:
 
 | Rule | Why |
 | --- | --- |
-| `fx-proto` has **no I/O** and no async | Codecs can be unit-tested, fuzzed, and reused on any platform |
-| `fx-session` depends only on the `PtpTransport` **trait**, never on `nusb` | The same session runs over USB, the simulator, and later TCP (Wi-Fi) or an Android fd |
+| `fx-proto` does no I/O and has no async code | It can be tested with plain bytes, on any platform |
+| `fx-session` only knows the `PtpTransport` trait, never a specific link | The same code runs over USB, Wi-Fi and the simulated camera |
 
-`fx-v4l` sits outside the PTP stack. Webcam mode is plain UVC, which the Linux
-kernel already handles, so the apps use `fx-v4l` directly.
+## Platform seams
 
----
+A *seam* is an interface that each platform fills in its own way. These are the only
+places where platform code meets the core:
 
-## 3. The transport seam
+| Seam | What it does | Linux | Android |
+| --- | --- | --- | --- |
+| `BleCentral`, `BleLink` | Find a camera and talk over Bluetooth | BlueZ over D-Bus | `AndroidBle.kt` |
+| `WifiJoiner` | Join the camera's network, and leave it again | NetworkManager | `AndroidWifi.kt` |
+| `NetRoute` | Send traffic to the camera's network only | Bind to the interface | Bind to the Android network |
+| `PtpTransport` | Exchange PTP messages | `nusb` or TCP | The same, with a USB handle from Android |
+| `ImportSink` | Save an imported file | A folder | The media library or a chosen folder |
+
+The two protocol seams are deliberately small:
 
 ```rust
 pub trait PtpTransport: Send {
@@ -95,209 +120,174 @@ pub trait PtpTransport: Send {
 }
 ```
 
-- `send` writes **one whole container**. The transport handles link framing, for
-  example USB zero-length packets.
-- `recv` returns **some bytes**. Chunk boundaries carry no meaning. The session
-  reassembles containers from their `length` headers, so a stream transport (TCP)
-  fits the same trait.
+- `send` writes one whole message.
+- `recv` returns whatever bytes have arrived. The session puts messages back together
+  using the length in their header, so USB and TCP both fit.
 
-| Implementation | Where | Notes |
-| --- | --- | --- |
-| `UsbTransport` | `fx-transport/src/usb.rs` | Claims the Still Image interface, finds the bulk endpoints, 512 KiB reads, timeouts, stall recovery |
-| `SimCamera` | `fx-transport/src/sim.rs` | Parses commands and queues responses; feature `sim` |
-| `AnyTransport` | `fx-transport/src/lib.rs` | Enum that dispatches to either, so apps can switch at runtime |
-| `PtpIpTransport` | `fx-transport/src/ptpip.rs` | Fuji init handshake on TCP 55740, then USB-style containers; socket pinned to the Wi-Fi interface (`tcp.rs`) |
-| *Android USB fd* | — | Phase 4b: `nusb::Device::from_fd` into the same `UsbTransport` logic |
+`BleLink` is similar: read, write and subscribe, addressed by characteristic UUID. That
+keeps the core independent of both BlueZ and Android's Bluetooth classes.
 
-### The BLE seam
+**Why routing matters.** The camera is always at `192.168.0.1`, an address many home
+routers also use. Binding each socket to the camera's network avoids confusing the two,
+and lets a phone keep using mobile data.
 
-```rust
-pub trait BleLink: Send + Sync {
-    fn read(&self, characteristic: u128) -> impl Future<Output = Result<Vec<u8>, BleError>> + Send;
-    fn write(&self, characteristic: u128, data: &[u8], kind: WriteKind) -> impl Future<…> + Send;
-    fn subscribe(&self, characteristic: u128) -> impl Future<Output = Result<Notifications, BleError>> + Send;
-    fn describe(&self) -> String;
-}
-```
+## Following a tap: connect and import
 
-- **Addressing.** Characteristics are addressed by UUID, as a plain `u128` (see
-  `fx_proto::ble`), not by handle or D-Bus path. Session code stays independent of
-  BlueZ and of Android's `BluetoothGatt`.
-- **Notifications.** `subscribe` returns a `tokio::mpsc::Receiver<Vec<u8>>`.
-  Dropping it ends the subscription (the implementation calls `StopNotify`).
-- **Linux implementation.** `BluezLink` in `fx-ble-bluez`. Scanning, connecting
-  and the GATT dump are inherent methods on `Bluez` / `BluezLink`, because only the
-  probe needs them; session code needs just the trait.
-- **Writes are allowlisted.** `fx_session::CameraBle` checks every write with
-  `fx_proto::policy::check_ble_write`, which only accepts characteristic/value
-  shapes seen from the official app in captures (token, client name, the `eb41`
-  constant, time, geotag, function codes `03`/`04`). Captured-but-unexplained
-  writes such as `FujiShutter_7fcf` are refused (plan §10.1).
-
-> **Deviation from the plan.** The plan names `bluer` for Linux BLE. `bluer` links
-> libdbus, which needs `libdbus-1-dev` and `pkg-config` at build time. We use
-> `zbus`, a pure-Rust D-Bus client, against the same BlueZ objects instead. The
-> build stays free of system packages, and zbus is already the plan's choice for
-> NetworkManager in phase 3. (No pairing agent is needed: the X-T200 uses token
-> registration over GATT, not Bluetooth bonding.)
-
-### BLE session flow
+What happens between tapping **Connect** and having photos on your phone:
 
 ```mermaid
 sequenceDiagram
-  participant C as fxctl
-  participant S as CameraBle (fx-session)
-  participant Pol as check_ble_write
-  participant L as BluezLink
+  participant App
+  participant Core as Rust core
   participant Cam as X-T200
-
-  Note over Cam: PAIRING REGISTRATION: advertises 02 + token
-  C->>L: scan → token from manufacturer data
-  C->>L: connect (no SMP)
-  C->>S: register(token, name)
-  S->>Pol: token / name / eb41
-  S->>L: write ×3
-  L->>Cam: FujiPairingToken, ClientName, eb41
-  C->>S: model, firmware, wifi_ssid
-  C->>S: subscribe_events (app order: status, bd17, time req, geotag req, 049e)
-  Cam-->>S: FujiTimeRequest = 01
-  S->>L: FujiTimeSet (local time), in answer
-  C->>C: fx-store saves address + token (0600)
-  Note over C,Cam: later connections: connect → register(saved token) → subscribe_events → serve_requests / start_wifi
-  C->>S: start_wifi(events, LiveView)
-  S->>L: write FujiFunctionRequest = 04
-  Cam-->>S: FujiFunctionStatus = 01 (Wi-Fi ready)
+  App->>Core: connect
+  Core->>Cam: Bluetooth: present the saved pairing token
+  Core->>Cam: Bluetooth: please start Wi-Fi
+  Cam-->>Core: Wi-Fi is ready
+  Core->>App: join this network
+  App-->>Core: joined
+  Core->>Cam: Wi-Fi: greeting, open a session, enter the gallery
+  Core-->>App: connected, with the number of photos
+  App->>Core: import
+  loop each new file
+    Core->>Cam: read the file
+    Core->>App: save it
+  end
 ```
 
-A third seam routes sockets over the camera's Wi-Fi: `fx_transport::tcp::NetRoute`
-is the system default, a Linux interface (`SO_BINDTODEVICE`), or a `NetBinder`
-callback (Android: `Network.bindSocket(fd)`). Every PTP/IP, event and live view
-connect takes one. `BleCentral` (scan + connect) and `fx_flow::WifiJoiner` complete
-the set that `fx-flow` needs, so the same flows run on Linux and Android.
+`fx-flow` runs the connection steps, and `fx-session` runs everything after that. If a step
+fails, the core returns an error with a message that can be shown to the user as it is.
 
----
+### Import guarantees
 
-## 4. A transaction, end to end
+- **No half-finished photos.** A file is written under a temporary name, or as a hidden
+  entry on Android, and only appears once it's complete.
+- **No duplicates.** On Linux, a file is skipped if one with the same name and size is
+  already there. The Android app also keeps an import history (name, size and capture time),
+  so it doesn't bring back photos you've deleted.
+- **Names are not trusted.** A file name from the camera can't escape the destination
+  folder.
+- **Little waiting.** On Android, each file is saved while the next one downloads. Files are
+  still saved one at a time.
+- **A broken link stops the import** instead of failing every remaining file.
 
-Here is `PtpSession::download(handle, sink)` over USB:
+## Inside a PTP transaction
+
+All file access uses PTP, where every request is a *transaction*: a command, optional data,
+then a response. This is `PtpSession::download`:
 
 ```mermaid
 sequenceDiagram
-  participant App as App (CLI/GUI)
+  participant App
   participant S as PtpSession
-  participant Pol as Policy
-  participant T as UsbTransport
-  participant Cam as Camera
-
-  App->>S: download(handle, sink)
-  S->>Pol: check(GetObject, params, data_out?)
-  Pol-->>S: Ok
-  S->>T: send(Command 0x1009, tid=N, [handle])
-  T->>Cam: bulk OUT (+ ZLP if needed)
-  loop until payload complete
-    Cam-->>T: bulk IN chunk
-    T-->>S: recv() bytes
-    S->>App: sink(chunk, total_len)
+  participant P as Policy
+  participant T as Transport
+  participant Cam as X-T200
+  App->>S: download(handle)
+  S->>P: is GetObject allowed?
+  P-->>S: yes
+  S->>T: command
+  T->>Cam: send
+  loop until all data has arrived
+    Cam-->>T: bytes
+    T-->>S: bytes
+    S-->>App: chunk
   end
-  Cam-->>T: Response container
-  T-->>S: recv() bytes
-  S->>S: check tid == N and code == OK
-  S-->>App: Ok(())
+  Cam-->>S: response: OK
 ```
 
-Key points in `fx-session/src/ptp.rs`:
+- **Data is streamed**, so a large video never has to fit in memory.
+- **One transaction at a time.** The camera can't handle more, so the session sits behind a
+  lock. Thumbnails and imports take turns, one request each.
+- **A transaction is never cut in half.** Stopping in the middle would leave the link out of
+  sync. On Android, a request that has started runs to its end even if the screen that asked
+  for it is gone.
+- **Errors are specific**, for example "camera answered InvalidObjectHandle (0x2009) to
+  GetObjectInfo".
 
-- **Streaming.** Data goes to a `sink(chunk, total)` callback rather than being
-  buffered, so a 4 GB movie never sits in memory. `get_data` is the buffering
-  convenience for small datasets.
-- **Leftover buffer.** If a `recv` returns bytes past the end of one container, they
-  are kept for the next read.
-- **Errors are typed.** `SessionError::Response { code, name, op }` gives readable
-  messages ("camera answered InvalidObjectHandle (0x2009) to GetObjectInfo"), and
-  `response_code()` lets callers branch on specific codes.
+## Remote shooting
 
----
+In remote mode the camera uses three connections: commands (TCP 55740), events (55741) and
+a stream of JPEG frames (55742) of 640×480 pixels at about 30 frames a second.
 
-## 5. Import flow
+`RemoteDriver` in `fx-session` runs the conversation. Between frames it sends waiting
+commands (focus, take a photo, change a setting), reads the camera's state every half
+second, and handles its events. The Android and Linux apps share this driver and only draw
+the result.
 
-`fx_session::import` is shared by `fxctl import` and the GUI's import buttons:
+The camera tells the app which values each setting can have right now, so the choices on
+screen always match its current mode.
 
-```
-for each CameraEntry:
-    target = dest / YYYY-MM-DD / sanitised filename
-    if target exists with the same size  → Skipped
-    else download → target.EXT.part  →  fsync  →  rename to target
-progress callback: Started / Bytes (every 256 KiB) / Finished / Skipped / Failed
-a transport error stops the run (the link is gone or out of sync)
-```
+## Safety policy
 
-The design choices behind it:
+The X-T200 can't back up its settings, and some undocumented commands write to the card. So
+every command passes a check in `fx_proto::policy` **before** it is sent. A blocked command
+never reaches the camera.
 
-- **Idempotent.** Re-running copies only new files. The "already imported" check is
-  a file-size comparison, with no database yet. Import history in `fx-store`
-  (which holds pairings today) is planned.
-- **Crash-safe.** A partial file never has the final name.
-- **Untrusted names.** A camera-supplied filename can't escape the destination
-  folder: `/`, `\` and `..` are neutralised.
+| Command | Normally | With card changes allowed |
+| --- | --- | --- |
+| Read anything: files, details, settings | ✅ | ✅ |
+| Take a photo or focus | ✅ | ✅ |
+| Set ISO, white balance or film simulation, in remote mode, to a value the camera offered | ✅ | ✅ |
+| Delete or upload files, and known commands that write to the card | ❌ | ✅ |
+| Change any other setting | ❌ | ❌ |
+| Format the card or reset the camera | ❌ | ❌ |
+| Any manufacturer command we haven't identified | ❌ | ❌ |
 
----
+"Card changes allowed" means `--scratch-card` in `fxctl`, or the switch **Allow deleting
+photos on the camera** in the Linux app. The Android app never allows them.
 
-## 6. Desktop app runtime model
+Bluetooth writes are stricter still: only the exact kinds of messages seen from the official
+app are accepted.
 
-`fx-desktop` uses **iced** (Elm architecture: `State → view → Message → update`).
+The detailed list, with command codes, is in
+[How the camera talks](hardware.md#6-safety-what-could-harm-the-camera-or-the-card).
+
+## The Android app
 
 ```mermaid
-flowchart LR
-  subgraph UI["UI thread (iced)"]
-    U[update / view]
-  end
-  subgraph RT["tokio executor"]
-    CONN["connect / list / thumbnails / import<br/>(hold Arc&lt;Mutex&lt;PtpSession&gt;&gt;)"]
-    POLL["USB poll every 2 s"]
-  end
-  subgraph TH["webcam-capture thread"]
-    CAP["V4L2 dequeue → JPEG decode → RGBA"]
-  end
-  U -- Task::perform / Task::stream --> CONN
-  CONN -- Msg --> U
-  POLL -- Msg::Listed --> U
-  CAP -- "mpsc (cap. 2)" --> U
+flowchart TB
+  UI["ui: Compose screens"] --> REPO["data: CameraRepository"]
+  REPO --> LINK["link: Bluetooth, Wi-Fi, USB, location, services"]
+  REPO --> CORE["fx-ffi: Rust core"]
+  CORE -. "calls back into" .-> LINK
 ```
 
-- **One session, shared.** The open `PtpSession` lives in `Arc<tokio::Mutex<…>>`.
-  Thumbnail loading and import each take the lock **per operation**, so they
-  interleave safely, because PTP allows only one transaction at a time.
-- **Hot-plug.** A subscription polls USB every 2 s. It auto-connects when exactly one
-  FUJIFILM PTP device appears, and drops the connection when that device
-  disappears.
-- **Webcam preview.** Capture runs on a dedicated OS thread, because V4L2 calls
-  block. JPEG decoding also happens there, so the UI thread only uploads RGBA. The
-  channel holds two frames: if the UI falls behind, the thread blocks, V4L2's
-  buffers fill, and the driver drops frames instead of building up latency.
-  Leaving the tab drops the subscription, which drops the channel, which stops
-  the thread and stream.
+- **`CameraRepository` owns the camera connection** for the whole app, not one screen.
+  Screens show its state and call its functions, so moving between screens or turning the
+  phone doesn't drop the link.
+- **`CameraLinkService`** is a foreground service. It keeps the app alive while it's
+  connected, importing or shooting, and shows the notification. It has no logic of its own.
+- **[UniFFI](https://mozilla.github.io/uniffi-rs/)** generates the Kotlin side of `fx-ffi`
+  at build time. Rust `async` functions become Kotlin `suspend` functions.
+- **Images cross as JPEG bytes**, and Kotlin decodes them.
+- **Rust panics don't crash the app.** They come back as an ordinary `CameraError`.
+- **`ShotTimer`** runs the self-timer and interval. Shots are due at fixed times from the
+  start, so small delays don't add up, and a missed shot doesn't stop the rest.
 
----
+## The desktop app
 
-## 7. Spec-driven code tables
+`fx-desktop` uses [iced](https://iced.rs). Each tab has its own state, messages, `update`
+and `view`.
 
+- **The interface never waits for the camera.** Camera work runs in background tasks, which
+  send messages back.
+- **USB is checked every two seconds.** A camera is connected as soon as it appears.
+- **Webcam frames** are read and decoded on their own thread. If the window can't keep up,
+  frames are dropped, so the picture never falls behind.
+
+## Protocol tables from the spec
+
+The protocol's codes aren't typed into the source. They come from two files:
+
+```text
+spec/ptp.yaml   →  fx-proto/build.rs  →  fx_proto::codes
+spec/gatt.yaml  →  fx-proto/build.rs  →  fx_proto::ble
 ```
-spec/ptp.yaml   ──(fx-proto/build.rs)──▶  $OUT_DIR/codes.rs  ──▶  fx_proto::codes::{operations, responses, events, properties, object_formats}
-spec/gatt.yaml  ──(fx-proto/build.rs)──▶  $OUT_DIR/gatt.rs   ──▶  fx_proto::ble::{company_ids, sig_services, sig_characteristics, fuji_services, fuji_characteristics}
-```
 
-Each YAML entry has a `code`, `name` and `source`. The build script turns names into
-constants (`GetObjectHandles` → `GET_OBJECT_HANDLES`) and a `name(code)` lookup for
-display. **Adding a protocol fact means adding a spec line**, which keeps the
-clean-room record and the code in sync. See [development.md](development.md#adding-a-protocol-fact).
+Each entry has a code, a name and **the source of the fact**. Adding one line makes a named
+constant available in the code, so the clean-room record and the code can't drift apart. See
+[Add a protocol fact](development.md#add-a-protocol-fact).
 
----
-
-## 8. What's next, and where it plugs in
-
-| Phase (plan §9) | New pieces | Plugs in at |
-| --- | --- | --- |
-| 2 · BLE on Linux | ✅ `BleLink`, `fx-ble-bluez`, `spec/gatt.yaml`, probe; ✅ pairing, clock/location sync, Wi-Fi function requests (`CameraBle`, `fx-store`, write allowlist). Next: Remote Release (needs a capture), keep-alive loop, auto-geotag | `BleLink` seam |
-| 3 · Wi-Fi PTP/IP | ✅ `PtpIpTransport`, Fuji init (`fx_proto::ptpip::fuji`), `open_fuji_wifi`, gallery setup, browse/download via `fxctl --wifi`. live view (`LiveViewStream`, ~30 fps). Next: remote shooting, faster downloads, desktop app | Existing `PtpSession`, plus Fuji-specific session steps |
-| 4b · Android | `fx-ffi` (UniFFI), `fx-uvc` (userspace UVC) | Kotlin supplies fds / `BleLink` / `NetBinder` |
-| — | `fx-store`: import history (pairings already stored, JSON) | Replaces the size-based dedupe |
+The other formats, such as the Bluetooth messages and the Wi-Fi greeting, are written by
+hand in `fx-proto` and documented in [`spec/`](../spec/).

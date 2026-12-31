@@ -1,5 +1,8 @@
 # UI redesign plan: new look, save location, dark mode
 
+> **Historical document, not kept up to date.** See [History](../README.md) and the current
+> [documentation](../../README.md).
+
 Status: **implemented in 0.5.0** (approved 2026-11-21 with the mockup defaults: Poppins,
 colours from the latest photo, Remote as a tab). Differences from the plan:
 

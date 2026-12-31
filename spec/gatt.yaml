@@ -5,7 +5,7 @@
 # Sources:
 #   sig          — Bluetooth SIG Assigned Numbers (public)
 #   core-spec    — Bluetooth Core Specification (public)
-#   libfuji-hint — listed in xt200-companion-plan.md §3 from libfuji; not seen
+#   libfuji-hint — listed in docs/history/research-plan.md §3 from libfuji; not seen
 #                  on the X-T200.
 #   cap-ble-20261017-scan — `fxctl ble scan` on Chris's X-T200 in PAIRING
 #                  REGISTRATION mode (see spec/ble.md).

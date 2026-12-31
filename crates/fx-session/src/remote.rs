@@ -1,4 +1,4 @@
-//! Remote shooting over Wi-Fi (docs/remote-control-plan.md), following what the
+//! Remote shooting over Wi-Fi (docs/history/remote-control-plan.md), following what the
 //! official app does (spec/wifi.md, cap-wifi-20261020-app). Shared by every app.
 //!
 //! [`RemoteDriver`] runs between live view frames: it sends the app's commands

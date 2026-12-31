@@ -1,4 +1,4 @@
-//! Remote shooting over Wi-Fi (docs/remote-control-plan.md, phases 1–2), following
+//! Remote shooting over Wi-Fi (docs/history/remote-control-plan.md, phases 1–2), following
 //! what the official app does (spec/wifi.md, cap-wifi-20261020-app).
 //!
 //! [`Worker`] runs inside the live view worker, between frames: it feeds the page's

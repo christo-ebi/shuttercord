@@ -1,5 +1,5 @@
 //! The Android facade: an async API over the shared core, exported to Kotlin with
-//! UniFFI (docs/android-plan.md). Every async call is a Kotlin `suspend fun`.
+//! UniFFI (docs/history/android-plan.md). Every async call is a Kotlin `suspend fun`.
 //!
 //! Rules this layer keeps so the app stays stable:
 //! - **No panics across the boundary**: every fallible call returns [`CameraError`]

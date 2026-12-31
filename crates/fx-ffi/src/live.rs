@@ -1,4 +1,4 @@
-//! Remote shooting with live view (docs/remote-control-plan.md).
+//! Remote shooting with live view (docs/history/remote-control-plan.md).
 //!
 //! Kotlin pulls frames in a loop with [`LiveRemote::next_frame`]; between frames
 //! the shared `RemoteDriver` sends queued commands, follows the camera's events

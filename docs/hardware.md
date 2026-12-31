@@ -1,43 +1,47 @@
-# How the X-T200 talks to a computer
+# How the camera talks
 
-A primer for developers who haven't worked with camera protocols before. It
-covers what the camera exposes, how each link works at the byte level, and which
-parts this codebase already implements.
+A primer on the X-T200's protocols, for developers who haven't worked with cameras before.
+It explains each link down to the bytes. The full evidence, with captures and dates, is in
+[`spec/`](../spec/).
 
-> **Confirmed vs. assumed.** Anything marked *(unconfirmed)* comes from open-source
-> references (mainly libfuji) and still needs a capture on a real X-T200. See the
-> plan, §10, for the capture workflow, and `spec/` for the current record.
+- [1. The three links](#1-the-three-links)
+- [2. USB card reader mode: PTP](#2-usb-card-reader-mode-ptp)
+- [3. USB webcam mode: UVC](#3-usb-webcam-mode-uvc)
+- [4. Bluetooth LE](#4-bluetooth-le)
+- [5. Wi-Fi](#5-wi-fi)
+- [6. Safety: what could harm the camera or the card](#6-safety-what-could-harm-the-camera-or-the-card)
+
+Anything marked *(unconfirmed)* hasn't been checked on a real X-T200 yet.
 
 ---
 
 ## 1. The three links
 
-| Link | Camera setting | Protocol | What it's good for | Status here |
-| --- | --- | --- | --- | --- |
-| **USB-C** | USB MODE → USB CARD READER | PTP (ISO 15740) | List, download, delete files | ✅ Implemented |
-| **USB-C** | USB MODE → USB WEBCAM | UVC (USB Video Class) | Camera as a webcam | ✅ Preview via Linux `uvcvideo` |
-| **Bluetooth LE** | Bluetooth SETTINGS → PAIRING REGISTRATION | Vendor GATT services | Pairing, clock/GPS sync, remote shutter, waking Wi-Fi | 🔶 Read-only probe; features pending captures |
-| **Wi-Fi** | WIRELESS COMMUNICATION (camera is the access point) | Fuji-flavoured PTP/IP | Remote shooting with live view, wireless browsing | 🔶 Browse, download (`fxctl --wifi`) and live view (`fxctl wifi live`) work; remote shooting next |
-| **Wi-Fi** | PC AUTO SAVE (camera joins your network) | Discovery + PTP/IP | Camera pushes new shots to a PC | ⏳ Phase 3 |
+| Link | Camera setting | Protocol | Used for |
+| --- | --- | --- | --- |
+| **USB-C** | USB MODE → USB CARD READER | PTP (ISO 15740) | Listing, downloading and deleting files |
+| **USB-C** | USB MODE → USB WEBCAM | UVC (USB Video Class) | The camera as a webcam |
+| **Bluetooth LE** | Bluetooth SETTINGS → PAIRING REGISTRATION, once | FUJIFILM's own GATT services | Pairing, clock, location, the shutter, turning on Wi-Fi |
+| **Wi-Fi** | None: Bluetooth turns it on | FUJIFILM's variant of PTP/IP | Browsing, live view and remote shooting |
 
-The camera does only **one USB mode at a time**, and the user picks it in the camera
-menu (SET UP → CONNECTION SETTING → USB MODE). The software can't switch it. That's
-why the app has separate "Card import" and "Webcam" tabs, and why it tells the user
-which mode to select.
+The camera also has a PC AUTO SAVE mode, which sends photos to a computer on your home
+network. CamFX doesn't support it.
 
-The X-T200 has **no USB tether**. Unlike higher-end Fuji bodies, it can't be remote
-controlled, do RAW conversion, or back up settings over USB. Remote control only
-works over Wi-Fi.
+Two limits shape the apps:
+
+- **One USB mode at a time**, chosen in the camera's menu. Software can't switch it, so the
+  apps tell you which mode to pick.
+- **No remote control over USB.** Some other FUJIFILM cameras can do that. On the X-T200,
+  remote control only works over Wi-Fi.
 
 ---
 
-## 2. USB CARD READER mode: PTP
+## 2. USB card reader mode: PTP
 
 ### 2.1 What the host sees
 
 In this mode the camera enumerates as a USB device with vendor ID **0x04CB**
-(FUJIFILM). The product ID for the X-T200 is not captured yet. It exposes one
-interface of class **6 / subclass 1 / protocol 1** ("Still Image"), with three
+(FUJIFILM) and product ID **0x02E0**. It exposes one interface of class **6 / subclass 1 / protocol 1** ("Still Image"), with three
 endpoints:
 
 | Endpoint | Direction | Used for |
@@ -138,7 +142,7 @@ JPEGs, and full files from `GetObject`, streamed in chunks.
 
 ---
 
-## 3. USB WEBCAM mode: UVC
+## 3. USB webcam mode: UVC
 
 In this mode the camera presents a standard **USB Video Class** interface
 (class `0x0E`). Linux's `uvcvideo` kernel driver claims it automatically and creates
@@ -158,34 +162,30 @@ from ITU T.81 Annex K before decoding.
 
 Many camera functions are disabled in webcam mode. It's a video source, nothing more.
 
-*(Unconfirmed)* Whether the X-T200's streaming endpoint is isochronous or bulk.
-That doesn't matter on Linux, but it will on Android, where we'd have to do UVC in
-userspace (plan §8).
+*(Unconfirmed)* Whether the X-T200 streams over an isochronous or a bulk endpoint. Linux
+handles both.
 
 ---
 
-## 4. Bluetooth LE *(Phase 2: probe implemented, features pending captures)*
+## 4. Bluetooth LE
 
-BLE is a **control plane**. It is too slow for images, so it handles small commands:
+Bluetooth is a **control channel**. It is too slow for images, so it handles small messages:
 
-- **Pairing.** The camera advertises with manufacturer company ID **0x04D8**. There
-  are two variants: legacy (a 4-byte token) and secure (a bonded link).
-- **Time and location sync.** The phone writes the clock and GPS fixes to
-  characteristics when the camera asks.
-- **Remote shutter.** Half-press, full press and release.
-- **Wi-Fi handover.** The camera hands over its SSID and password over GATT, then
-  brings up its access point.
+- **Pairing**, with a 4-byte token.
+- **Clock and location.** The camera asks, and the phone answers.
+- **The shutter:** half-press, full press and release.
+- **Turning on Wi-Fi.** The phone reads the network's name over Bluetooth, then asks the
+  camera to start it.
 
-**The X-T200's GATT map is captured** (`spec/ble.md`, cap-ble-20261017-gatt). All
-eight UUIDs from libfuji are **services** on the camera, alongside the standard
-Generic Access, Generic Attribute and Device Information services:
+These are the camera's own services, next to the standard Generic Access, Generic
+Attribute and Device Information ones ([`spec/ble.md`](../spec/ble.md) has the details):
 
-| Service | Characteristics (flags) | Purpose (libfuji hint) |
+| Service | Characteristics (flags) | Purpose |
 | --- | --- | --- |
 | `117c4142…` advertised | 4 × read | Unknown; it's the UUID the camera advertises |
 | `15ca59fe…` lens/firmware | 2 × read | Lens name, firmware |
 | `91f1de68…` **legacy pairing** | 5 × write, 1 × read/write | Token + client name |
-| `4e941240…` Wi-Fi credentials | 3 × read | SSID / password |
+| `4e941240…` Wi-Fi details | 3 × read | Network name |
 | `4c0020fe…` notifications | 3 × read/indicate, 2 × read/notify, 1 × read | Wi-Fi ready, geotag request |
 | `6514eb81…` shutter | 6 × write | Release / press / focus, Wi-Fi trigger |
 | `e872b11f…` time | 1 × write | Clock sync |
@@ -227,11 +227,9 @@ Two more behaviours matter for implementation:
   writes must therefore come first in a connection.
 - **Device Information's model number says `FUJIFILM X-A5`**, because Fuji reuses
   the X-A5's Bluetooth firmware. Identify the body by the GAP Device Name
-  (`X-T200`), as `fx_model::by_ble_gap_name` does. What each individual characteristic does is still unknown. The spec gives
-them placeholder names (`FujiShutter_7fcf`, …) until a capture of the official app
-ties them to actions.
+  (`X-T200`), as `fx_model::by_ble_gap_name` does.
 
-### 4.1 BLE in five terms
+### 4.1 Bluetooth LE in five terms
 
 | Term | Meaning |
 | --- | --- |
@@ -241,7 +239,7 @@ ties them to actions.
 | **Descriptor 0x2902 (CCCD)** | The switch a client writes to turn notifications on. BlueZ does this for us on `StartNotify`. |
 | **Pairing / bonding** | Exchanging keys for an encrypted link and remembering them. Reading a protected characteristic can make BlueZ start pairing automatically, and the camera then shows a prompt. |
 
-### 4.2 How the probe reaches the radio on Linux
+### 4.2 Bluetooth on Linux
 
 ```
 fxctl ble …  →  fx-ble-bluez  →  D-Bus (system bus)  →  bluetoothd (BlueZ)  →  kernel HCI  →  adapter
@@ -257,14 +255,14 @@ BlueZ owns the radio. Every program asks it over D-Bus, through objects such as
 
 ---
 
-## 5. Wi-Fi *(Phase 3: browse, download and live view work)*
+## 5. Wi-Fi
 
-Everything here is confirmed on an X-T200 unless marked otherwise
-(`spec/wifi.md`). This is how `fxctl --wifi` reaches the photos:
+Everything here is confirmed on a real X-T200 ([`spec/wifi.md`](../spec/wifi.md)). This is
+how a client reaches the photos:
 
 ```mermaid
 sequenceDiagram
-  participant L as Laptop (fxctl)
+  participant L as Phone or computer
   participant C as X-T200
   L->>C: BLE: register token, FujiFunctionRequest = 03 (import)
   C-->>L: BLE: FujiFunctionStatus = 01 (Wi-Fi ready)
@@ -302,10 +300,11 @@ What a developer needs to know:
 
 ---
 
-## 6. Safety: things that can hurt the camera or the card
+## 6. Safety: what could harm the camera or the card
 
-The camera has **no settings backup**, and some vendor commands write to the SD card.
-The code enforces a blocklist (`fx_proto::policy`) instead of relying on memory:
+The camera has **no settings backup**, and some undocumented commands write to the card. The
+rules below are enforced in code (`fx_proto::policy`). For why, and a shorter version, see
+[Safety policy](architecture.md#safety-policy).
 
 | Operation | Default | With `--scratch-card` |
 | --- | --- | --- |
