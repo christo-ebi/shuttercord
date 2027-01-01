@@ -522,7 +522,9 @@ async fn a_phone_sized_import_stops_when_cancelled() {
         .await
         .unwrap();
     assert!(r.cancelled);
-    assert_eq!(r.copied, 3);
+    // The fourth may have been fetched while the third was published.
+    let copied = r.copied;
+    assert!((3..=4).contains(&copied), "{r:?}");
     assert!(store.aborted.lock().unwrap().is_empty());
     // The session is fine afterwards, and the rest follow.
     let r = cam
@@ -536,7 +538,7 @@ async fn a_phone_sized_import_stops_when_cancelled() {
         )
         .await
         .unwrap();
-    assert_eq!((r.copied, r.skipped), (5, 3));
+    assert_eq!((r.copied, r.skipped), (8 - copied, copied));
     cam.end_session().await;
     std::fs::remove_dir_all(&store.dir).unwrap();
 }
