@@ -406,7 +406,8 @@ fun SettingsScreen(
                     "Poppins — SIL Open Font License 1.1\n" +
                         "Material Color Utilities (MaterialKolor port) — Apache 2.0\n" +
                         "AndroidX (including Media3), Jetpack Compose, Kotlin — Apache 2.0\n" +
-                        "UniFFI, nusb, tokio and the other Rust crates — MIT / Apache 2.0\n" +
+                        "UniFFI — MPL 2.0, source at github.com/mozilla/uniffi-rs\n" +
+                        "nusb, tokio and the other Rust crates — mostly MIT / Apache 2.0\n" +
                         "JNA — Apache 2.0\n\n" +
                         "The camera protocol was written from captures of the camera itself; no FUJIFILM code is used.",
                 )

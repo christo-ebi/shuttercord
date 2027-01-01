@@ -51,8 +51,11 @@ licence text must be added here, along with libpict's NOTICE file.
 
 ## Bundled components
 
-Rust crate dependencies keep their own licences (see `cargo tree`).
+Rust crate dependencies keep their own licences (see `cargo tree --format "{p} {l}"`). Most are
+MIT or Apache-2.0.
 
+- **UniFFI** (Mozilla), Mozilla Public License 2.0: connects the Rust core to the Android app. Used unmodified; source: <https://github.com/mozilla/uniffi-rs>.
+- **option-ext**, Mozilla Public License 2.0: used by the Linux app. Used unmodified; source: <https://github.com/soc/option-ext>.
 - **Poppins** (Indian Type Foundry), SIL Open Font License 1.1: `android/app/src/main/res/font/poppins_*.ttf`, subset to Latin, punctuation and symbols (fontTools `pyftsubset`) to keep the app small; other scripts fall back to the system font. Licence text: `android/app/src/main/assets/licenses/Poppins-OFL.txt` (also shipped inside the app) and `docs/history/design/mockup-src/fonts/OFL.txt`.
 - **material-color-utilities** (Kotlin port by MaterialKolor, of Google's Material Color Utilities), Apache License 2.0: colour schemes from a photo's colour.
 - The app's look is inspired by the general style of ArchiveTune (GPL-3.0). No code, assets or branding from it are used.
