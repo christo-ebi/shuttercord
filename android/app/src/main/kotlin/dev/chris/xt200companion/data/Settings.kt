@@ -76,6 +76,16 @@ class AppSettings(context: Context) {
     private val _saving = MutableStateFlow(loadSaving())
     val saving: StateFlow<Saving> = _saving.asStateFlow()
 
+    private val _icon = MutableStateFlow(enumOr(prefs.getString(KEY_ICON, null), AppIcon.TwoTone))
+
+    /** The launcher icon chosen; [AppIcon.applyOnLeaving] puts it in place. */
+    val icon: StateFlow<AppIcon> = _icon.asStateFlow()
+
+    fun setIcon(icon: AppIcon) {
+        _icon.value = icon
+        prefs.edit { putString(KEY_ICON, icon.name) }
+    }
+
     private fun loadAppearance() = Appearance(
         mode = enumOr(prefs.getString(KEY_MODE, null), ThemeMode.System),
         blackWhenDark = prefs.getBoolean(KEY_BLACK_WHEN_DARK, false),
@@ -117,6 +127,7 @@ class AppSettings(context: Context) {
     }
 
     private companion object {
+        const val KEY_ICON = "app_icon"
         const val KEY_MODE = "theme_mode"
         const val KEY_BLACK_WHEN_DARK = "theme_black_when_dark"
         const val KEY_SMOOTH = "smooth_motion"

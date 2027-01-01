@@ -4,10 +4,17 @@
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <!-- One colour for themed icons: the camera's outline, lens and switch cut out. -->
-    <group android:translateY="2">
-        <path android:fillColor="#FF000000" android:pathData="M29.6,34.2h3.8a1.4,1.4 0 0 1 1.4,1.4v2.4a1.4,1.4 0 0 1 -1.4,1.4h-3.8a1.4,1.4 0 0 1 -1.4,-1.4v-2.4a1.4,1.4 0 0 1 1.4,-1.4zM37.6,32.4h4.8a1.4,1.4 0 0 1 1.4,1.4v4.2a1.4,1.4 0 0 1 -1.4,1.4h-4.8a1.4,1.4 0 0 1 -1.4,-1.4v-4.2a1.4,1.4 0 0 1 1.4,-1.4zM68,32.4h6.6a1.4,1.4 0 0 1 1.4,1.4v4.2a1.4,1.4 0 0 1 -1.4,1.4h-6.6a1.4,1.4 0 0 1 -1.4,-1.4v-4.2a1.4,1.4 0 0 1 1.4,-1.4z" />
-        <path android:fillColor="#FF000000" android:fillType="evenOdd" android:pathData="M30,38.6H43.8L46.2,29.8Q46.7,28 48.6,28H59.4Q61.3,28 61.8,29.8L64.2,38.6H78A6,6 0 0 1 84,44.6V69.6A6,6 0 0 1 78,75.6H30A6,6 0 0 1 24,69.6V44.6A6,6 0 0 1 30,38.6zM39,57.8a15,15 0 1 0 30,0a15,15 0 1 0 -30,0zM74.6,67a2.4,2.4 0 1 0 4.8,0a2.4,2.4 0 1 0 -4.8,0zM31.1,43.3a1.9,1.9 0 1 0 3.8,0a1.9,1.9 0 1 0 -3.8,0z" />
-        <path android:fillColor="#FF000000" android:pathData="M44.6,57.8a9.4,9.4 0 1 0 18.8,0a9.4,9.4 0 1 0 -18.8,0z" />
+    <!-- One colour for themed icons: the lit half is paler, the lens is cut out. -->
+    <group android:pivotX="54" android:pivotY="54" android:scaleX="1.13" android:scaleY="1.13" android:translateY="0.6">
+        <path android:fillColor="#FF000000" android:pathData="M37.7,35.6h3.4a2.3,2.3 0 0 1 2.3,2.3v1.5h-8v-1.5a2.3,2.3 0 0 1 2.3,-2.3z" />
+        <group>
+            <clip-path android:pathData="M20,30H67.2L39.5,80H20z" />
+            <path android:fillColor="#FF000000" android:fillType="evenOdd" android:fillAlpha="0.6" android:pathData="M39.5,41H43.89L46.2,35.8Q47.2,33.5 49.7,33.5H58.3Q60.8,33.5 61.8,35.8L64.11,41H68.5A7.5,7.5 0 0 1 76,48.5V65.5A7.5,7.5 0 0 1 68.5,73H39.5A7.5,7.5 0 0 1 32,65.5V48.5A7.5,7.5 0 0 1 39.5,41zM41.6,57a12.4,12.4 0 1 0 24.8,0a12.4,12.4 0 1 0 -24.8,0z" />
+        </group>
+        <group>
+            <clip-path android:pathData="M90,30V80H39.5L67.2,30z" />
+            <path android:fillColor="#FF000000" android:fillType="evenOdd" android:pathData="M39.5,41H43.89L46.2,35.8Q47.2,33.5 49.7,33.5H58.3Q60.8,33.5 61.8,35.8L64.11,41H68.5A7.5,7.5 0 0 1 76,48.5V65.5A7.5,7.5 0 0 1 68.5,73H39.5A7.5,7.5 0 0 1 32,65.5V48.5A7.5,7.5 0 0 1 39.5,41zM41.6,57a12.4,12.4 0 1 0 24.8,0a12.4,12.4 0 1 0 -24.8,0z" />
+        </group>
+        <path android:fillColor="#FF000000" android:pathData="M46.6,57a7.4,7.4 0 1 0 14.8,0a7.4,7.4 0 1 0 -14.8,0z" />
     </group>
 </vector>

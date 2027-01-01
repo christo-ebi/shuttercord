@@ -189,6 +189,7 @@ Everything is under `android/app/src/main/kotlin/dev/chris/xt200companion/`.
 | `SavedCopies.kt`, `MediaAccess.kt` | Find copies already on the phone |
 | `LiveSession.kt` | A remote shooting session |
 | `ShotTimer.kt` | Self-timer and interval |
+| `AppIcon.kt` | The two launcher icons: one manifest entry each, switched as the user leaves the app |
 | `Settings.kt`, `Diagnostics.kt` | Preferences; the log for bug reports |
 
 ### `link`: Android's side of the seams

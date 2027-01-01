@@ -122,6 +122,7 @@ For long time-lapses:
 | Folders | One per day, one per month, or everything together |
 | **Photo size** | Full-size originals, or smaller copies (about 2 MP) that import faster over Wi-Fi |
 | **Appearance** | Light, dark or black theme, with colours from your latest photo, your wallpaper or a fixed palette |
+| **App icon** | Two icons to choose from. The home screen changes when you leave the app; if you had placed the icon there yourself, you may need to add it again |
 | **Connect without asking** | Joins the camera's Wi-Fi without Android's prompt |
 | **Copies from before a reinstall** | Lets the app see photos it saved before it was reinstalled |
 

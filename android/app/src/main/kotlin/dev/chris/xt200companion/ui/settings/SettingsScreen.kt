@@ -83,6 +83,14 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
+import androidx.activity.compose.LocalActivity
+import androidx.compose.foundation.Image
+import androidx.compose.material.icons.rounded.Apps
+import androidx.compose.ui.draw.scale
+import androidx.compose.ui.res.colorResource
+import androidx.compose.ui.res.painterResource
+import dev.chris.xt200companion.R
+import dev.chris.xt200companion.data.AppIcon
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.chris.xt200companion.BuildConfig
 import dev.chris.xt200companion.core.SavedCamera
@@ -131,7 +139,9 @@ fun SettingsScreen(
     onUseSimulator: (Boolean) -> Unit,
 ) {
     val context = LocalContext.current
+    val activity = LocalActivity.current
     val appearance by settings.appearance.collectAsStateWithLifecycle()
+    val icon by settings.icon.collectAsStateWithLifecycle()
     val saving by settings.saving.collectAsStateWithLifecycle()
     var sheet by rememberSaveable { mutableStateOf<String?>(null) } // "photos" | "videos"
     var confirmForget by rememberSaveable { mutableStateOf(false) }
@@ -175,6 +185,12 @@ fun SettingsScreen(
             )
             ColourPicker(appearance.source, appearance.preset, appearance.photoSeed) { source, preset ->
                 settings.update { it.copy(source = source, preset = preset ?: it.preset) }
+            }
+            GroupDivider()
+            SettingRow(Icons.Rounded.Apps, MaterialShapes.Puffy, "App icon", "${icon.label} · the home screen changes when you leave the app")
+            IconPicker(icon) { picked ->
+                settings.setIcon(picked)
+                activity?.let(picked::useOnSplashScreen)
             }
             GroupDivider()
             val view = LocalView.current
@@ -487,6 +503,42 @@ private fun ColourPicker(source: ColorSource, preset: Int, photoSeed: Int?, onPi
         Swatch(null, source == ColorSource.Wallpaper, Icons.Rounded.Wallpaper, "Wallpaper") { onPick(ColorSource.Wallpaper, null) }
         PRESET_SEEDS.forEachIndexed { i, seed ->
             Swatch(seed, source == ColorSource.Preset && preset == i, null, "Palette ${i + 1}") { onPick(ColorSource.Preset, i) }
+        }
+    }
+}
+
+/** The launcher icons side by side, as the launcher shows them. */
+@Composable
+private fun IconPicker(current: AppIcon, onPick: (AppIcon) -> Unit) {
+    Row(
+        Modifier.padding(start = 74.dp, end = 16.dp, bottom = 14.dp),
+        horizontalArrangement = Arrangement.spacedBy(20.dp),
+    ) {
+        for (icon in AppIcon.entries) {
+            val selected = icon == current
+            Column(
+                Modifier
+                    .clip(RoundedCornerShape(18.dp))
+                    .selectable(selected, role = Role.RadioButton) { if (!selected) onPick(icon) }
+                    .testTag("app-icon-${icon.name}")
+                    .padding(8.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Box(
+                    Modifier
+                        .size(64.dp)
+                        .border(3.dp, if (selected) MaterialTheme.colorScheme.primary else Color.Transparent, CircleShape)
+                        .padding(5.dp)
+                        .clip(CircleShape)
+                        .background(colorResource(R.color.ic_launcher_background)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    // An adaptive icon's layers are 108 dp, of which the launcher shows the middle 72.
+                    Image(painterResource(icon.foreground), null, Modifier.fillMaxSize().scale(1.5f))
+                }
+                Text(icon.label, style = MaterialTheme.typography.labelMedium)
+            }
         }
     }
 }

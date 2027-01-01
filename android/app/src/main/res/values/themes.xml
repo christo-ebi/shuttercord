@@ -2,8 +2,14 @@
 <resources>
     <style name="Theme.Xt" parent="android:Theme.Material.NoActionBar" />
 
-    <style name="Theme.Xt.Starting" parent="Theme.SplashScreen">
+    <style name="Theme.Xt.Starting" parent="Theme.SplashScreen.IconBackground">
         <item name="windowSplashScreenAnimatedIcon">@drawable/ic_launcher_foreground</item>
+        <item name="windowSplashScreenIconBackgroundColor">@color/ic_launcher_background</item>
         <item name="postSplashScreenTheme">@style/Theme.Xt</item>
+    </style>
+
+    <!-- The splash screen with the "One line" icon, set by AppIcon. -->
+    <style name="Theme.Xt.Starting.Line">
+        <item name="windowSplashScreenAnimatedIcon">@drawable/ic_launcher_line_foreground</item>
     </style>
 </resources>

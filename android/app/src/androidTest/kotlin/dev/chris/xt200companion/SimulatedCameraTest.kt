@@ -356,7 +356,9 @@ class SimulatedCameraTest {
         val app = rule.activity.application as XtApplication
         rule.waitUntil(2_000) { app.settings.appearance.value.mode == dev.chris.xt200companion.data.ThemeMode.Black }
 
-        rule.onNodeWithTag("save-photos").performScrollTo().performClick()
+        // Scrolling to a row further down first brings this one clear of the floating bottom bar.
+        rule.onNodeWithTag("forget-imported").performScrollTo()
+        rule.onNodeWithTag("save-photos").performClick()
         rule.onNodeWithTag("choice-Camera folder").performClick()
         rule.waitUntilAtLeastOneExists(hasText("DCIM/X-T200/${java.time.LocalDate.now()}", substring = true), timeoutMillis = 3_000)
 
@@ -369,6 +371,34 @@ class SimulatedCameraTest {
             pictures, null, "${MediaStore.MediaColumns.RELATIVE_PATH} LIKE ?", arrayOf("DCIM/X-T200/%"), null,
         )!!.use { it.count }
         assertEquals(1, inDcim)
+    }
+
+    /** Each app icon is a launcher entry of its own: a new one takes over when the user leaves, and only then. */
+    @Test
+    fun changeTheAppIcon() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        fun entries() = context.packageManager.queryIntentActivities(
+            android.content.Intent(android.content.Intent.ACTION_MAIN)
+                .addCategory(android.content.Intent.CATEGORY_LAUNCHER).setPackage(context.packageName),
+            0,
+        ).map { it.activityInfo.name.substringAfterLast('.') }
+        assertEquals(listOf("IconTwoTone"), entries())
+        try {
+            for ((choice, entry) in listOf("OneLine" to "IconOneLine", "TwoTone" to "IconTwoTone")) {
+                val before = entries()
+                tab("Settings")
+                rule.onNodeWithTag("app-icon-$choice").performScrollTo().performClick().assertIsSelected()
+                assertEquals(before, entries())
+                rule.activityRule.scenario.moveToState(androidx.lifecycle.Lifecycle.State.CREATED)
+                rule.waitUntil(5_000) { entries() == listOf(entry) }
+                rule.activityRule.scenario.moveToState(androidx.lifecycle.Lifecycle.State.RESUMED)
+                rule.onNodeWithTag("app-icon-$choice").assertIsSelected()
+            }
+        } finally {
+            (context.applicationContext as XtApplication).settings.setIcon(dev.chris.xt200companion.data.AppIcon.TwoTone)
+            shell("pm default-state ${context.packageName}/dev.chris.xt200companion.IconTwoTone")
+            shell("pm default-state ${context.packageName}/dev.chris.xt200companion.IconOneLine")
+        }
     }
 
     /** The diagnostics report holds the core's log and the app's state changes. */
