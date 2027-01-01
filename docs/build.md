@@ -144,7 +144,16 @@ To sign with your own key:
 > **Back up both files, and never commit them.** Android only accepts an update signed with
 > the same key. If you lose it, people have to uninstall the app before they can update.
 
-Before releasing, raise `versionCode` and `versionName` in `android/app/build.gradle.kts`.
+### Release checklist
+
+1. In `CHANGELOG.md`, rename **Unreleased** to the version and date, for example
+   `## 1.0.0 (2027-03-01)`. Keep the wording simple: the website shows it as it is.
+2. Raise `versionCode` and `versionName` in `android/app/build.gradle.kts`, build, and test.
+3. Push `master`, then publish a GitHub release with the tag `v1.0.0`, the same notes, and
+   the `arm64-v8a` APK.
+
+If GitHub Pages is on, publishing the release also updates the website: the changelog
+appears, and **Download** changes from "Coming soon" to the new version.
 
 ## Troubleshooting
 

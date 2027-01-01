@@ -75,6 +75,7 @@ Known limits and what's planned next are in the [roadmap](docs/roadmap.md).
 | Use the Linux app or `fxctl` | [Desktop guide](docs/desktop-guide.md) |
 | Build from source | [Build guide](docs/build.md) |
 | Understand how it works | [Architecture](docs/architecture.md) |
+| See what's new | [Changelog](CHANGELOG.md) |
 | Contribute | [CONTRIBUTING.md](CONTRIBUTING.md) |
 
 Everything else is in the [documentation index](docs/README.md).

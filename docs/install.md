@@ -97,14 +97,14 @@ All of these are on the camera, under **MENU/OK → SET UP → CONNECTION SETTIN
 
 | To do this | Set |
 | --- | --- |
-| Pair with a phone or computer | **Bluetooth SETTINGS → PAIRING REGISTRATION** |
+| Pair over Bluetooth | **Bluetooth SETTINGS → PAIRING REGISTRATION** |
 | Import by cable | **USB MODE → USB CARD READER** |
 | Use the camera as a webcam (Linux) | **USB MODE → USB WEBCAM** |
 
 Things to know:
 
-- **The camera remembers one paired device.** Pairing a computer may replace your
-  phone, and the other way round. Pair again to switch back.
+- **The camera remembers one paired device.** Pairing with another one may replace
+  the first. Pair again to switch back.
 - **Wi-Fi needs no setup.** ShutterCord turns it on over Bluetooth once you're paired.
 - **Use a data cable.** Some USB-C cables only charge.
 
