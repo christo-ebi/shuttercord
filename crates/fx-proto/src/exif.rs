@@ -314,11 +314,11 @@ impl R<'_> {
                 9 => nums(&|i| sub.u32(4 * i).map(|v| v as i32 as f64)),
                 5 => nums(&|i| {
                     let (n, d) = (sub.u32(8 * i)?, sub.u32(8 * i + 4)?);
-                    (d != 0).then(|| n as f64 / d as f64)
+                    (d != 0).then_some(n as f64 / d as f64)
                 }),
                 10 => nums(&|i| {
                     let (n, d) = (sub.u32(8 * i)? as i32, sub.u32(8 * i + 4)? as i32);
-                    (d != 0).then(|| n as f64 / d as f64)
+                    (d != 0).then_some(n as f64 / d as f64)
                 }),
                 _ => Value::Bytes(data.to_vec()),
             };

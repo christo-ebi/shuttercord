@@ -3,6 +3,7 @@ name = "fx-ffi"
 description = "The Android facade (plan §7, phase 4b): async API over the shared core, exported to Kotlin with UniFFI."
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 
 [lib]

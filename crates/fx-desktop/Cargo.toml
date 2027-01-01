@@ -3,6 +3,7 @@ name = "fx-desktop"
 description = "Linux desktop app for the X-T200 companion (iced)."
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 
 [[bin]]

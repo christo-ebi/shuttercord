@@ -3,6 +3,7 @@ name = "fx-session"
 description = "Session state machines over the PtpTransport and BleLink seams: transactions, browsing, import, BLE pairing and sync."
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 
 [dependencies]

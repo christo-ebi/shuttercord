@@ -3,6 +3,7 @@ name = "fx-store"
 description = "Saved camera pairings (plan §7). JSON for now; SQLite with import history later."
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 
 [dependencies]

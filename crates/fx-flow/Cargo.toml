@@ -3,6 +3,7 @@ name = "fx-flow"
 description = "Portable camera flows (pair, sync, wake Wi-Fi, connect) over the BleCentral, WifiJoiner and NetRoute seams. Shared by Linux and Android."
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 
 [dependencies]

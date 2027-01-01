@@ -3,12 +3,12 @@ name = "fx-transport"
 description = "The PtpTransport seam plus Rust implementations: USB PTP (nusb) and a simulated camera."
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 
 [dependencies]
 fx-proto.workspace = true
 nusb.workspace = true
-futures-lite.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
 tokio = { workspace = true, features = ["time", "sync", "net", "io-util"] }

@@ -3,6 +3,7 @@ name = "fx-linux"
 description = "Linux glue shared by fxctl and the desktop app: BLE pairing/wake over BlueZ, NetworkManager join/restore, Wi-Fi camera connect."
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 
 [dependencies]

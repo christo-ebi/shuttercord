@@ -1548,7 +1548,6 @@ dependencies = [
 name = "fx-transport"
 version = "0.1.0"
 dependencies = [
- "futures-lite",
  "fx-proto",
  "image",
  "libc",

@@ -3,6 +3,7 @@ name = "fx-ble-bluez"
 description = "BleLink for Linux over BlueZ's D-Bus API (pure Rust via zbus; no libdbus)."
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 
 [dependencies]
