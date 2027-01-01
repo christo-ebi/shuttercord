@@ -4,8 +4,6 @@
     "description" "Get the app running and set up your camera.")
   (dict "path" "android" "file" "user-guide.md" "source" "docs/user-guide.md" "icon" "m-photo_library"
     "description" "Pair, import, shoot, and every setting explained.")
-  (dict "path" "linux" "file" "desktop-guide.md" "source" "docs/desktop-guide.md" "icon" "m-usb"
-    "description" "The desktop app and the fxctl command-line tool.")
   (dict "path" "privacy" "file" "PRIVACY.md" "source" "PRIVACY.md" "icon" "m-lock"
     "description" "What the app uses, what it stores, and why.")
 }}
@@ -15,6 +13,12 @@
     {{ $text := replaceRE `(?m)\A# .+\n` "" .Content 1 }}
     {{/* The written-out contents list: the site has its own. */}}
     {{ $text = replaceRE `\n(- \[[^\]]+\]\(#[^)]+\)\n)+` "\n" $text 1 }}
+    {{/* These pages are about the Android app. The Linux app has its own, below. */}}
+    {{ $text = replaceRE `(?s)\n## Linux app and fxctl\n.*?\n## ` "\n## " $text }}
+    {{ $text = replaceRE `(?m)^\|.*(Linux|webcam).*\|\n` "" $text }}
+    {{ with findRE `(?i)[^\n]*(linux|desktop|fxctl)[^\n]*` $text 1 }}
+      {{ errorf "%s still mentions the Linux app, which belongs on its own page: %s" $g.file (index . 0) }}
+    {{ end }}
     {{ $.AddPage (dict
       "path" $g.path
       "title" $title
@@ -25,3 +29,33 @@
     {{ errorf "missing guide: %s" $g.file }}
   {{ end }}
 {{ end }}
+
+{{/*
+  The Linux app, while it is a work in progress: one page with its picture, what's been
+  tested (README.md), how to install it (install.md) and its guide (desktop-guide.md).
+  The home page doesn't mention it.
+*/}}
+{{ $status := index (findRE `(?m)^\| Feature \|.*\n(?:\|.*\n)+` (resources.Get "docs/README.md").Content 1) 0 }}
+{{ $status = replaceRE `(?m)^\|([^|\n]*)\|[^|\n]*\| *– *\|\n` "" $status }}
+{{ $status = replaceRE `(?m)^\|([^|\n]*)\|[^|\n]*\|([^|\n]*)\|$` "|$1|$2|" $status }}
+{{ $install := index (findRE `(?s)\n## Linux app and fxctl\n.*?\n## ` (resources.Get "docs/install.md").Content 1) 0 }}
+{{ $install = replaceRE `(?s)\nNext: the \[desktop guide\].*` "\n" $install }}
+{{ $guide := replaceRE `(?s)\A.*?\n## ` "\n## " (resources.Get "docs/desktop-guide.md").Content 1 }}
+{{ $picture := resources.Get "img/linux.webp" }}
+{{ if not (and $status $install $guide $picture) }}{{ errorf "the Linux page is missing a part: check README.md, install.md and desktop-guide.md" }}{{ end }}
+{{ $intro := printf `<p class="sc-wip"><strong>Work in progress.</strong> The Linux app works, but it's less polished than the Android app, and you have to build it yourself.</p>
+
+Import photos, sync the camera's clock and shoot remotely from a computer. The same is possible from a terminal, with <code>fxctl</code>.
+
+<img src="%s" width="%d" height="%d" alt="The Linux app's import screen, with a grid of photos from the simulated camera">
+
+## What's been tested
+
+%s` $picture.RelPermalink $picture.Width $picture.Height $status }}
+{{ $.AddPage (dict
+  "path" "linux"
+  "title" "Linux app"
+  "weight" 9
+  "params" (dict "source" "docs/desktop-guide.md" "icon" "m-usb" "wip" true
+    "description" "Import and shoot from a Linux computer.")
+  "content" (dict "mediaType" "text/markdown" "value" (print $intro $install $guide))) }}

@@ -1,0 +1,23 @@
+{{/*
+  Reads the repository's CHANGELOG.md. Returns
+    entries: a list of (version, date, notes), newest first. Unreleased changes have no version.
+    latest:  the newest released entry, or nothing before the first release.
+  A release's heading is "## 1.0.0 (2027-03-01)"; "## [1.0.0] - 2027-03-01" works too.
+*/}}
+{{ $entries := slice }}
+{{ $latest := false }}
+{{ range after 1 (split (print "\n" (resources.Get "docs/CHANGELOG.md").Content) "\n## ") }}
+  {{ $heading := index (split . "\n") 0 }}
+  {{ $notes := strings.TrimSpace (strings.TrimPrefix $heading .) }}
+  {{ $release := index (findRESubmatch `^\[?v?(\d+\.\d+[\w.+-]*)\]?\s*[-–(]*\s*(\d{4}-\d{2}-\d{2})\)?\s*$` $heading) 0 }}
+  {{ if $release }}
+    {{ $entry := dict "version" (index $release 1) "date" (index $release 2) "notes" $notes }}
+    {{ $entries = $entries | append $entry }}
+    {{ if not $latest }}{{ $latest = $entry }}{{ end }}
+  {{ else if hasPrefix (lower (strings.Trim $heading "[]")) "unreleased" }}
+    {{ with $notes }}{{ $entries = $entries | append (dict "version" "" "date" "" "notes" .) }}{{ end }}
+  {{ else }}
+    {{ errorf "CHANGELOG.md: can't read the heading %q. Use: ## 1.0.0 (2027-03-01)" $heading }}
+  {{ end }}
+{{ end }}
+{{ return (dict "entries" $entries "latest" $latest) }}

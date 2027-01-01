@@ -1,19 +1,33 @@
-# Publishes the website in site/ to GitHub Pages. Only runs when started by hand.
+# Publishes the website in site/ to GitHub Pages: when started by hand, and after a GitHub
+# release, for its changelog and Download button. Does nothing while Pages is off.
 name: Website
 
 on:
   workflow_dispatch:
+  release:
+    types: [released]
 
 permissions:
   contents: read
   pages: write
   id-token: write
 
-concurrency:
-  group: pages
-
 jobs:
+  # A release runs on its tag, but Pages only accepts the main branch: start again from there.
+  after-release:
+    if: github.event_name == 'release' && github.event.repository.has_pages
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+    steps:
+      - run: gh workflow run site.yml --repo "$GITHUB_REPOSITORY" --ref "${{ github.event.repository.default_branch }}"
+        env:
+          GH_TOKEN: ${{ github.token }}
+
   publish:
+    if: github.event_name == 'workflow_dispatch'
+    concurrency:
+      group: pages
     runs-on: ubuntu-latest
     environment:
       name: github-pages

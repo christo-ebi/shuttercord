@@ -1,0 +1,10 @@
+{{ define "main" }}
+  {{ $log := partialCached "changelog.html" . }}
+  <header class="sc-pagehead">
+    <h1>{{ .Title }}</h1>
+    <p>What's new in each version of ShutterCord.</p>
+  </header>
+  <div class="sc-log">
+    {{ range $log.entries }}{{ partial "changelog-entry.html" . }}{{ end }}
+  </div>
+{{ end }}

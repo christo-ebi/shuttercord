@@ -11,6 +11,7 @@
     <a href="{{ $home }}#screens">Screens</a>
     <a href="{{ $home }}#start">Get started</a>
     <a href="{{ $guides }}"{{ if eq .Section "guides" }} aria-current="page"{{ end }}>Guides</a>
+    <a href="{{ (site.GetPage "/changelog").RelPermalink }}"{{ if eq .Section "changelog" }} aria-current="page"{{ end }}>Changelog</a>
     <a href="{{ site.Params.repo }}">GitHub</a>
   </nav>
   <button id="appearance-switcher" class="sc-iconbutton" type="button" aria-label="Switch between light and dark">

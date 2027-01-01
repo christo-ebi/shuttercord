@@ -1,4 +1,5 @@
 {{ $d := hugo.Data.home }}
+{{ $log := partialCached "changelog.html" . }}
 
 <section class="sc-hero">
   <div class="sc-sky" aria-hidden="true">
@@ -12,10 +13,15 @@
     <h1>Your X-T200,<br>on your phone</h1>
     <p class="sc-lead">Import your photos, shoot with live view, and tag photos with your location, without the official app.</p>
     <p class="sc-actions">
-      <a class="sc-button" href="#start">Get started</a>
-      <a class="sc-button sc-tonal" href="{{ site.Params.repo }}">{{ partial "icon.html" "github" }}GitHub</a>
+      {{ with $log.latest }}
+        <a class="sc-button" href="{{ site.Params.repo }}/releases/latest">{{ partial "icon.html" "m-download" }}Download {{ .version }}</a>
+      {{ else }}
+        <button class="sc-button is-soon" type="button" disabled>{{ partial "icon.html" "m-download" }}Download<small>Coming soon</small></button>
+      {{ end }}
+      <a class="sc-button sc-tonal" href="#start">Get started</a>
+      <a class="sc-button sc-tonal is-round" href="{{ site.Params.repo }}" aria-label="Source code on GitHub">{{ partial "icon.html" "github" }}</a>
     </p>
-    <p class="sc-note">For Android 16 or newer, and Linux. Works with the FUJIFILM X-T200 only.</p>
+    <p class="sc-note">For Android 16 or newer. Works with the FUJIFILM <span class="nobr">X-T200</span> only.</p>
   </div>
 
   {{ $src := dict }}
@@ -75,16 +81,6 @@
       </figure>
     {{ end }}
   </div>
-  <div class="sc-linux reveal">
-    <div>
-      <h3>And on your Linux desktop</h3>
-      <p>Import, sync the clock and shoot remotely from a computer. <code>fxctl</code> does the same from a terminal.</p>
-      <a class="sc-button sc-tonal" href="{{ (site.GetPage "/guides/linux").RelPermalink }}">Desktop guide</a>
-    </div>
-    {{ with resources.Get "img/linux.webp" }}
-      <button type="button" data-zoom aria-label="Enlarge: the Linux app"><img src="{{ .RelPermalink }}" width="{{ .Width }}" height="{{ .Height }}" alt="The Linux app's import screen with a grid of photos" loading="lazy" decoding="async"></button>
-    {{ end }}
-  </div>
 </section>
 
 <section class="sc-section" id="status">
@@ -93,6 +89,9 @@
   <div class="sc-table reveal">
     {{ $table := index (findRE `(?m)^\| Feature \|.*\n(?:\|.*\n)+` (resources.Get "docs/README.md").Content 1) 0 }}
     {{ if not $table }}{{ errorf "README.md no longer has the Feature table" }}{{ end }}
+    {{/* Only the Android column, and only what the Android app can do. */}}
+    {{ $table = replaceRE `(?m)^\|([^|\n]*)\| *– *\|[^|\n]*\|\n` "" $table }}
+    {{ $table = replaceRE `(?m)^\|([^|\n]*)\|([^|\n]*)\|[^|\n]*\|$` "|$1|$2|" $table }}
     {{ $table | markdownify }}
   </div>
   <p class="sc-note">Own an X-T200? <a href="{{ site.Params.repo }}/blob/{{ site.Params.branch }}/docs/roadmap.md">Trying one of these and reporting back</a> is a great way to help.</p>
@@ -111,6 +110,16 @@
       </li>
     {{ end }}
   </ol>
+</section>
+
+<section class="sc-section" id="changelog">
+  <h2 class="reveal">What's new</h2>
+  <div class="sc-log">
+    {{ range first 2 $log.entries }}{{ partial "changelog-entry.html" . }}{{ end }}
+  </div>
+  {{ if gt (len $log.entries) 2 }}
+    <p class="sc-more"><a class="sc-button sc-tonal" href="{{ (site.GetPage "/changelog").RelPermalink }}">All versions</a></p>
+  {{ end }}
 </section>
 
 <section class="sc-section" id="questions">

@@ -1,9 +1,11 @@
 {{- /* Links between the repository's documents: to the site's own page if there is one, otherwise to GitHub. */ -}}
-{{- $pages := dict "install.md" "/guides/install" "user-guide.md" "/guides/android" "desktop-guide.md" "/guides/linux" "PRIVACY.md" "/guides/privacy" -}}
+{{- $pages := dict "install.md" "/guides/install" "user-guide.md" "/guides/android" "desktop-guide.md" "/guides/linux" "PRIVACY.md" "/guides/privacy" "CHANGELOG.md" "/changelog" -}}
 {{- $u := urls.Parse .Destination -}}
 {{- $href := .Destination -}}
+{{- $page := index $pages (path.Base $u.Path) -}}
+{{- if eq $u.Fragment "linux-app-and-fxctl" }}{{ $page = "/guides/linux" }}{{ end -}}
 {{- if and (not $u.IsAbs) $u.Path -}}
-  {{- with index $pages (path.Base $u.Path) -}}
+  {{- with $page -}}
     {{- with site.GetPage . -}}
       {{- $href = .RelPermalink -}}
       {{- with $u.Fragment }}{{ $href = printf "%s#%s" $href . }}{{ end -}}

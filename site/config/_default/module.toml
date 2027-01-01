@@ -1,4 +1,4 @@
-# The guides, the privacy page and the "what's tested" table come from the
+# The guides, the privacy page, the changelog and the "what's tested" table come from the
 # repository's own files, so there is one copy of each.
 [[mounts]]
   source = "assets"
@@ -13,3 +13,6 @@
 [[mounts]]
   source = "../README.md"
   target = "assets/docs/README.md"
+[[mounts]]
+  source = "../CHANGELOG.md"
+  target = "assets/docs/CHANGELOG.md"

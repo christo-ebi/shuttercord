@@ -1,5 +1,5 @@
 <a class="sc-guide" href="{{ .RelPermalink }}">
   <span class="sc-shape">{{ partial "icon.html" .Params.icon }}</span>
-  <span><strong>{{ .Title }}</strong><small>{{ .Params.description }}</small></span>
+  <span><strong>{{ .Title }}{{ if .Params.wip }}<em>Work in progress</em>{{ end }}</strong><small>{{ .Params.description }}</small></span>
   <span class="sc-go">{{ partial "icon.html" "m-arrow_forward" }}</span>
 </a>

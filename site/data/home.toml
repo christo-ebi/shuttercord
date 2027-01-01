@@ -76,7 +76,7 @@ alt = "Settings: theme, colours and app icon"
 
 [[steps]]
 title = "Install"
-text = "You need a FUJIFILM X-T200 and a phone with Android 16 or newer, or a Linux computer."
+text = "You need a FUJIFILM X-T200 and a phone with Android 16 or newer."
 link = "/guides/install"
 label = "Install guide"
 
@@ -110,4 +110,4 @@ a = "The Android app never deletes or changes files on the card. Every program c
 
 [[questions]]
 q = "Is there an iPhone version?"
-a = "No. ShutterCord is for Android 16 or newer, and Linux."
+a = "No, only for Android 16 or newer."
