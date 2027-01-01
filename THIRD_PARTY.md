@@ -58,4 +58,6 @@ MIT or Apache-2.0.
 - **option-ext**, Mozilla Public License 2.0: used by the Linux app. Used unmodified; source: <https://github.com/soc/option-ext>.
 - **Poppins** (Indian Type Foundry), SIL Open Font License 1.1: `android/app/src/main/res/font/poppins_*.ttf`, subset to Latin, punctuation and symbols (fontTools `pyftsubset`) to keep the app small; other scripts fall back to the system font. Licence text: `android/app/src/main/assets/licenses/Poppins-OFL.txt` (also shipped inside the app) and `docs/history/design/mockup-src/fonts/OFL.txt`.
 - **material-color-utilities** (Kotlin port by MaterialKolor, of Google's Material Color Utilities), Apache License 2.0: colour schemes from a photo's colour.
+- **Material Icons** (Google), Apache License 2.0: the `m-*.svg` icons on the website, `site/assets/icons/`.
+- **Blowfish** (Nuno Coração), MIT License: the website's Hugo theme, a submodule in `site/themes/blowfish`. Its other icons are from Font Awesome Free, CC BY 4.0.
 - The app's look is inspired by the general style of ArchiveTune (GPL-3.0). No code, assets or branding from it are used.

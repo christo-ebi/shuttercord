@@ -1,0 +1,9 @@
+locale = "en"
+label = "English"
+weight = 1
+title = "ShutterCord"
+
+[params]
+  displayName = "EN"
+  isoCode = "en"
+  description = "An open-source companion app for the FUJIFILM X-T200: import photos, shoot with live view, and tag photos with your location."

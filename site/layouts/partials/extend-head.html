@@ -1,0 +1,11 @@
+<script>document.documentElement.classList.add("js")</script>
+<link rel="preload" as="font" type="font/woff2" crossorigin href="{{ "fonts/poppins-regular.woff2" | relURL }}">
+<link rel="preload" as="font" type="font/woff2" crossorigin href="{{ "fonts/poppins-semibold.woff2" | relURL }}">
+<style>
+  @font-face { font-family: Poppins; font-weight: 400; font-display: swap; src: url({{ "fonts/poppins-regular.woff2" | relURL }}) format("woff2"); }
+  @font-face { font-family: Poppins; font-weight: 500; font-display: swap; src: url({{ "fonts/poppins-medium.woff2" | relURL }}) format("woff2"); }
+  @font-face { font-family: Poppins; font-weight: 600 900; font-display: swap; src: url({{ "fonts/poppins-semibold.woff2" | relURL }}) format("woff2"); }
+</style>
+{{ with resources.Get "js/site.js" | resources.Minify | resources.Fingerprint }}
+  <script defer src="{{ .RelPermalink }}" integrity="{{ .Data.Integrity }}"></script>
+{{ end }}

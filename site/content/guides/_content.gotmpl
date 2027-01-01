@@ -1,0 +1,27 @@
+{{/* One page per guide, from the repository's docs/ folder. */}}
+{{ $guides := slice
+  (dict "path" "install" "file" "install.md" "source" "docs/install.md" "icon" "m-download"
+    "description" "Get the app running and set up your camera.")
+  (dict "path" "android" "file" "user-guide.md" "source" "docs/user-guide.md" "icon" "m-photo_library"
+    "description" "Pair, import, shoot, and every setting explained.")
+  (dict "path" "linux" "file" "desktop-guide.md" "source" "docs/desktop-guide.md" "icon" "m-usb"
+    "description" "The desktop app and the fxctl command-line tool.")
+  (dict "path" "privacy" "file" "PRIVACY.md" "source" "PRIVACY.md" "icon" "m-lock"
+    "description" "What the app uses, what it stores, and why.")
+}}
+{{ range $i, $g := $guides }}
+  {{ with resources.Get (printf "docs/%s" $g.file) }}
+    {{ $title := index (findRESubmatch `(?m)^# (.+)$` .Content 1) 0 1 }}
+    {{ $text := replaceRE `(?m)\A# .+\n` "" .Content 1 }}
+    {{/* The written-out contents list: the site has its own. */}}
+    {{ $text = replaceRE `\n(- \[[^\]]+\]\(#[^)]+\)\n)+` "\n" $text 1 }}
+    {{ $.AddPage (dict
+      "path" $g.path
+      "title" $title
+      "weight" (add $i 1)
+      "params" (dict "source" $g.source "icon" $g.icon "description" $g.description)
+      "content" (dict "mediaType" "text/markdown" "value" $text)) }}
+  {{ else }}
+    {{ errorf "missing guide: %s" $g.file }}
+  {{ end }}
+{{ end }}

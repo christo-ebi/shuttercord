@@ -1,0 +1,15 @@
+# The guides, the privacy page and the "what's tested" table come from the
+# repository's own files, so there is one copy of each.
+[[mounts]]
+  source = "assets"
+  target = "assets"
+[[mounts]]
+  source = "../docs"
+  target = "assets/docs"
+  files = ["install.md", "user-guide.md", "desktop-guide.md"]
+[[mounts]]
+  source = "../PRIVACY.md"
+  target = "assets/docs/PRIVACY.md"
+[[mounts]]
+  source = "../README.md"
+  target = "assets/docs/README.md"

@@ -1,0 +1,9 @@
+{{ define "main" }}
+  <header class="sc-pagehead">
+    <h1>{{ .Title }}</h1>
+    <p>Everything you need to install ShutterCord and use it with your camera.</p>
+  </header>
+  <div class="sc-guides">
+    {{ range .RegularPages }}{{ partial "guide-card.html" . }}{{ end }}
+  </div>
+{{ end }}

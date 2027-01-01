@@ -1,0 +1,33 @@
+# Options: https://blowfish.page/docs/configuration/#theme-parameters
+colorScheme = "shuttercord" # assets/css/schemes/shuttercord.css
+defaultAppearance = "light"
+autoSwitchAppearance = true
+enableSearch = false
+enableCodeCopy = true
+enableStyledScrollbar = false
+disableImageZoom = true
+defaultSocialImage = "img/social.png"
+
+repo = "https://github.com/christo-ebi/shuttercord"
+branch = "master"
+
+[header]
+  layout = "shuttercord" # layouts/partials/header/shuttercord.html
+
+[footer]
+  showAppearanceSwitcher = true
+  showScrollToTop = false
+
+[homepage]
+  layout = "custom" # layouts/partials/home/custom.html
+  showRecent = false
+
+[article]
+  showDate = false
+  showAuthor = false
+  showReadingTime = false
+  showWordCount = false
+  showPagination = false
+  showTableOfContents = true
+  showHeadingAnchors = true
+  showBreadcrumbs = false

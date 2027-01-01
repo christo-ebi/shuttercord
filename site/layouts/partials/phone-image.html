@@ -1,0 +1,6 @@
+{{/* One app screen, light or dark to match the page. Only the one that shows is downloaded. */}}
+{{ range $theme := slice "light" "dark" }}
+  {{ with resources.Get (printf "screens/%s/%s.webp" $theme $.name) }}
+    <img class="only-{{ $theme }}" src="{{ .RelPermalink }}" width="{{ .Width }}" height="{{ .Height }}" alt="{{ $.alt }}" loading="lazy" decoding="async">
+  {{ end }}
+{{ end }}

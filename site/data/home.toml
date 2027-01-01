@@ -1,0 +1,113 @@
+# The words on the home page. The "what's tested" table comes from README.md.
+
+[[features]]
+icon = "m-photo_library"
+title = "Import what's new"
+text = "Browse the card over the camera's Wi-Fi or a USB cable, and copy only the photos you don't have yet."
+big = true
+
+[[features]]
+icon = "m-videocam"
+title = "Live view"
+text = "See through the lens, tap to focus, take the photo."
+
+[[features]]
+icon = "m-palette"
+title = "Camera settings"
+text = "Set ISO, white balance and film simulation from your phone."
+
+[[features]]
+icon = "m-bluetooth"
+title = "Bluetooth shutter"
+text = "Take a photo without Wi-Fi, even from Quick Settings."
+
+[[features]]
+icon = "m-timer"
+title = "Timer and time-lapse"
+text = "A self-timer, and a photo every few seconds or minutes."
+
+[[features]]
+icon = "m-location_on"
+title = "Place and time"
+text = "Photos get your phone's location, and the camera's clock stays right."
+
+[[features]]
+icon = "m-lock"
+title = "Private by design"
+text = "No account, no ads, no analytics, no servers. The Android app never changes or deletes anything on the camera's card."
+wide = true
+
+[[clips]]
+name = "gallery"
+title = "Every photo on the card, before you copy it"
+text = "Photos are grouped by day. Filters show what's new, and any photo opens with its exposure, lens and film simulation. Save the ones you want, or import everything new in one tap."
+alt = "Screen recording: scrolling through the gallery, opening a photo of a sailing boat and swiping to the next one"
+
+[[clips]]
+name = "remote"
+title = "Your phone is the viewfinder"
+text = "Put the camera where you can't stand. The live picture is on your phone: tap it to focus, change the settings, and press the shutter."
+alt = "Screen recording: live view of misty hills, with a photo being taken"
+
+[[screens]]
+name = "home"
+title = "Home"
+alt = "Home screen: 48 photos on the card, with buttons for the gallery, remote and import"
+
+[[screens]]
+name = "gallery"
+title = "Gallery"
+alt = "Gallery: photos in a grid, grouped by day"
+
+[[screens]]
+name = "photo-9"
+title = "Photo"
+alt = "A photo of a pink dahlia with its date, size and film simulation"
+
+[[screens]]
+name = "remote"
+title = "Remote"
+alt = "Remote: live view with a focus frame and a shutter button"
+
+[[screens]]
+name = "settings"
+title = "Settings"
+alt = "Settings: theme, colours and app icon"
+
+[[steps]]
+title = "Install"
+text = "You need a FUJIFILM X-T200 and a phone with Android 16 or newer, or a Linux computer."
+link = "/guides/install"
+label = "Install guide"
+
+[[steps]]
+title = "Pair once"
+text = "Open pairing registration in the camera's Bluetooth settings, then tap Pair a camera in the app."
+link = "/guides/android#pair-your-camera"
+label = "How to pair"
+
+[[steps]]
+title = "Connect"
+text = "Tap Connect. The app wakes the camera's Wi-Fi by itself, and your mobile data keeps working."
+link = "/guides/android#import-photos"
+label = "How to import"
+
+[[questions]]
+q = "Can I try it without a camera?"
+a = "Yes. In the app, tap **Explore with a simulated camera**. It behaves like an X-T200, and it's where every picture on this page comes from."
+
+[[questions]]
+q = "Does it work with other FUJIFILM cameras?"
+a = "No, only the X-T200. Other models speak similar protocols, but none have been tried."
+
+[[questions]]
+q = "Can I import RAW files?"
+a = "Yes, with a USB cable. Over Wi-Fi the camera only seems to offer JPEGs."
+
+[[questions]]
+q = "Is it safe for my camera and photos?"
+a = "The Android app never deletes or changes files on the card. Every program checks each command before sending it: formatting the card and resetting the camera are always blocked, and firmware updates aren't included at all."
+
+[[questions]]
+q = "Is there an iPhone version?"
+a = "No. ShutterCord is for Android 16 or newer, and Linux."

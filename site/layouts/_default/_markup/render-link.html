@@ -1,0 +1,20 @@
+{{- /* Links between the repository's documents: to the site's own page if there is one, otherwise to GitHub. */ -}}
+{{- $pages := dict "install.md" "/guides/install" "user-guide.md" "/guides/android" "desktop-guide.md" "/guides/linux" "PRIVACY.md" "/guides/privacy" -}}
+{{- $u := urls.Parse .Destination -}}
+{{- $href := .Destination -}}
+{{- if and (not $u.IsAbs) $u.Path -}}
+  {{- with index $pages (path.Base $u.Path) -}}
+    {{- with site.GetPage . -}}
+      {{- $href = .RelPermalink -}}
+      {{- with $u.Fragment }}{{ $href = printf "%s#%s" $href . }}{{ end -}}
+    {{- else -}}
+      {{- errorf "no page for %s" $u.Path -}}
+    {{- end -}}
+  {{- else -}}
+    {{- $file := path.Join (path.Dir (.Page.Params.source | default "README.md")) $u.Path -}}
+    {{- $href = printf "%s/blob/%s/%s" site.Params.repo site.Params.branch $file -}}
+    {{- with $u.Fragment }}{{ $href = printf "%s#%s" $href . }}{{ end -}}
+  {{- end -}}
+{{- end -}}
+<a href="{{ $href }}"{{ with .Title }} title="{{ . }}"{{ end }}>{{ .Text | safeHTML }}</a>
+{{- /**/ -}}

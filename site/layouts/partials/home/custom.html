@@ -1,0 +1,125 @@
+{{ $d := hugo.Data.home }}
+
+<section class="sc-hero">
+  <div class="sc-sky" aria-hidden="true">
+    {{ with resources.Get "img/sunset.webp" }}
+      {{ $small := .Resize "1100x webp q80" }}
+      <img src="{{ .RelPermalink }}" srcset="{{ $small.RelPermalink }} 1100w, {{ .RelPermalink }} 2240w" sizes="(max-width: 700px) 160vw, 100vw" width="2240" height="1260" alt="" fetchpriority="high">
+    {{ end }}
+  </div>
+  <div class="sc-hero-text">
+    <p class="sc-chip"><i></i>Open source · No account · No ads</p>
+    <h1>Your X-T200,<br>on your phone</h1>
+    <p class="sc-lead">Import your photos, shoot with live view, and tag photos with your location, without the official app.</p>
+    <p class="sc-actions">
+      <a class="sc-button" href="#start">Get started</a>
+      <a class="sc-button sc-tonal" href="{{ site.Params.repo }}">{{ partial "icon.html" "github" }}GitHub</a>
+    </p>
+    <p class="sc-note">For Android 16 or newer, and Linux. Works with the FUJIFILM X-T200 only.</p>
+  </div>
+
+  {{ $src := dict }}
+  {{ range $theme := slice "light" "dark" }}
+    {{ range resources.Match (printf "screens/%s/*.webp" $theme) }}
+      {{ $name := path.BaseName .Name }}
+      {{ $src = merge $src (dict $theme (merge (index $src $theme | default dict) (dict $name .RelPermalink))) }}
+    {{ end }}
+  {{ end }}
+  <div class="sc-tour">
+    <div class="sc-phone" id="tour" role="group" aria-label="Interactive tour of the app">
+      <div class="sc-screen">{{ partial "phone-image.html" (dict "name" "home" "alt" "The app's Home screen") }}</div>
+    </div>
+    <p class="sc-hint" id="tour-caption" aria-live="polite">{{ partial "icon.html" "m-touch_app" }}<span>Tap the phone to look around</span></p>
+  </div>
+  <script type="application/json" id="tour-data">{{ dict "images" $src "spots" hugo.Data.tour | jsonify | safeJS }}</script>
+</section>
+
+<section class="sc-section" id="features">
+  <h2 class="reveal">What you can do with it</h2>
+  <div class="sc-tiles">
+    {{ range $d.features }}
+      <div class="sc-tile reveal{{ if .big }} is-big{{ end }}{{ if .wide }} is-wide{{ end }}">
+        <span class="sc-shape">{{ partial "icon.html" .icon }}</span>
+        <div><h3>{{ .title }}</h3><p>{{ replace .text "Wi-Fi" `<span class="nobr">Wi-Fi</span>` | safeHTML }}</p></div>
+      </div>
+    {{ end }}
+  </div>
+</section>
+
+{{ range $i, $c := $d.clips }}
+  <section class="sc-section sc-clip{{ if not (modBool $i 2) }} is-flipped{{ end }}">
+    <div class="sc-phone reveal">
+      <div class="sc-screen">
+        {{ $poster := resources.Get (printf "clips/%s.webp" .name) }}
+        <video muted loop playsinline preload="none" width="540" height="1212" poster="{{ $poster.RelPermalink }}" aria-label="{{ .alt }}">
+          <source src="{{ (resources.Get (printf "clips/%s.webm" .name)).RelPermalink }}" type="video/webm">
+          <source src="{{ (resources.Get (printf "clips/%s.mp4" .name)).RelPermalink }}" type="video/mp4">
+        </video>
+      </div>
+      <button class="sc-iconbutton sc-play" type="button" aria-label="Play the clip">
+        <span class="is-play">{{ partial "icon.html" "m-play_arrow" }}</span><span class="is-pause">{{ partial "icon.html" "m-pause" }}</span>
+      </button>
+    </div>
+    <div class="reveal"><h2>{{ .title }}</h2><p class="sc-lead">{{ .text }}</p></div>
+  </section>
+{{ end }}
+
+<section class="sc-section" id="screens">
+  <h2 class="reveal">A closer look</h2>
+  <p class="sc-lead reveal">Light and dark follow your phone, and the colours can come from your latest photo. Switch this page between light and dark to see both.</p>
+  <div class="sc-strip reveal" tabindex="0" role="group" aria-label="Screenshots">
+    {{ range $d.screens }}
+      <figure>
+        <button type="button" class="sc-phone" data-zoom aria-label="Enlarge: {{ .title }}"><span class="sc-screen">{{ partial "phone-image.html" . }}</span></button>
+        <figcaption>{{ .title }}</figcaption>
+      </figure>
+    {{ end }}
+  </div>
+  <div class="sc-linux reveal">
+    <div>
+      <h3>And on your Linux desktop</h3>
+      <p>Import, sync the clock and shoot remotely from a computer. <code>fxctl</code> does the same from a terminal.</p>
+      <a class="sc-button sc-tonal" href="{{ (site.GetPage "/guides/linux").RelPermalink }}">Desktop guide</a>
+    </div>
+    {{ with resources.Get "img/linux.webp" }}
+      <button type="button" data-zoom aria-label="Enlarge: the Linux app"><img src="{{ .RelPermalink }}" width="{{ .Width }}" height="{{ .Height }}" alt="The Linux app's import screen with a grid of photos" loading="lazy" decoding="async"></button>
+    {{ end }}
+  </div>
+</section>
+
+<section class="sc-section" id="status">
+  <h2 class="reveal">What's been tested</h2>
+  <p class="sc-lead reveal">This is a young, spare-time project. Some features have been used with a real camera, others only with the simulated one so far.</p>
+  <div class="sc-table reveal">
+    {{ $table := index (findRE `(?m)^\| Feature \|.*\n(?:\|.*\n)+` (resources.Get "docs/README.md").Content 1) 0 }}
+    {{ if not $table }}{{ errorf "README.md no longer has the Feature table" }}{{ end }}
+    {{ $table | markdownify }}
+  </div>
+  <p class="sc-note">Own an X-T200? <a href="{{ site.Params.repo }}/blob/{{ site.Params.branch }}/docs/roadmap.md">Trying one of these and reporting back</a> is a great way to help.</p>
+</section>
+
+<section class="sc-section" id="start">
+  <h2 class="reveal">Get started</h2>
+  <ol class="sc-steps">
+    {{ range $i, $s := $d.steps }}
+      {{ $u := urls.Parse .link }}
+      <li class="reveal">
+        <span class="sc-shape">{{ add $i 1 }}</span>
+        <h3>{{ .title }}</h3>
+        <p>{{ .text }}</p>
+        <a href="{{ (site.GetPage $u.Path).RelPermalink }}{{ with $u.Fragment }}#{{ . }}{{ end }}">{{ .label }}{{ partial "icon.html" "m-arrow_forward" }}</a>
+      </li>
+    {{ end }}
+  </ol>
+</section>
+
+<section class="sc-section" id="questions">
+  <h2 class="reveal">Common questions</h2>
+  <div class="sc-faq reveal">
+    {{ range $d.questions }}
+      <details name="faq"><summary>{{ .q }}{{ partial "icon.html" "m-expand_more" }}</summary><div>{{ .a | markdownify }}</div></details>
+    {{ end }}
+  </div>
+</section>
+
+<dialog class="sc-zoom" id="zoom" aria-label="Enlarged screenshot"><form method="dialog"><button class="sc-iconbutton" aria-label="Close">×</button></form></dialog>

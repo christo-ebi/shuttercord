@@ -1,0 +1,41 @@
+# Publishes the website in site/ to GitHub Pages. Only runs when started by hand.
+name: Website
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    env:
+      HUGO: 0.174.0
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+      - name: Install Hugo
+        run: |
+          base=https://github.com/gohugoio/hugo/releases/download/v$HUGO
+          file=hugo_extended_${HUGO}_linux-amd64.tar.gz
+          cd "$RUNNER_TEMP"
+          curl -fsSLO "$base/$file"
+          curl -fsSL "$base/hugo_${HUGO}_checksums.txt" | grep " $file\$" | sha256sum -c
+          tar xzf "$file" hugo
+      - run: '"$RUNNER_TEMP/hugo" -s site --minify --panicOnWarning'
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site/public
+      - id: deploy
+        uses: actions/deploy-pages@v4

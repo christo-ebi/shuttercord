@@ -1,0 +1,26 @@
+{{/* A bar at the top, and on phones the app's floating navigation bar at the bottom. */}}
+{{ $home := site.Home.RelPermalink }}
+{{ $guides := (site.GetPage "/guides").RelPermalink }}
+<div class="sc-top">
+  <a class="sc-brand" href="{{ $home }}">
+    {{ (resources.Get "img/icon.svg").Content | safeHTML }}
+    <span>ShutterCord</span>
+  </a>
+  <nav class="sc-links" aria-label="Main">
+    <a href="{{ $home }}#features">Features</a>
+    <a href="{{ $home }}#screens">Screens</a>
+    <a href="{{ $home }}#start">Get started</a>
+    <a href="{{ $guides }}"{{ if eq .Section "guides" }} aria-current="page"{{ end }}>Guides</a>
+    <a href="{{ site.Params.repo }}">GitHub</a>
+  </nav>
+  <button id="appearance-switcher" class="sc-iconbutton" type="button" aria-label="Switch between light and dark">
+    <span class="dark:hidden">{{ partial "icon.html" "moon" }}</span>
+    <span class="hidden dark:flex">{{ partial "icon.html" "sun" }}</span>
+  </button>
+</div>
+<nav class="sc-bottom" aria-label="Sections">
+  <a href="{{ $home }}#features"><i>{{ partial "icon.html" "m-check_circle" }}</i>Features</a>
+  <a href="{{ $home }}#screens"><i>{{ partial "icon.html" "m-photo_library" }}</i>Screens</a>
+  <a href="{{ $guides }}"{{ if eq .Section "guides" }} aria-current="page"{{ end }}><i>{{ partial "icon.html" "m-touch_app" }}</i>Guides</a>
+  <a href="{{ site.Params.repo }}"><i>{{ partial "icon.html" "github" }}</i>GitHub</a>
+</nav>

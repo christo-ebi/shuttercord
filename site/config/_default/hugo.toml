@@ -1,0 +1,13 @@
+baseURL = "https://christo-ebi.github.io/shuttercord/"
+theme = "blowfish"
+defaultContentLanguage = "en"
+enableRobotsTXT = true
+summaryLength = 0
+disableKinds = ["taxonomy", "term", "RSS"]
+
+[outputs]
+  home = ["HTML"]
+  section = ["HTML"]
+
+[sitemap]
+  changefreq = "monthly"
