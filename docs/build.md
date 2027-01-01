@@ -14,7 +14,7 @@ the [install guide](install.md).
 Copy the repository's address from the **Code** button on GitHub, then:
 
 ```bash
-git clone REPOSITORY_URL camfx && cd camfx
+git clone REPOSITORY_URL shuttercord && cd shuttercord
 ```
 
 Run all the commands below from the repository root unless a step says otherwise.

@@ -1,6 +1,6 @@
 # Android guide
 
-How to use CamFX on your phone. Not installed yet? See the [install guide](install.md).
+How to use ShutterCord on your phone. Not installed yet? See the [install guide](install.md).
 
 - [Try it without a camera](#try-it-without-a-camera)
 - [Pair your camera](#pair-your-camera)

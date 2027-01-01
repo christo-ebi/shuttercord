@@ -378,7 +378,7 @@ class SimulatedCameraTest {
         openGallery()
         val context = rule.activity
         val report = dev.chris.xt200companion.data.Diagnostics.report(context, listOf("Test: yes")).readText()
-        assert("CamFX diagnostics" in report)
+        assert("ShutterCord diagnostics" in report)
         assert("Test: yes" in report)
         assert("diagnostics log started" in report) { report.takeLast(2000) }
         assert("connected over Wi-Fi" in report) { report.takeLast(2000) }

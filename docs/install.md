@@ -1,6 +1,6 @@
 # Install guide
 
-How to get CamFX running and set up your camera.
+How to get ShutterCord running and set up your camera.
 
 - [Android app](#android-app)
 - [Linux app and fxctl](#linux-app-and-fxctl)
@@ -19,7 +19,7 @@ Importing by cable also needs a phone that supports USB accessories (USB host), 
    - by [building it yourself](build.md#android-app).
 2. Open the APK on your phone. Android asks once to allow installs from the app you
    opened it with.
-3. Open **CamFX**.
+3. Open **ShutterCord**.
 
 ### Update
 
@@ -42,7 +42,7 @@ SHA-256: 9354aeb981a3c56f3c7bf2f1a0d220e17695e1994216cd3ef0b21ad3e7a78d58
 Compare it with the output of this command, from the Android SDK build tools:
 
 ```bash
-apksigner verify --print-certs CamFX.apk
+apksigner verify --print-certs ShutterCord.apk
 ```
 
 Next: [pair your camera](user-guide.md#pair-your-camera).
@@ -81,7 +81,7 @@ sudo cp packaging/udev/60-fujifilm-xt200.rules /etc/udev/rules.d/ && sudo udevad
 ### GNOME: stop the file manager grabbing the camera
 
 GNOME mounts cameras automatically, and only one program can use the camera at a time.
-If CamFX says the camera is **busy**, stop GNOME's monitor until you next log in:
+If ShutterCord says the camera is **busy**, stop GNOME's monitor until you next log in:
 
 ```bash
 systemctl --user stop gvfs-gphoto2-volume-monitor
@@ -105,10 +105,10 @@ Things to know:
 
 - **The camera remembers one paired device.** Pairing a computer may replace your
   phone, and the other way round. Pair again to switch back.
-- **Wi-Fi needs no setup.** CamFX turns it on over Bluetooth once you're paired.
+- **Wi-Fi needs no setup.** ShutterCord turns it on over Bluetooth once you're paired.
 - **Use a data cable.** Some USB-C cables only charge.
 
-CamFX was developed with camera firmware 1.16.
+ShutterCord was developed with camera firmware 1.16.
 
 ## Troubleshooting
 

@@ -1,6 +1,6 @@
 # Development
 
-Day-to-day work on CamFX. Set up your tools with the [build guide](build.md) first, and see
+Day-to-day work on ShutterCord. Set up your tools with the [build guide](build.md) first, and see
 [CONTRIBUTING.md](../CONTRIBUTING.md) for the ground rules.
 
 - [Work without a camera](#work-without-a-camera)

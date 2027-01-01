@@ -25,7 +25,7 @@ Anything marked *(unconfirmed)* hasn't been checked on a real X-T200 yet.
 | **Wi-Fi** | None: Bluetooth turns it on | FUJIFILM's variant of PTP/IP | Browsing, live view and remote shooting |
 
 The camera also has a PC AUTO SAVE mode, which sends photos to a computer on your home
-network. CamFX doesn't support it.
+network. ShutterCord doesn't support it.
 
 Two limits shape the apps:
 

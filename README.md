@@ -1,4 +1,4 @@
-# CamFX
+# ShutterCord
 
 **An open-source companion app for the FUJIFILM X-T200.** Browse and import your
 photos, shoot remotely with live view, and tag photos with your location, without
@@ -8,7 +8,7 @@ the official app.
 
 *The Android app, shown with its built-in simulated camera.*
 
-> CamFX is an independent project. It is not affiliated with, endorsed by or
+> ShutterCord is an independent project. It is not affiliated with, endorsed by or
 > supported by FUJIFILM. FUJIFILM and X-T200 are trademarks of their owner, used
 > here only to say which camera the app works with.
 
@@ -30,8 +30,8 @@ The project has three programs built on one shared Rust core:
 
 | Program | Runs on | What it's for |
 | --- | --- | --- |
-| **CamFX for Android** | Android 16 or newer | The main app, with everything above |
-| **CamFX for Linux** | Linux desktop | Import, clock sync, live view and remote shooting |
+| **ShutterCord for Android** | Android 16 or newer | The main app, with everything above |
+| **ShutterCord for Linux** | Linux desktop | Import, clock sync, live view and remote shooting |
 | **`fxctl`** | Linux terminal | Scripting, testing and protocol research |
 
 ## Get started
@@ -50,7 +50,7 @@ cargo run --release -p fx-desktop -- --sim
 
 ## What works today
 
-CamFX supports the **X-T200 only**. This table separates what has been used with a
+ShutterCord supports the **X-T200 only**. This table separates what has been used with a
 real camera from what has only been tested with the simulated one.
 
 | Feature | Android | Linux |
@@ -88,7 +88,7 @@ resetting the camera are always blocked, and so are commands we don't understand
 
 ## Clean-room project
 
-CamFX contains no FUJIFILM code. The protocol was worked out by watching the traffic
+ShutterCord contains no FUJIFILM code. The protocol was worked out by watching the traffic
 between the camera and the official app, from public standards, and with the help of
 other open-source projects. Every protocol fact is recorded in [`spec/`](spec/) with its
 source. Credits are in [THIRD_PARTY.md](THIRD_PARTY.md).

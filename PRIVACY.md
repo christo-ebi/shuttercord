@@ -1,6 +1,6 @@
 # Privacy
 
-CamFX talks to your camera and nothing else. It has no account, no
+ShutterCord talks to your camera and nothing else. It has no account, no
 ads, no analytics and no servers. Nothing leaves your phone unless you send it.
 
 ## What the app uses, and why

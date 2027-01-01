@@ -1,6 +1,6 @@
 # Third-party notices
 
-CamFX itself is [MIT licensed](LICENSE). This page credits the standards, projects and
+ShutterCord itself is [MIT licensed](LICENSE). This page credits the standards, projects and
 components it builds on. No protocol code has been copied from another project.
 
 ## Public standards

@@ -1,4 +1,4 @@
-//! CamFX for Linux (plan phase 4a).
+//! ShutterCord for Linux (plan phase 4a).
 //!
 //! Tabs: card import (USB or Wi-Fi), Bluetooth (pairing, clock sync) and live view
 //! (USB webcam or Wi-Fi). Camera flows come from `fx-session` and `fx-linux`, the
@@ -21,7 +21,7 @@ fn main() -> iced::Result {
         )
         .init();
     iced::application(App::boot, App::update, App::view)
-        .title(|_: &App| "CamFX".to_string())
+        .title(|_: &App| "ShutterCord".to_string())
         .theme(|_: &App| Theme::Dark)
         .subscription(App::subscription)
         .window_size((1180.0, 780.0))
@@ -132,7 +132,7 @@ impl App {
                 .on_press(Message::SelectTab(tab))
         };
         let header = row![
-            text("CamFX").size(22),
+            text("ShutterCord").size(22),
             space().width(24),
             tab_button("Card import", Tab::Card),
             tab_button("Bluetooth", Tab::Bluetooth),

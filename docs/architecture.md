@@ -1,6 +1,6 @@
 # Architecture
 
-How CamFX is put together, how data moves through it, and why. If you haven't worked with
+How ShutterCord is put together, how data moves through it, and why. If you haven't worked with
 camera protocols before, read [How the camera talks](hardware.md) as well. For what's in
 each folder, see the [module guide](modules.md).
 

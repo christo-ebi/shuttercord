@@ -1,4 +1,4 @@
-# Contributing to CamFX
+# Contributing to ShutterCord
 
 Thanks for your interest! Bug reports, testing on a real camera, documentation and code are
 all welcome.

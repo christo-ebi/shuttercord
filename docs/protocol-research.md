@@ -1,7 +1,7 @@
 # Protocol research
 
 How to record and decode what the camera says, to add a feature or check a fact. You don't
-need any of this to use or build CamFX.
+need any of this to use or build ShutterCord.
 
 What is already known is in [`spec/`](../spec/), and explained in
 [How the camera talks](hardware.md).

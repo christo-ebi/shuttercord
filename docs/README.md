@@ -1,8 +1,8 @@
 # Documentation
 
-New here? Start with the [project README](../README.md) for what CamFX is and what works.
+New here? Start with the [project README](../README.md) for what ShutterCord is and what works.
 
-## Using CamFX
+## Using ShutterCord
 
 | Page | What it covers |
 | --- | --- |
@@ -11,7 +11,7 @@ New here? Start with the [project README](../README.md) for what CamFX is and wh
 | [Desktop guide](desktop-guide.md) | The Linux app and the `fxctl` command-line tool |
 | [Privacy](../PRIVACY.md) | What the app stores, and why it needs each permission |
 
-## Developing CamFX
+## Developing ShutterCord
 
 Read these in order if you're new to the code:
 
